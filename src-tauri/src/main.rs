@@ -290,6 +290,13 @@ fn clip_translate(name: String) -> Result<serde_json::Value, String> {
     crate::modules::clip::translate(&name)
 }
 
+/// 把译文放回剪贴板：截图的「译」完了直接能粘，省一次选中复制
+#[tauri::command]
+fn clip_set_text(text: String) -> Result<String, String> {
+    let n = crate::modules::clipboard::set_text(&text)?;
+    Ok(format!("译文已进剪贴板（{n} 字）"))
+}
+
 // ── 搜索小窗 ────────────────────────────────────────────────────────────────
 // 岛本体 NOACTIVATE 收不到键盘，所以「能打字搜」只能另开一个**可激活**窗口。
 // 建窗口的命令必须 async（见 docs/MODULE.md §3.8），否则主线程自锁。
@@ -446,6 +453,7 @@ fn main() {
             clip_thumb,
             clip_copy_shot,
             clip_translate,
+            clip_set_text,
             search_open,
             search_close,
             search_seed,

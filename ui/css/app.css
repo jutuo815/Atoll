@@ -1314,6 +1314,12 @@ body {
   font-weight: 600;
 }
 
+/* 一句话连起来读：「现在就在下」+「小雪，约 13 小时」，中间不插空格 */
+.wx-rain-t {
+  display: inline;
+  min-width: 0;
+}
+
 .wx-rain .rd {
   width: 9px;
   height: 9px;
@@ -1581,6 +1587,21 @@ body {
 
 .sh-tr-t {
   color: var(--t1);
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+}
+
+.sh-tr-t:hover {
+  color: var(--green);
+}
+
+/* 译文已经进剪贴板的小尾巴 */
+.sh-tr-c {
+  margin-left: 7px;
+  font-size: 10.5px;
+  color: var(--green);
+  white-space: nowrap;
 }
 
 .sh-tr-e {

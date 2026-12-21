@@ -47,18 +47,28 @@ impl Module for Clip {
             .unwrap_or(0);
         let hotkey = {
             let c = self.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
-            (
-                c.clip.hotkey.clone(),
-                c.clip.to.clone(),
-                !c.clip.zen_key.trim().is_empty(),
-            )
+            let (ch, model, ok) = match c.clip.route.as_str() {
+                "zen" => (
+                    "OpenCode Zen".to_string(),
+                    c.clip.zen_model.clone(),
+                    !c.clip.zen_key.trim().is_empty(),
+                ),
+                _ => (
+                    "Magpie 网关".to_string(),
+                    c.clip.gw_model.clone(),
+                    true,
+                ),
+            };
+            (c.clip.hotkey.clone(), c.clip.to.clone(), ch, model, ok)
         };
         Ok(json!({
             "dir": shot::shots_dir().display().to_string(),
             "total": total,
             "hotkey": hotkey.0,
             "to": hotkey.1,
-            "can_translate": hotkey.2,
+            "channel": hotkey.2,
+            "model": hotkey.3,
+            "can_translate": hotkey.4,
             "shots": shots.iter().map(|s| json!({
                 "name": s.name,
                 "w": s.w,

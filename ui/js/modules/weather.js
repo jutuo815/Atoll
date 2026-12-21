@@ -15,11 +15,12 @@
   /** 未来几小时下雨的摘要，一句话说清"几小时后、多大、下多久" */
   function rainLine(r) {
     if (!r) return "";
-    const when = r.start_h === 0 ? "现在就在下" : `${r.start_h} 小时后开始`;
+    const when = r.start_h === 0 ? "现在就在下" : `${r.start_h} 小时后开始下`;
     const tail = r.len_h > 1 ? `，约 ${r.len_h} 小时` : "";
     const peak = r.peak_mm >= 2.5 ? `，峰值 ${r.peak_mm.toFixed(1)} mm/h` : "";
-    return `<div class="wx-rain"><i class="rd ${"l" + r.level}"></i><b>${I.esc(when)}</b>
-      <span>${I.esc(r.level_text)}${I.esc(tail)}${I.esc(peak)}</span></div>`;
+    // 中文不隔空格：`b` 和后面那句必须在同一个包起来的节点里，
+    // 否则 `.wx-rain{gap:7px}` 会在"现在就在下"和"小雪"之间塞出 7px 的空档
+    return `<div class="wx-rain"><i class="rd ${"l" + r.level}"></i><span class="wx-rain-t"><b>${I.esc(when)}</b><span>${I.esc(r.level_text)}${I.esc(tail)}${I.esc(peak)}</span></span></div>`;
   }
 
   I.registry.defineModule({

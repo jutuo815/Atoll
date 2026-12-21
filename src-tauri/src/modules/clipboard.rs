@@ -96,7 +96,7 @@ impl Module for Clipboard {
         if seq != 0 && seq != st.last_seq {
             st.last_seq = seq;
             // 自己刚写回去的那一条不要再记一遍（否则点一次复制就多一条一模一样的）
-            if seq != sys::own_seq() {
+            if !sys::own_seq_is(seq) {
                 if let Some(item) = sys::sniff(seq) {
                     st.items.insert(0, item);
                     st.items.truncate(MAX_ITEMS);
@@ -153,6 +153,13 @@ pub fn set_dib(dib: &[u8]) -> Result<(), String> {
     sys::set_dib(dib)
 }
 
+/// 把一段文字放进剪贴板（截图「译」的结果直接可粘）。
+/// 和 set_dib 一样会记下序号，不把它当中转站里的新一条。
+pub fn set_text(text: &str) -> Result<usize, String> {
+    sys::set_text(text)?;
+    Ok(text.chars().count())
+}
+
 /// 当前剪贴板里的**文字**（搜索小窗的「搜剪贴板」用它）。
 ///
 /// 只读一次、不记入中转站：这是"我现在想搜这段字"，不是"我复制过它"。
@@ -167,15 +174,37 @@ pub fn current_text() -> Result<String, String> {
 /// 中转站里存的文本副本：给 copy_back 用，什么都不读系统
 static MIRROR: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
 
-/// 我们自己写剪贴板时产生的那一个序号：fetch 见到它就跳过，不要把自己写回去的内容再记一条
-static OWN_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 我们自己写剪贴板时产生的序号：fetch 见到它就跳过，不要把自己写回去的内容再记一条。
+///
+/// 存**一串**而不是一个：只留最新一个的话，连着写两次（比如连点两次「译」）
+/// 前一次的序号就被覆盖了，那一 tick 里它看起来像"用户自己复制的"，
+/// 于是「营帐加建」这种本不该出现的东西会跑进中转站。
+static OWN_SEQS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+const OWN_SEQ_KEEP: usize = 16;
 
 fn own_seq_set(seq: u32) {
-    OWN_SEQ.store(seq, std::sync::atomic::Ordering::SeqCst);
+    if seq == 0 {
+        return;
+    }
+    if let Ok(mut v) = OWN_SEQS.lock() {
+        v.retain(|s| *s != seq);
+        v.push(seq);
+        if v.len() > OWN_SEQ_KEEP {
+            v.remove(0);
+        }
+    }
+}
+
+fn own_seq_is(seq: u32) -> bool {
+    OWN_SEQS.lock().map(|v| v.contains(&seq)).unwrap_or(false)
 }
 
 fn own_seq() -> u32 {
-    OWN_SEQ.load(std::sync::atomic::Ordering::SeqCst)
+    OWN_SEQS
+        .lock()
+        .ok()
+        .and_then(|v| v.last().copied())
+        .unwrap_or(0)
 }
 
 fn mirror_put(seq: u32, text: &str) {
@@ -218,6 +247,10 @@ mod sys {
 
     pub fn own_seq() -> u32 {
         super::own_seq()
+    }
+
+    pub fn own_seq_is(seq: u32) -> bool {
+        super::own_seq_is(seq)
     }
 
     /// 现在剪贴板里的纯文本（不改任何状态）
@@ -442,6 +475,9 @@ mod sys {
     }
     pub fn own_seq() -> u32 {
         0
+    }
+    pub fn own_seq_is(_seq: u32) -> bool {
+        false
     }
     pub fn sniff(_seq: u32) -> Option<Item> {
         None

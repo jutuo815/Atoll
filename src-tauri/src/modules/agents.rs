@@ -110,6 +110,11 @@ impl Module for Agents {
     fn cost(&self) -> Cost {
         Cost::THREAD
     }
+    /// 这一项要枚举全机进程 + 逐窗口查标题，机器忙的时候 800ms 不够，
+    /// 一超时「我自己」那行就报「取不到数据」，太吵；给 2.5s。
+    fn budget(&self) -> Duration {
+        Duration::from_millis(2500)
+    }
 
     fn fetch(&self) -> Result<Value, String> {
         let icons = crate::engine::icon::cached_map();

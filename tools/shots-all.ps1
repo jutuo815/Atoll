@@ -20,6 +20,9 @@ function Set-Theme([string]$theme) {
 }
 
 $w = (CdpAwait "String(innerWidth)") -as [int]
+Cdp "Atoll.shell.collapse(),'x'" | Out-Null
+Start-Sleep -Milliseconds 900
+# 条高要在**收起态**量：面板开着时 innerHeight 是面板高度，会拿它去裁长条图
 $bar = (CdpAwait "String(innerHeight)") -as [int]
 "条宽 $w，条高 $bar"
 

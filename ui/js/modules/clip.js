@@ -1,6 +1,6 @@
 /* 截图（模块 id: clip）—— 数据来自后端 clip.rs
  *
- * 这一页做四件事：列最近的截图、再复制一次、翻译（OpenCode Zen，点了才调）、开框选。
+ * 这一页做四件事：列最近的截图、再复制一次、翻译（默认走本机 Magpie 网关，点了才调）、开框选。
  * 缩略图是**异步补进来的**：render 会被反复调用来量高度，所以在 onMount 里
  * 按文件名去要 data URL，拿到一张填一张，不重画整页。
  */
@@ -50,10 +50,19 @@
     if (S.busy.has(name)) return;
     S.busy.add(name);
     const box = row.querySelector(".sh-tr");
-    if (box) box.innerHTML = `<span class="dim">正在译…（Zen 免费通道，慢一点）</span>`;
+    if (box) box.innerHTML = `<span class="dim">正在译…（要点时间，别关面板）</span>`;
     try {
       const r = await I.invoke("clip_translate", { name });
       S.trans.set(name, { ok: true, text: r.text || "" });
+      // 译完直接进剪贴板：面板是 NOACTIVATE 窗口，选字复制很别扭
+      if (r.text) {
+        try {
+          await I.invoke("clip_set_text", { text: r.text });
+          S.trans.get(name).copied = true;
+        } catch (e) {
+          I.log && I.log(`译文没进剪贴板：${e}`);
+        }
+      }
     } catch (e) {
       S.trans.set(name, { ok: false, text: String(e && e.message ? e.message : e) });
     } finally {
@@ -62,7 +71,9 @@
     const now = S.trans.get(name);
     if (box && now) {
       box.innerHTML = now.ok
-        ? `<span class="sh-tr-t">${I.esc(now.text)}</span>`
+        ? `<span class="sh-tr-t" data-shot-copytr="${I.esc(name)}" title="点一下再把译文复制一遍">${I.esc(now.text)}</span>${
+            now.copied ? `<span class="sh-tr-c">已进剪贴板</span>` : ""
+          }`
         : `<span class="sh-tr-e">${I.esc(now.text)}</span>`;
     }
   }
@@ -95,7 +106,9 @@
           const tr = S.trans.get(s.name);
           const trHtml = tr
             ? tr.ok
-              ? `<span class="sh-tr-t">${I.esc(tr.text)}</span>`
+              ? `<span class="sh-tr-t" data-shot-copytr="${I.esc(s.name)}" title="点一下再复制一遍">${I.esc(tr.text)}</span>${
+                  tr.copied ? `<span class="sh-tr-c">已进剪贴板</span>` : ""
+                }`
               : `<span class="sh-tr-e">${I.esc(tr.text)}</span>`
             : "";
           return `<div class="sh-row" data-shot-row="${I.esc(s.name)}">
@@ -109,9 +122,9 @@
             </div>
             <div class="sh-acts">
               <button class="sh-act" data-shot-copy="${I.esc(s.name)}">复制</button>
-              <button class="sh-act tr" data-shot-tr="${I.esc(s.name)}" ${
-                d.can_translate ? "" : 'title="还没配 OpenCode Zen 的 key"'
-              }>译</button>
+              <button class="sh-act tr" data-shot-tr="${I.esc(s.name)}" title="${
+                d.can_translate ? `译成${I.esc(d.to || "中文")}（${I.esc(d.channel || "Magpie 网关")}）` : "这条通道还没配 key"
+              }">译</button>
             </div>
           </div>`;
         })
@@ -123,10 +136,11 @@
 
     footer: (data) => {
       if (!data) return "";
+      const ch = data.channel || "Magpie 网关";
       return I.esc(
         data.can_translate
-          ? `存在 ${data.dir}｜翻译走 OpenCode Zen 免费通道，点了才调一次`
-          : `存在 ${data.dir}｜翻译要在配置里填 clip.zen_key 才可用`
+          ? `存在 ${data.dir}｜译成 ${data.to || "中文"} 走 ${ch}，点了才调一次`
+          : `存在 ${data.dir}｜${ch} 还没配 key（设置页「翻译」里换通道或填 key）`
       );
     },
 
@@ -136,9 +150,21 @@
       if (root.dataset.shBound === "1") return;
       root.dataset.shBound = "1";
       root.addEventListener("click", async (ev) => {
-        const t = ev.target.closest("[data-shot-new],[data-shot-copy],[data-shot-tr]");
+        const t = ev.target.closest("[data-shot-new],[data-shot-copy],[data-shot-tr],[data-shot-copytr]");
         if (!t) return;
         ev.stopPropagation();
+        if (t.dataset.shotCopytr) {
+          const tr = S.trans.get(t.dataset.shotCopytr);
+          if (!tr || !tr.ok) return;
+          try {
+            await I.invoke("clip_set_text", { text: tr.text });
+            tr.copied = true;
+            t.after(Object.assign(document.createElement("span"), { className: "sh-tr-c", textContent: "已进剪贴板" }));
+          } catch (e) {
+            I.toast && I.toast(`复制失败：${e}`);
+          }
+          return;
+        }
         if (t.dataset.shotNew !== undefined) {
           try {
             await I.invoke("clip_begin");
