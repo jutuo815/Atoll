@@ -46,6 +46,12 @@ pub struct AgentsCfg {
 pub struct ClipCfg {
     /// 全局热键。现在只认 `Alt+\`` 这一种写法（见 engine/hotkey.rs 的解析）
     pub hotkey: String,
+    /// 翻译走哪条通道："magpie"（本机 Magpie 网关，免 key）或 "zen"（OpenCode Zen，要 key）
+    pub route: String,
+    /// Magpie 网关地址（到 /v1 为止）；route=magpie 时用
+    pub gw_base: String,
+    /// Magpie 里选哪个路由组 / 模型（`group/xxx` 或 `auto/xxx`）；route=magpie 时用
+    pub gw_model: String,
     /// OpenCode Zen 的 key：留空就只截图、不翻译（不假装能翻）
     pub zen_key: String,
     /// 让 OCR 翻成什么语言
@@ -58,6 +64,10 @@ impl Default for ClipCfg {
     fn default() -> Self {
         Self {
             hotkey: "Alt+`".into(),
+            // 默认走本机 Magpie 网关：免 key、断网也能用本机模型，路 groups 在设置里换
+            route: "magpie".into(),
+            gw_base: "http://127.0.0.1:3425/v1".into(),
+            gw_model: "auto/deepseek-v4.1-flash-1214".into(),
             zen_key: String::new(),
             to: "中文".into(),
             zen_model: "gpt-5-mini".into(),

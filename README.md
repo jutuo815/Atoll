@@ -28,18 +28,18 @@
 | 模块 | 状态 | 真数据/行为 |
 |---|---|---|
 | `calendar` 万年历 | **已接真数据** | 公历网格 + 法定节假日与调休（holiday-cn 年度 JSON，联网更新 → 缓存到 `%APPDATA%\atoll\holiday\<年>.json` → 都没有就诚实空态）；格子里标「休 / 班」，头上一行「本月无假期 / 休 N 天 · 补班 N 天」，底下一行「下一个假期 · 还有几天」+「下个补班」。农历/节气仍要年度数据源，继续 null |
-| `agents` Agent 状态 | 已接真数据 | 行 = 进程/窗口读到的应用；**第一行固定是「豆包」（我自己，`self:true`）**，图标走自绘的四角星，不取任何应用 logo；它汇报的是这套岛自己的健康状况（见 `engine/health.rs`）。模块取不到数据时它变红、口气改成「X 取不到数据 · 去看一眼」，行尾给「去处理」，点了把岛翻到那一页（`need_id` 用 `mod:<模块id>` 前缀，前端只在 `mod:` 前缀下跳页、不 ack——模块自己恢复了才消失，不装作已处理） |
+| `agents` Agent 状态 | 已接真数据 | 行 = 进程/窗口读到的应用；**第一行固定是「豆包」（我自己，`self:true`）**，图标走自绘的 Atoll 环标（一圈留缺口的环 + 一颗豆），不取任何应用 logo；它汇报的是这套岛自己的健康状况（见 `engine/health.rs`）。模块取不到数据时它变红、口气改成「X 取不到数据 · 去看一眼」，行尾给「去处理」，点了把岛翻到那一页（`need_id` 用 `mod:<模块id>` 前缀，前端只在 `mod:` 前缀下跳页、不 ack——模块自己恢复了才消失，不装作已处理） |
 | `quota` 额度 | **已接本地文件** | 读 `%APPDATA%\atoll\quota.json`（`{"items":[{name,pct,note,level?,reset?}]}`，也认裸数组），30s 一读，改文件就变；`pct` 夹到 0–100 取整、缺 name/pct 的行跳过、`level` 只认 `""/warn/bad/off`；面板里电池 + 百分比（≤20% 黄、≤10% 红并呼吸），长条上只放钱包徽章（取最紧那一档，红环＝有额度快见底）；没有文件时诚实空态并给出路径与格式 |
 | `weather` 天气 | **已接真数据（v3）** | Open-Meteo 一次拿 current + hourly(24h) + daily(7 天)，15 分钟一刷。给出：未来 6 小时（彩色图标 + 温度 + 降水概率）、**几小时后开始下雨/下雪 + 约下多久 + 峰值强度**、**未来 7 天**（日期/星期/彩色图标/最高最低/降水概率，`forecast_days=7`，日雨量按 ÷6 折成小时强度定档，所以雨滴数=档位）、雨量四档（<2.5 小 / <8 中 / <16 大 / ≥16 暴，**档位＝图标里雨滴的个数**）、气温 ≤0.5℃ 或雪码自动切「小雪/中雪…」、预警（**道路结冰 · 蓝**：气温 ≤0.5° 或未来 12h 最低 ≤0° 且有降水；另有降雨 2.5/8/16/32 蓝黄橙红、大风 10.8/17.2、高温 35/37）。预警标 `alert_kind:"推算"`——Open-Meteo 没有中国官方预警。**和风天气的官方预警已决定不接**（`/v7/warning/now` 2026-09-01 停服，只剩收费的 `/weatheralert/v1/`，用户明确不做），所以预警永远是这套本机推算，页面上也据此标注 |
 | `search` 全盘文件名索引 | **已接真数据** | 广度优先遍历所有固定磁盘，只存名称+路径（不读内容）：目录写一行 `#路径`、文件写 `mtime/大小/名字`；每次只扫 300ms 不挡面板，大目录到点**记下第几条下轮接着扫**（不重复计数）；本机实测 34 万文件 / 5 万目录 / 40 秒建完 / 索引 17.8 MB；页面上报进度、每盘条数、最近改动的 8 条（缓存与系统目录不进榜）。**搜索本身在独立的可激活小窗里**（岛是 NOACTIVATE 窗口收不到键盘）：`Alt+S` 随时开窗，或面板里「开搜索窗 / 搜剪贴板」；剪贴板有文字就**直接拿它当关键词**搜。结果按「相等 > 前缀 > 中间」排，再按路径深浅、名字长短、新旧收尾，并滤掉浏览器缓存/`node_modules`/`Program Files`/`AppData` 这类成片同名的噪音（实测不滤的话搜 `README` 前 80 条全是 WebView2 缓存） |
 | `tray` 剪贴板中转站 | **已接真数据** | 2s 看一次剪贴板序号，变了才读；内存留最近 8 条（不落盘），标「文本 / 文件 / 图片」+ 字数 + 多久前；点一条把文本放回剪贴板；带「别记我」标记（`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory=0`）的复制整条跳过 |
-| `clip` 截图 | **已接真功能** | 全局热键 `Alt+`` （`RegisterHotKey`，专用线程 + 消息循环，可在 `clip.hotkey` 改）→ 全屏透明覆盖层（压暗 + 框选 + 尺寸标签，Esc / 右键取消）→ 松手 BitBlt 抓那块 → 存 PNG（`%APPDATA%\atoll\shots`，留最近 60 张）→ 图直接进剪贴板（CF_DIB，别处能粘）。面板里每张有缩略图、尺寸、大小、多久前，能「复制」再来一次；「译」走 OpenCode Zen 免费通道，**没填 `clip.zen_key` 就直说没填**，不假装能翻 |
+| `clip` 截图 | **已接真功能** | 全局热键 `Alt+`` （`RegisterHotKey`，专用线程 + 消息循环，可在 `clip.hotkey` 改）→ 全屏透明覆盖层（压暗 + 框选 + 尺寸标签，Esc / 右键取消）→ 松手 BitBlt 抓那块 → 存 PNG（`%APPDATA%\atoll\shots`，留最近 60 张）→ 图直接进剪贴板（CF_DIB，别处能粘）。面板里每张有缩略图、尺寸、大小、多久前，能「复制」再来一次；「译」默认走**本机 Magpie 网关**（`http://127.0.0.1:3425/v1`，免 key，路由组在设置里点一下就能换），也可以切回 OpenCode Zen（要 key；没填就直说没填，不假装能翻） |
 | `prefs` 设置 | 已实现 | — |
 
 ## 跑起来
 
 ```powershell
-cd C:\WorkXingYao\src-tauri
+cd C:\WorkXingYao\Atoll\src-tauri
 cargo run
 ```
 
@@ -70,15 +70,16 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 - 中转站是**真剪贴板**：复制点什么，面板里就有最近 8 条（文本 / 文件 / 图片，带字数与"多久前"），最新一条左边一条绿线；点一条就把那段文字放回剪贴板（点完不含重复记录）。内容只在内存、退出即清，`Win+V` 里"别记我"的东西这里同样不记。
 - 本地搜索是**真索引**：后台广度优先把全盘文件名扫一遍（34 万文件 / 40 秒 / 索引 17.8 MB），只存名称与路径、不读内容；页面上能看到进度、每个盘多少条、最近改动的 8 条。
 - **搜索小窗**（岛本身收不到键盘，所以搜索必须另开一个可激活窗口）：`Alt+S` 随时开，面板里也有「开搜索窗 Alt+S」「搜剪贴板」两个入口；开窗是 640×460 无边框圆角、贴着长条下方居中、始终置顶、不进任务栏；`Esc` 或右上 ✕ 关（关是 hide 不是销毁，下次开得快）；↑↓ 选、`Enter` 打开、`Ctrl+Enter` / 右键在资源管理器里定位、`Alt+V` 把剪贴板文字塞进输入框。剪贴板里有文字时**入口直接拿它当关键词**，开窗就是结果。
-- 搜索结果的排序是「名字全等 > 名字前缀 > 名字里出现」，同档再按**路径深浅**（`C:\WorkXingYao\README.md` 排在十几层深的同名文件前面）、名字长短、新旧；同时滤掉成片同名的噪音（WebView2 缓存、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站），否则搜 `README` 前 80 条全是缓存垃圾。
+- 搜索结果的排序是「名字全等 > 名字前缀 > 名字里出现」，同档再按**路径深浅**（`C:\WorkXingYao\Atoll\README.md` 排在十几层深的同名文件前面）、名字长短、新旧；同时滤掉成片同名的噪音（WebView2 缓存、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站），否则搜 `README` 前 80 条全是缓存垃圾。
 - Agent 状态是**真数据**：每 15s 扫一次进程与窗口，行里写「窗口标题 / 在跑（没有窗口）/ 没在运行」，没在运行的整行压暗。
-- **几个 Agent 就几个方徽章**：20×20 正方（圆角 6，只放应用图标 13px，和面板里同一套尺寸），gap 2px **挨着排**；外圈颜色 = 状态（琥珀等你 / 绿在跑 / 红出错 / 变淡没开）。
+- **几个 Agent 就几个圆徽章**：长条上 20×20 **圆形**，只放应用图标 13px，gap 2px **挨着排**；外圈颜色 = 状态（琥珀等你 / 绿在跑 / 红出错 / 变淡没开）。第一格「我自己」不套外圈，用的是 Atoll 的环标——**环上那颗豆就是状态灯**（琥珀等 / 绿在跑 / 红取不到数据）。
 - **徽章后面一条状态消息**：固定 176px 槽宽，每 3.2s 上下翻页（旧的上走、新的下进），**文字颜色跟着这条的状态色**；有待处理时**停止翻页、常驻**（琥珀加粗），一条琥珀都在没有就是"没消息"。
 - 徽章与消息槽都是定宽：翻页/换字都不改岛宽（宽度只跟"几个 Agent、有没有待处理"有关）。
 - Agent 那块：**点条状徽章 = 展开 Agent 列表**，点状态消息 = 跳到这条消息里那个应用的窗口；`Alt+点` 任何条目 = 钉住。
 - Agent 行：整行可点（跳窗口），右侧「⋯」上移 / 下移 / 隐藏，全部写进配置，重启还在。
 - **「去处理」**：某条 Agent 有待处理的事时，那一行行尾出现「去处理」按钮。点它 = 先标记已处理（长条上那条立刻从琥珀常驻退回普通词条）**再把那个应用的窗口提到前台**；行里留一句「已处理」，同一件事不会再喊你，文案变了才算新事件。
-- 徽章：统一 20×20 灰底方块，色只放图标上；图标取自**应用自己的 logo**（不打包素材），抽不到才退字母；状态用外环颜色（琥珀=等 / 绿=跑 / 红=错 / 无环=完成）。截图是唯一虚线取景框。长条上的额度入口是**钱包**（额度页里仍是电池）。
+- 徽章：统一 20×20，灰底（`--badge-bg`），色只放图标上；图标取自**应用自己的 logo**（不打包素材），抽不到才退字母；状态用外圈颜色（琥珀=等 / 绿=跑 / 红=错 / 无环=完成）。长条上按用户口径改成**圆形**，`我自己`不带外圈、状态点在环上。截图是唯一虚线取景框。长条上的额度入口是**钱包**（额度页里仍是电池）。
+- 图标：桌面 / 开始菜单 / 托盘 / 窗口图标全部来自 `C:\Users\Admin\Downloads\Atoll_Icons_Pack\atoll_assets`，已经复制成 `src-tauri/icons/` 下的 `32x32.png`、`128x128.png`、`128x128@2x.png`、`icon-256.png`、`icon.ico`（桌面版：深色圆角方块 + 白环 + 薄荷豆）和 `tray.ico`、`tray.png`（细环无方块版）。长条里的「我自己」用的就是环标本体（薄环 `stroke-opacity .45` + 实心豆），**豆的颜色=状态灯**。
 - 主题：`ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色；设置页里能改，右键长条能快速切。
 - 设置页（模块 `prefs`）：改主题、勾长条左右条目、选天气地点、开关模块、回中贴顶、退出。它比面板高，自己在面板里滚，不会把别的页一起顶高。
 - 托盘：左键显示/隐藏长条，右键菜单「显示 / 隐藏」「设置…」「退出」；设置页底部也有「退出Atoll」。
@@ -96,7 +97,15 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
   "weather": { "lat": 46.75, "lon": 82.98, "place": "塔城" },
   "agents": { "hidden": [], "order": [] },
   "modules": { "search": true },
-  "clip": { "hotkey": "Alt+`", "zen_key": "", "to": "中文", "zen_model": "gpt-5-mini" },
+  "clip": {
+    "hotkey": "Alt+`",
+    "route": "magpie",
+    "gw_base": "http://127.0.0.1:3425/v1",
+    "gw_model": "auto/deepseek-v4.1-flash-1214",
+    "zen_key": "",
+    "to": "中文",
+    "zen_model": "gpt-5-mini"
+  },
   "search": { "hotkey": "Alt+S" }
 }
 ```
@@ -106,6 +115,8 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 - `window.cx` = 长条**中心 x**（`null` = 屏幕水平居中），`cy` = 顶边 y（`0` = 贴顶）。
 - `clip.hotkey` 是全局截图热键（`parse()` 认 `Alt+` / `Ctrl+Shift+F1` 这类写法，认不出退回 `Alt+``）；`clip.zen_key` 填了才启翻译。
 - `search.hotkey` 是搜索小窗的全局热键，默认 `Alt+S`；老配置里没有这一项时按默认补上（`#[serde(default)]`），不用手写。
+- `clip.route` 决定截图页的「译」走哪条路：`magpie`（默认，本机网关，免 key）或 `zen`（OpenCode Zen，要 `zen_key`）。
+- `clip.gw_base` 是 Magpie 网关地址（到 `/v1` 为止），`clip.gw_model` 是里面的路由组或模型 id：`group/xxx` 是路由组（换一个等于换一批模型、带自动兜底），`auto/xxx` 是单个模型。设置页「翻译 → 路由组」里点一下写的就是这个字段，清单来自网关的 `/v1/models`（本机 108 个）。
 - 配置文件坏了不影响启动：自动改名 `config.json.broken` 并用默认值。
 
 额度是**另一个文件**（岛只读它，不帮你写）：`%APPDATA%\atoll\quota.json`
@@ -158,9 +169,13 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 | 面板页脚那行字被翻页箭头压住 | `.edge` 是全高（`top:0;bottom:0`）热区 | 箭头收到中段（`top:46px;bottom:40px`），页脚右侧留 26px |
 | 额度页电池看着像"满的" | 填充用了 `--t1`（正文近白） | 填充改 `--green`，黄/红仍按 ≤20% / ≤10% 换，长度照 pct || 改名之后长条变成一个空黑胶囊、`Atoll.shell` 未定义、`listen` 报权限被拒 | Tauri v2 的 core 权限按**窗口 label** 白名单发放，`capabilities/default.json` 里还写着旧 label `island` | 窗口 label 改成 `atoll` 后，`"windows"` 必须跟着写成 `["atoll","search"]`——**以后每加一个窗口，都要把它的 label 写进这里**，否则那个窗口的 `listen`/`set_size`/`show` 全废 |
 | 前端整片 JS 挂了但控制台只报一句 `Atoll.style is undefined` | 批量改名把**DOM 引用**也替换了：`island.style` / `island.dataset` 被换成 `Atoll.style` / `Atoll.dataset`（`Atoll` 是命名空间对象，不是元素） | 只有 `window.Island` → `window.Atoll` 该改；`const island = I.el("atoll")` 这类变量名保持 `island`，`island.style/island.dataset` 一律不动 |
-| 搜 `README` 前 80 条全是缓存里的小文件 | 索引是全盘的，WebView2 / Chromium 的 profile 目录里成片放着同名 `README`、`LICENSE`，且它们的 mtime 比你的文档新 | 搜索时按 `HIT_NOISE` 硬过滤（`ebwebview`、`webcache`、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站…），过滤后按路径深浅优先——`C:\WorkXingYao\README.md` 立刻排第一 |
+| 搜 `README` 前 80 条全是缓存里的小文件 | 索引是全盘的，WebView2 / Chromium 的 profile 目录里成片放着同名 `README`、`LICENSE`，且它们的 mtime 比你的文档新 | 搜索时按 `HIT_NOISE` 硬过滤（`ebwebview`、`webcache`、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站…），过滤后按路径深浅优先——`C:\WorkXingYao\Atoll\README.md` 立刻排第一 |
 | 搜索窗在、但打不开第二次 / 每次开都闪一下 | 关窗用 `close()` 会把 webview 销毁，重建要重新加载页面 | `close` 只 `hide()`，下次 `show()+set_focus()`；要换词就发 `atoll://search-fill` 事件，不重建窗口 |
 | 同步命令里建窗口 → 主线程死锁（搜索窗也会踩） | `#[tauri::command]` 默认在主线程跑，`WebviewWindowBuilder::build()` 要把建窗口排回主线程 | `search_open` 写成 `async fn` || 未来 7 天格在窄岛（526 及以下）右边被切掉一列 | `grid-template-columns: repeat(7, 1fr)` 的 `1fr` 最小是内容宽度，7 列挤不下就把格撑出面板 | 改 `repeat(7, minmax(0, 1fr))` + 格内 `min-width:0; overflow:hidden`，温度字号 11/9.5 |
+| 长条里「我自己」那个环标几乎看不见 | 环标 SVG 的 `viewBox` 是 `0 0 1024 1024`，缩到 13px 时 `stroke-width: 1.6` 只剩 0.02px；豆半径 `r=54` 只剩 0.7px | 线宽按比例放大到 `stroke-width: 104`（≈1.3px），豆 `r=118`（≈3px）才看得出是灯；改任何 1024 viewBox 的图形都要先算这一步 |
+| 托盘图标在任务栏上糊成一坨 / 深色任务栏上看不见 | 一开始直接拿桌面图标（带深色方块底）当托盘图；后来换成细环版，但只有深色一套 | 用包里的**细环版**，且按 `HKCU\...\Themes\Personalize\SystemUsesLightTheme` 选白环/深环——为此 `windows` crate 要开 `Win32_System_Registry` |
+| 批量截图脚本把两套主题都拍成了耀黑 | 脚本里调 `Atoll.applySet('theme','porcelain')`，但 `applySet` **没暴露**到 `window.Atoll`（对外只有 `Atoll.shell.expand/collapse`），`undefined` 调用静默失败 | 切主题就走设置页里那颗真芯片：`[data-set=theme][data-val=ink\|porcelain]`，拍完回读 `document.documentElement.dataset.theme` 自检 |
+| 截图翻译偶尔返回一堆零散字 | 网关那条 `auto/deepseek-v4.1-flash-1214` 确实能收图，但"能进图"不等于"认得准字" | 结果按"尽力而为"展示，不当 OCR 用；要准确文字请用系统截图 + 专门 OCR |
 ## 主题
 
 `ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色走。
@@ -198,7 +213,7 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 
 ```powershell
 $env:ATOLL_DEMO_NEED="OpenCode:等你选模型|Muse:等你确认发布"
-Start-Process C:\WorkXingYao\src-tauri\target\debug\atoll.exe
+Start-Process C:\WorkXingYao\Atoll\src-tauri\target\debug\atoll.exe
 ```
 
 长条上这两条会变琥珀常驻词条，Agent 页两行出现「去处理」。点一下 = 标记 + 把那个应用窗口提到前台。
@@ -209,15 +224,21 @@ Start-Process C:\WorkXingYao\src-tauri\target\debug\atoll.exe
 
 ```powershell
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222"
-Start-Process C:\WorkXingYao\src-tauri\target\debug\atoll.exe
-cd C:\WorkXingYao
+Start-Process C:\WorkXingYao\Atoll\src-tauri\target\debug\atoll.exe
+cd C:\WorkXingYao\Atoll
 
 .\tools\cdp.ps1 -Expr "Atoll.invoke('atoll_rect')" -Await      # 窗口在哪、多大
 .\tools\cdp.ps1 -Expr "Atoll.shell.expand(8)" -Await            # 直接展开到第 8 页（设置）
-.\tools\cdp.ps1 -Shot C:\WorkXingYao\shot.png -ShotW 480 -ShotH 435   # 只截 webview
+.\tools\cdp.ps1 -Shot C:\WorkXingYao\Atoll\shot.png -ShotW 480 -ShotH 435   # 只截 webview
 ```
 
-`Atoll.shell.expand(i)` / `.collapse()` 是开发钩子，岛上没有任何地方调它。
+`Atoll.shell.expand(i)` / `.collapse()` 是开发钩子，岛上没有任何地方调它。**`applySet` 没有暴露**（切主题要走设置页那颗真芯片 `[data-set=theme][data-val=ink|porcelain]`）。
+
+一次拍完 8 页 × 2 主题（先量高度再按主题各来一遍）：
+
+```powershell
+pwsh -File C:\WorkXingYao\Atoll\tools\shots-all.ps1
+```
 
 ### 纯界面预览（不启动 Tauri）
 
@@ -226,9 +247,9 @@ cd C:\WorkXingYao
 
 ```powershell
 & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --disable-gpu `
-  --user-data-dir=C:\WorkXingYao\_edgeprofile --force-device-scale-factor=1 --window-size=480,470 `
-  --virtual-time-budget=4000 --screenshot=C:\WorkXingYao\shot.png `
-  "file:///C:/WorkXingYao/ui/preview.html?theme=porcelain&page=prefs"
+  --user-data-dir=C:\WorkXingYao\Atoll\_edgeprofile --force-device-scale-factor=1 --window-size=480,470 `
+  --virtual-time-budget=4000 --screenshot=C:\WorkXingYao\Atoll\shot.png `
+  "file:///C:/WorkXingYao/Atoll/ui/preview.html?theme=porcelain&page=prefs"
 ```
 
 故障注入（验降级用）：
@@ -250,3 +271,5 @@ $env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片
 8. ~~想手打地名/坐标就没有入口了~~ —— 搜索已经用「可激活小窗」这条路走通了（`ui/search.html`），地名/坐标输入哪天要做，照同一套开窗即可。
 9. 搜索只搜**名字**，不搜内容（内容检索要建全文索引，另算一份预算）；也没做「按类型筛 / 按修改时间筛」，等真用起来再说。
 10. `quota.json` 里现在是示例数字，谁来写这份文件（各家 CLI 的用量导出？手工维护？）还没定。
+11. ~~翻译只认 OpenCode Zen~~ —— 已完成：默认走本机 Magpie 网关，设置页「翻译 → 路由组」点一下换组（清单来自网关 `/v1/models`，本机 108 个）。
+12. 截图「译」对图片里的**文字**认得一般（零散 OCR）。要么换成专门的 OCR，要么只给"看着像什么"的说明——还没定。

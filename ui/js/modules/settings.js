@@ -76,6 +76,30 @@
         })
         .join("");
 
+      // 翻译通道：Magpie 网关（本机、免 key）或 OpenCode Zen（要 key）
+      const clip = data.clip || {};
+      const isMagpie = (clip.route || "magpie") !== "zen";
+      const trChip = (val, label, on) =>
+        `<button class="chip${on ? " on" : ""}" data-set="tr-route" data-val="${val}">${label}</button>`;
+      const trBlock = `
+        <div class="set-blk">
+          <div class="set-h">翻译 <span class="dim">截图页的「译」走哪条路</span></div>
+          <div class="chips">
+            ${trChip("magpie", "Magpie 网关（本机·免 key）", isMagpie)}
+            ${trChip("zen", "OpenCode Zen（要 key）", !isMagpie)}
+          </div>
+          ${
+            isMagpie
+              ? `<div class="set-h2">路由组 <span class="dim">换个组＝换一批模型；点一下立刻生效</span></div>
+                 <div class="chips" data-tr-routes>
+                   <span class="dim">正在问网关要清单…</span>
+                 </div>`
+              : `<div class="kv"><div><b>key</b><span>${
+                  clip.zen_key ? "已配" : "还没配（clip.zen_key）"
+                } · 模型 ${I.esc(clip.zen_model || "gpt-5-mini")}</span></div></div>`
+          }
+        </div>`;
+
       return `
         <div class="set-blk">
           <div class="set-h">主题</div>
@@ -109,14 +133,16 @@
           <div class="chips">${mods}</div>
         </div>
 
+        ${trBlock}
+
         <div class="set-blk">
           <div class="set-h">数据源 <span class="dim">改这里要动文件，岛只读</span></div>
           <div class="kv">
             <div><b>截图热键</b><span>${I.esc((data.clip && data.clip.hotkey) || "Alt+`")} · 框选后 Esc 取消</span></div>
             <div><b>翻译通道</b><span>${
-              data.clip && data.clip.zen_key
-                ? "OpenCode Zen · 已配 key（" + I.esc(data.clip.zen_model || "默认模型") + "）"
-                : "OpenCode Zen · 还没配 key，翻译按钮会提示去配"
+              isMagpie
+                ? "Magpie 网关 · " + I.esc(clip.gw_base || "http://127.0.0.1:3425/v1") + " · " + I.esc(clip.gw_model || "")
+                : "OpenCode Zen · " + (clip.zen_key ? "已配 key" : "还没配 key")
             }</span></div>
             <div><b>额度文件</b><span>${I.esc((q && q.file) || "quota.json")} · ${
         q && q.rows ? q.rows.length : 0
@@ -132,10 +158,37 @@
         <div class="set-blk">
           <div class="set-h">退出</div>
           <div class="chips">
-            <button class="chip plain danger" data-set="quit">退出纯展示岛</button>
+            <button class="chip plain danger" data-set="quit">退出 Atoll</button>
             <span class="dim">托盘左键显示/隐藏，右键也能退出</span>
           </div>
         </div>`;
+    },
+
+    // 路由组清单不在快照里：面板一挂就去问网关（2.5s 超时，问不到就写一句人话）
+    onMount: (pbody) => {
+      const box = pbody.querySelector("[data-tr-routes]");
+      if (!box || box.dataset.asked === "1") return;
+      box.dataset.asked = "1";
+      I.invoke("tr_routes")
+        .then((r) => {
+          const items = (r && r.items) || [];
+          if (!items.length) {
+            box.innerHTML = `<span class="dim">${I.esc((r && r.note) || "网关里没有可选模型")}</span>`;
+            return;
+          }
+          const cur = (r && r.current) || "";
+          const pick = (m) =>
+            `<button class="chip${m.id === cur ? " on" : ""}" data-set="tr-model" data-val="${I.esc(m.id)}" title="${I.esc(m.id)}">${I.esc(m.name || m.id)}</button>`;
+          const groups = items.filter((m) => m.group);
+          const models = items.filter((m) => !m.group).slice(0, 6);
+          box.innerHTML =
+            groups.map(pick).join("") +
+            models.map(pick).join("") +
+            `<span class="dim">当前 ${I.esc(cur)} · 网关共 ${items.length} 个，其余可改 config.json</span>`;
+        })
+        .catch((e) => {
+          box.innerHTML = `<span class="dim">问不到网关：${I.esc(String(e && e.message ? e.message : e))}</span>`;
+        });
     },
 
     footer: (data) =>

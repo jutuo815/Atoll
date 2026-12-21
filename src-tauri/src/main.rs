@@ -1,4 +1,4 @@
-// 纯展示岛 · 主进程
+// Atoll · 主进程
 //
 // 职责只有三件：
 //   1. 一个常驻窗口（NOACTIVATE + 透明 + 置顶 + 可拖 + 位置记在配置里）；
@@ -329,6 +329,12 @@ fn clip_text() -> Result<String, String> {
     crate::modules::clipboard::current_text()
 }
 
+/// 翻译通道能选什么：问本机 Magpie 网关要一份路由组/模型清单（网关没起来就返回空 + 原因）
+#[tauri::command]
+async fn tr_routes() -> serde_json::Value {
+    crate::modules::clip::routes()
+}
+
 /// 临时调试出口：前端写，Rust 也写（同一份日志，方便对时间线）。
 #[tauri::command]
 fn dbg_log(msg: String) {
@@ -446,6 +452,7 @@ fn main() {
             search_query,
             search_hit,
             clip_text,
+            tr_routes,
             dbg_log
         ])
         .setup(|app| {

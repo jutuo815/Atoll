@@ -1,4 +1,4 @@
-/* 纯展示岛 · 壳
+/* Atoll · 壳
  *
  * 这一层只做四件事，别的都交给模块：
  *   1. 长条：Agent（固定最左）+ 配置里的左/右条目 + 收起；可沿屏幕拖动
@@ -684,6 +684,13 @@
       await I.store.reloadCatalog();
       S.mods = activeModules();
       measurePanel();
+    } else if (act === "tr-route") {
+      // 翻译走哪条通道：magpie（本机网关，免 key）/ zen（OpenCode Zen，要 key）
+      await I.cfg.save({ clip: Object.assign({}, cfg.clip, { route: d.val }) });
+    } else if (act === "tr-model") {
+      // 换路由组 / 模型：Magpie 里 `group/…` 是路由组，`auto/…` 是单个模型
+      await I.cfg.save({ clip: Object.assign({}, cfg.clip, { gw_model: d.val }) });
+      I.log(`翻译路由切到 ${d.val}`);
     }
 
     I.store.refresh("prefs");

@@ -170,7 +170,7 @@ barItem: ({ data }) => `<span class="wx">${icon}<b>${data.temp_c}°</b></span>`,
 - **例外：`agents`**。它一次返回**多条词条**（几个 Agent 几条，`data-agent="应用名"`），点词条是**跳到那个应用的窗口**（`focus_app`），点词条里的徽章才是展开到 Agent 列表页；`Alt+点` 任何条目都只钉住。
 - 关掉的模块即使还在 `bar.left/right` 里也不会显示（`store.isEnabled` 先过一遍）。
 - **宽度只有一套**：长条宽度 = 面板宽度（`S.w`），最窄 320、最宽 760。条目多了自动变宽；变宽立刻生效，变窄要等 1.2s 且窄过 16px（防时钟走字、温度位数变化把岛晃来晃去）。
-- **回调里画多块内容时，每块宽度必须自己定死**：`agents` 是「条状徽章 32px × N（gap 2px 挨着排）+ 一条 176px 的消息槽」，消息上下翻页只换字不换宽。别让条目按文字长度自适应：翻页/换字会一路改岛宽，看起来就是一长一短地闪。
+- **回调里画多块内容时，每块宽度必须自己定死**：`agents` 是「圆徽章 20px × N（gap 2px 挨着排）+ 一条 176px 的消息槽」，消息上下翻页只换字不换宽。别让条目按文字长度自适应：翻页/换字会一路改岛宽，看起来就是一长一短地闪。
 
 ### 3.5 headline 从哪来：模块报候选，引擎仲裁
 
@@ -200,7 +200,7 @@ barItem: ({ data }) => `<span class="wx">${icon}<b>${data.temp_c}°</b></span>`,
 |---|---|---|
 | 信号 | `agents.rs::needs_now()` | 现在只有 `ATOLL_DEMO_NEED="App:文案\|App:文案"` 注入（验收用）。真钩子接进来就往同一个地方塞 |
 | 行数据 | `rows[].needs_action / need_id / need_text / acked` | `need_id = "应用:文案"`，**文案变了就是新事件**，标记过旧的不会把新的吞掉 |
-| 长条 | `.agb` × N + `.agn` | 一排 20×20 的**正方徽章**挨着排（gap 2px，里面只有应用图标，外圈=状态色），后面跟一条消息槽：每 3.2s 上下翻一次，**文字颜色跟着这条的状态走**（琥珀=等 / 红=错 / 绿=在跑 / 灰=没开）；有待处理时**不翻页、常驻琥珀** |
+| 长条 | `.agb` × N + `.agn` | 一排 20×20 的**圆徽章**挨着排（`border-radius:50%`，gap 2px，里面只有应用图标，外圈=状态色；**第一格是「我自己」，不套外圈，改用 Atoll 环标，环上那颗豆的颜色就是状态**），后面跟一条消息槽：每 3.2s 上下翻一次，**文字颜色跟着这条的状态走**（琥珀=等 / 红=错 / 绿=在跑 / 灰=没开）；有待处理时**不翻页、常驻琥珀** |
 | 按钮 | 行尾 `[data-go]` | 有待处理才出现。点击 → `ack_agent(app, need_id)` |
 | 命令 | `main.rs::ack_agent` | 先在 `agents::acked` 里标记，再 `refresh("agents")`，最后 `focus_app(app)` 把窗口提到前台；提不起来只写进返回文案，不回滚标记 |
 | 之后 | 行里 `已处理` | 长条那条退回普通词条；同一件事不再喊你 |
@@ -264,7 +264,7 @@ cargo test disable_stops_thread_and_reports_zero
 ```powershell
 $env:ATOLL_FAULT='weather'       # 第一次成功，之后一直失败 → 验"保留上次快照"
 $env:ATOLL_FAULT='weather-hard'  # 一次都不成功         → 验"降级卡片"
-C:\WorkXingYao\src-tauri\target\debug\atoll.exe
+C:\WorkXingYao\Atoll\src-tauri\target\debug\atoll.exe
 ```
 
 故障模式下天气的刷新周期缩到 4 秒（正常是 15 分钟），不用干等。`atoll-debug.log` 里会同时有 Rust 侧（`[module]`）和前端侧（`[ui]`）的记录，时间线能对上。

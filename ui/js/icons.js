@@ -20,7 +20,9 @@
     clip: `<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg>`,
     user: `<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>`,
     /** 「我自己」（豆包）：一颗四角星 + 一个光点 —— 13px 下仍看得清，且不是任何应用的 logo */
-    me: `<svg viewBox="0 0 24 24"><path d="M11 3.6l1.7 4.6 4.6 1.7-4.6 1.7L11 16.2 9.3 11.6 4.7 9.9l4.6-1.7z"/><path d="M18.4 15.2l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z"/></svg>`,
+    // 「我自己」：Atoll 的品牌 mark（环礁：一圈留个缺口 + 一颗豆）。
+  // 环跟着徽章的前景色，**豆就是状态灯**——琥珀等 / 绿在跑 / 红取不到数据。
+  me: `<svg viewBox="0 0 1024 1024"><path d="M812.7 402.55A320 320 0 1 1 621.45 211.3" fill="none" stroke="currentColor" stroke-width="104" stroke-linecap="round" stroke-opacity=".45"/><circle cx="738.27" cy="285.73" r="118" fill="currentColor" stroke="none"/></svg>`,
     warn: `<svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.2h.01"/></svg>`,
     retry: `<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>`,
     gear: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>`,

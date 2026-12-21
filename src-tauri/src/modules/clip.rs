@@ -226,19 +226,112 @@ fn sanitize(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// 翻译通道的地址、模型、鉴权头 —— 两条路共用同一段请求代码
+struct Route {
+    url: String,
+    model: String,
+    auth: Option<String>,
+    /// 出错时怎么写这条通道的名字
+    label: String,
+}
+
+fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
+    if cfg.clip.route.trim().eq_ignore_ascii_case("zen") {
+        let key = cfg.clip.zen_key.trim().to_string();
+        if key.is_empty() {
+            return Err(format!(
+                "翻译通道选了 OpenCode Zen，但还没配 key —— 在 {} 里填 clip.zen_key，或在设置里把通道换回 Magpie",
+                crate::engine::config::path().display()
+            ));
+        }
+        return Ok(Route {
+            url: "https://opencode.ai/zen/v1/chat/completions".into(),
+            model: cfg.clip.zen_model.clone(),
+            auth: Some(format!("Bearer {key}")),
+            label: "Zen".into(),
+        });
+    }
+    // 默认：本机 Magpie 网关（免 key，路由组在设置里换）
+    let base = cfg.clip.gw_base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("翻译通道是 Magpie，但 clip.gw_base 是空的".into());
+    }
+    Ok(Route {
+        url: format!("{base}/chat/completions"),
+        model: cfg.clip.gw_model.clone(),
+        auth: None,
+        label: "Magpie 网关".into(),
+    })
+}
+
+/// 列出 Magpie 网关里能选的路由组/模型，给设置页做选择器。
+/// 网关没起来不算错——返回空列表 + 一句人话，页面照样能开。
+pub fn routes() -> Value {
+    let cfg = crate::engine::config::Config::load();
+    let base = cfg.clip.gw_base.trim().trim_end_matches('/').to_string();
+    let mut out: Vec<Value> = Vec::new();
+    let mut note = String::new();
+    if base.is_empty() {
+        note = "clip.gw_base 是空的".into();
+    } else {
+        match ureq::get(&format!("{base}/models"))
+            .timeout(Duration::from_millis(2500))
+            .call()
+        {
+            Ok(r) => {
+                let text = r.into_string().unwrap_or_default();
+                if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                    if let Some(list) = v["data"].as_array() {
+                        for m in list {
+                            let id = m["id"].as_str().unwrap_or("").to_string();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            let name = m["display_name"]
+                                .as_str()
+                                .or_else(|| m["name"].as_str())
+                                .unwrap_or(&id)
+                                .to_string();
+                            // 路由组（group/…）排最前：换一个组等于换一批模型
+                            out.push(json!({
+                                "id": id,
+                                "name": name,
+                                "group": id.starts_with("group/"),
+                                "current": id == cfg.clip.gw_model,
+                            }));
+                        }
+                        out.sort_by(|a, b| {
+                            let ga = a["group"].as_bool().unwrap_or(false);
+                            let gb = b["group"].as_bool().unwrap_or(false);
+                            gb.cmp(&ga).then(
+                                a["id"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .cmp(b["id"].as_str().unwrap_or("")),
+                            )
+                        });
+                    }
+                }
+            }
+            Err(e) => note = format!("网关没应答：{e}"),
+        }
+    }
+    json!({
+        "base": base,
+        "route": cfg.clip.route,
+        "current": cfg.clip.gw_model,
+        "items": out,
+        "note": note
+    })
+}
+
 /// OCR / 翻译：只在用户点「翻译」时调一次（免费通道有限流，不预跑、不批量）。
 pub fn translate(name: &str) -> Result<Value, String> {
     use base64::Engine;
 
     let path = shot::shots_dir().join(sanitize(name)?);
     let cfg = crate::engine::config::Config::load();
-    let key = cfg.clip.zen_key.trim().to_string();
-    if key.is_empty() {
-        return Err(format!(
-            "还没配 OpenCode Zen 的 key —— 在 {} 里填 clip.zen_key 后再试",
-            crate::engine::config::path().display()
-        ));
-    }
+    let route = route_of(&cfg)?;
 
     let bytes = std::fs::read(&path).map_err(|e| format!("读图失败：{e}"))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -247,7 +340,7 @@ pub fn translate(name: &str) -> Result<Value, String> {
         cfg.clip.to
     );
     let body = json!({
-        "model": cfg.clip.zen_model,
+        "model": route.model.clone(),
         "messages": [{
             "role": "user",
             "content": [
@@ -258,12 +351,13 @@ pub fn translate(name: &str) -> Result<Value, String> {
         "max_tokens": 1200
     });
 
-    let resp = ureq::post("https://opencode.ai/zen/v1/chat/completions")
-        .timeout(Duration::from_secs(40))
-        .set("Authorization", &format!("Bearer {key}"))
-        .set("Content-Type", "application/json")
-        .set("Content-Type", "application/json")
-        .send_string(&body.to_string());
+    let mut req = ureq::post(&route.url)
+        .timeout(Duration::from_secs(60))
+        .set("Content-Type", "application/json");
+    if let Some(auth) = &route.auth {
+        req = req.set("Authorization", auth);
+    }
+    let resp = req.send_string(&body.to_string());
 
     match resp {
         Ok(r) => {
@@ -280,16 +374,17 @@ pub fn translate(name: &str) -> Result<Value, String> {
                         text.chars().take(160).collect::<String>()
                     )
                 })?;
-            Ok(json!({ "text": out, "model": cfg.clip.zen_model }))
+            Ok(json!({ "text": out, "model": route.model, "channel": route.label }))
         }
         Err(ureq::Error::Status(code, r)) => {
             let body = r.into_string().unwrap_or_default();
             Err(format!(
-                "Zen 返回 {code}：{}",
+                "{} 返回 {code}：{}",
+                route.label,
                 body.chars().take(160).collect::<String>()
             ))
         }
-        Err(e) => Err(format!("连不上 Zen：{e}")),
+        Err(e) => Err(format!("连不上{}：{e}", route.label)),
     }
 }
 

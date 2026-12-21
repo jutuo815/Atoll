@@ -1,4 +1,4 @@
-/* 纯展示岛 · 壳（长条三档 + 单模块面板）
+/* Atoll · 壳（长条三档 + 单模块面板）
    颜色全部来自 themes.css 的变量。 */
 
 * {
@@ -111,11 +111,11 @@ body {
   flex: 0 0 auto;
 }
 
-/* 长条上的 Agent 徽章：正方形 20×20（和面板里同一套尺寸），只放应用自己的图标 */
+/* 长条上的 Agent 徽章：圆形 20×20，只放应用自己的图标；状态色放外圈 */
 .agb {
   width: 20px;
   height: 20px;
-  border-radius: 6px;
+  border-radius: 50%;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -132,7 +132,7 @@ body {
 .agb img {
   width: 13px;
   height: 13px;
-  border-radius: 3px;
+  border-radius: 4px;
   display: block;
 }
 
@@ -1103,6 +1103,14 @@ body {
 }
 
 /* 底部状态行 */
+/* 设置页里的小标题（比 .set-h 轻一档） */
+.set-h2 {
+  margin: 12px 0 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t2);
+}
+
 .pfoot {
   margin-top: 10px;
   padding-top: 9px;
@@ -1692,7 +1700,8 @@ body {
   display: block;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  /* Atoll 的环：viewBox 1024 里线宽 104，缩到 13px 刚好一圈 */
+  stroke-width: 104;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -1710,8 +1719,20 @@ body {
 }
 
 .agb.self {
-  background: var(--badge-bg, rgba(255, 176, 32, 0.14));
+  background: var(--badge-bg);
+  color: var(--t3);
 }
+
+/* 「我自己」这格：环上的那颗豆才是状态灯，所以不再套外圈，颜色跟着状态走 */
+.agb.self,
+.agb.self.wait,
+.agb.self.run,
+.agb.self.err {
+  box-shadow: inset 0 0 0 1px var(--badge-ring);
+}
+.agb.self.wait { color: var(--amber); }
+.agb.self.run { color: var(--green); }
+.agb.self.err { color: var(--red); }
 
 /* 7 天格：窄岛（320）到宽岛（760）都得 7 列放得下，不许右边被切 */
 .wx-days {

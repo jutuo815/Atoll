@@ -1,18 +1,57 @@
 // 托盘：岛没有任务栏按钮（WS_EX_TOOLWINDOW），所以「怎么退出」「怎么叫回来」
 // 只能挂在托盘上。左键点托盘 = 显示/隐藏，右键 = 菜单（设置 / 退出）。
 //
-// 图标直接用构建里那份 icon-256.png（编译期 embed，不依赖运行目录）：
-// 托盘只要 16/32，缩下去看没问题，颜色和安装包里一致。
+// 图标用 Atoll 图标包里的**细环版**（不带方块底，托盘上只有 16~32px，
+// 方块底会糊成一坨）。包给了白环和深环两套：任务栏是深色就上白环，
+// 浅色任务栏上深环，所以启动时按系统主题挑一份（编译期 embed，不依赖运行目录）。
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// 编译期嵌进来的应用图标（RGBA，交给 tray 用）
-fn tray_image() -> tauri::Result<tauri::image::Image<'static>> {
-    const PNG: &[u8] = include_bytes!("../icons/icon-256.png");
+/// 编译期嵌进来的两套托盘图（RGBA，交给 tray 用）
+const TRAY_DARK_PNG: &[u8] = include_bytes!("../icons/tray-dark.png");
+const TRAY_WHITE_PNG: &[u8] = include_bytes!("../icons/tray-white.png");
 
-    let decoder = png::Decoder::new(PNG);
+/// 系统任务栏是不是深色（HKCU\...\Themes\Personalize\SystemUsesLightTheme）。
+/// 读不到就当深色——Windows 默认就是深色任务栏。
+#[cfg(windows)]
+fn taskbar_is_dark() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let val: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            PCWSTR(val.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return true;
+    }
+    data == 0
+}
+
+#[cfg(not(windows))]
+fn taskbar_is_dark() -> bool {
+    true
+}
+
+/// 把包里的 64px 图按 32px 抽点（托盘只显示 16~32，直接给 64 会糊）
+fn tray_image(png: &'static [u8]) -> tauri::Result<tauri::image::Image<'static>> {
+    let decoder = png::Decoder::new(png);
     let mut reader = decoder
         .read_info()
         .map_err(|e| tauri::Error::AssetNotFound(format!("内嵌图标解不开：{e}")))?;
@@ -62,8 +101,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
 
     TrayIconBuilder::with_id("atoll-tray")
-        .icon(tray_image()?)
-        .tooltip("纯展示岛 · 只展示不派活")
+        .icon(tray_image(if taskbar_is_dark() {
+            TRAY_WHITE_PNG
+        } else {
+            TRAY_DARK_PNG
+        })?)
+        .tooltip("Atoll · 只展示不派活")
         .menu(&menu)
         // 左键自己处理（显示/隐藏），右键才弹菜单
         .show_menu_on_left_click(false)
