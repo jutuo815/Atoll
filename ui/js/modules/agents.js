@@ -15,11 +15,11 @@
     "": { cls: "", color: "var(--t2)" },
   };
 
-  /** 一条 Agent 现在的"状态色"：等你 > 出错 > 在跑 > 其它（只看读得到的事实） */
+  /** 一条 Agent 现在的"状态色"：等你 > 出错 > 真在干活 > 开着但闲着（只看读得到的事实） */
   function toneOf(r) {
     if (r.needs_action) return "wait";
     if (r.state === "err") return "err";
-    if (r.running) return "run";
+    if (r.state === "run") return "run"; // Rust 端按 CPU 占用判定的「真在跑」
     return "";
   }
 
@@ -30,11 +30,14 @@
     return `${r.app} · ${r.activity || "在跑"}`;
   }
 
-  /** 徽章里只放图标；抽不到图标退首字母 */
+  /** 徽章里只放图标；抽不到图标退首字母。外圈环标由 badge 统一套（I.mark） */
   function icoOnly(r) {
-    if (r.self) return I.icons.me;
-    if (r.icon) return `<img src="${r.icon}" alt="">`;
-    return `<span class="ch">${I.esc(r.letter || (r.app || "?").slice(0, 1).toUpperCase())}</span>`;
+    const inner = r.self
+      ? I.icons.me
+      : r.icon
+      ? `<img src="${r.icon}" alt="">`
+      : `<span class="ch">${I.esc(r.letter || (r.app || "?").slice(0, 1).toUpperCase())}</span>`;
+    return I.mark + inner;
   }
 
   /** 翻页：旧的往上走、新的从下面进来（180ms，别拖） */

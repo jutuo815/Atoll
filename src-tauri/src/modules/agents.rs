@@ -169,6 +169,9 @@ impl Module for Agents {
             let is_acked = !need_id.is_empty() && acked.contains(&need_id);
             let needs_action = !need_id.is_empty() && !is_acked;
 
+            // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::busy_pct），不是猜的
+            let busy = is_up && crate::engine::activate::busy_pct(&key) >= crate::engine::activate::BUSY_PCT;
+
             if needs_action {
                 activity = need_text.clone();
             } else if is_acked {
@@ -178,7 +181,13 @@ impl Module for Agents {
             rows.push(json!({
                 "app": s.app,
                 "letter": s.letter,
-                "state": if needs_action { "wait" } else { "" },
+                "state": if needs_action {
+                    "wait"
+                } else if is_up && busy {
+                    "run"
+                } else {
+                    ""
+                },
                 "activity": activity,
                 "when": "",
                 "running": is_up,

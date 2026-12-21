@@ -1,11 +1,17 @@
-/* 图标与徽章：全岛统一 13px 线条、2px 线宽、round 端点
+/* 图标与徽章：全岛统一 20×20 圆形徽章
  *
- * 徽章规则（方案 §9.2）：
- *   · 统一 20×20 圆角 6 的灰底方块，只有图标上色；
- *   · 例外只有一个：截图是虚线取景框；
- *   · Agent 徽章放应用自己的图标（抽不到退字母），状态靠外圈色环。
+ * 徽章规则（方案 §9.2 / §17）：
+ *   · Agent 徽章外圈就是 Atoll 品牌 mark 本体（一圈留缺口的环 + 一颗豆），几何直接照抄资产里的
+ *     `atoll_assets/svg/atoll_logo.svg`（viewBox 裁到图形外接框 140..884，环 r=320、线宽 104、
+ *     豆在右上 45°、r=66——比原图 54 大一点点，因为它在 20px 下要当状态灯用）；
+ *   · **豆 = 状态**：在跑 → 绿且顺时针绕着环转；等你 → 琥珀闪；出错 → 红闪；闲着 → 薄荷常亮；
+ *     没开 → 变淡慢闪。环本身不转（缺口位置固定），转的是豆。
+ *   · 例外只有一个：截图是虚线取景框。
  */
 (function (I) {
+  /** Atoll 环标：环 + 豆。豆放在 <g class="mk-orbit"> 里，CSS 一转就是「豆在环上绕圈」 */
+  const MARK = `<svg class="mk" viewBox="140 140 744 744" aria-hidden="true"><path class="mk-ring" d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke-width="104" stroke-linecap="round"/><g class="mk-orbit"><circle class="mk-bean" cx="738.27" cy="285.73" r="66"/></g></svg>`;
+
   const ICON = {
     clock: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line class="hh" x1="12" y1="12" x2="12" y2="8"/><line class="mm" x1="12" y1="12" x2="12" y2="6.4"/></svg>`,
     sun: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`,
@@ -19,12 +25,8 @@
     tray: `<svg viewBox="0 0 24 24"><path d="M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/></svg>`,
     clip: `<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg>`,
     user: `<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>`,
-    /** 「我自己」（豆包）：一颗四角星 + 一个光点 —— 13px 下仍看得清，且不是任何应用的 logo */
-    // 「我自己」：Atoll 的品牌 mark（环礁：一圈留个缺口 + 一颗豆）。
-  // 环跟着徽章的前景色，**豆就是状态灯**——琥珀等 / 绿在跑 / 红取不到数据。
-  // 「我自己」：豆包的头像 + 一圈虚线环 + 环上一颗豆（豆的颜色/环的动作 = 状态，
-  // 见 app.css 的 .self 系列）。头像文件在 ui/assets/ 下，随页面一起发。
-  me: `<img class="av" src="assets/doubao-avatar.png" alt=""><i class="ring"></i><i class="dot"></i>`,
+    /** 「我自己」：豆包的头像；外面的环和豆由徽章自己套（见 MARK / app.css 的 .mk 系列） */
+    me: `<img class="av" src="assets/doubao-avatar.png" alt="">`,
     warn: `<svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.2h.01"/></svg>`,
     retry: `<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>`,
     gear: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>`,
@@ -35,18 +37,19 @@
   const badge = (tint, icon, extra = "") =>
     `<span class="badge${tint ? ` c-${tint}` : ""}${extra ? ` ${extra}` : ""}">${icon}</span>`;
 
-  /** Agent 徽章：有图标用图标，没有退字母；state 决定外圈色环 */
+  /** Agent 徽章：Atoll 环标在外，应用自己的图标在内；**环上的豆 = 状态灯** */
   const agentBadge = (row) => {
-    // 「我自己」那一格：不画应用 logo，用一个自绘的小岛标记（琥珀色），
-    // 这样它和一排应用徽章既同规格、又一眼能认出来不是某个软件
+    const state = (row && row.state) || "";
+    const off = row && row.running === false ? " off" : "";
     if (row && row.self) {
-      return `<span class="badge agent self has-icon ${row.state || ""}">${ICON.me}</span>`;
+      // 「我自己」：头像在环里，没有状态外圈——状态只由那颗豆表达（避免两套语言）
+      return `<span class="badge agent self has-icon ${state}${off}">${MARK}${ICON.me}</span>`;
     }
     const inner = row.icon
       ? `<img src="${row.icon}" alt="">`
       : I.esc(row.letter || (row.app || "?").slice(0, 1).toUpperCase());
-    const cls = `agent ${row.state || ""}${row.icon ? " has-icon" : ""}`;
-    return `<span class="badge ${cls}">${inner}</span>`;
+    const cls = `agent ${state}${off}${row.icon ? " has-icon" : ""}`;
+    return `<span class="badge ${cls}">${MARK}${inner}</span>`;
   };
 
   /* ── 天气专用：**彩色**图标（不用 currentColor，跟着天气自己上色）───────────
@@ -95,4 +98,5 @@
   I.wx = WX;
   I.badge = badge;
   I.agentBadge = agentBadge;
+  I.mark = MARK;
 })(window.Atoll);

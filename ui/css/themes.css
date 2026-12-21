@@ -32,6 +32,10 @@
   --bat-line: rgba(255, 255, 255, 0.5);
   --cut-line: rgba(255, 255, 255, 0.58);
 
+  /* Atoll 环标：环的线色 + 环上那颗豆的「闲着」色（品牌薄荷） */
+  --mk-stroke: rgba(232, 238, 246, 0.62);
+  --mint: #7ff0e4;
+
   --shadow-bar: 0 6px 16px rgba(0, 0, 0, 0.2);
   --shadow-panel: 0 12px 28px rgba(0, 0, 0, 0.24);
   --ring-pin: rgba(255, 255, 255, 0.6);
@@ -71,6 +75,10 @@
 
   --bat-line: rgba(20, 22, 26, 0.34);
   --cut-line: rgba(20, 22, 26, 0.4);
+
+  /* 白底上环要用原图的近黑，薄荷豆压深一档才看得见 */
+  --mk-stroke: #121820;
+  --mint: #12a99a;
 
   --shadow-bar: 0 8px 22px rgba(20, 22, 26, 0.16),
     inset 0 0 0 1px rgba(20, 22, 26, 0.12);

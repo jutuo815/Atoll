@@ -144,16 +144,13 @@ body {
   color: var(--badge-ink);
 }
 
-/* 状态色只放在外圈上（和面板里的徽章同一套颜色语义） */
+/* 状态色不再画外圈：外圈是 Atoll 环标，状态交给环上那颗豆（见文末 .mk 系列） */
 .agb.wait {
   background: var(--wait-bg);
-  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--amber);
 }
-.agb.run {
-  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--green);
-}
+.agb.run,
 .agb.err {
-  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--red);
+  background: var(--badge-bg);
 }
 .agb.off {
   opacity: 0.45;
@@ -252,14 +249,11 @@ body {
   font-weight: 700;
 }
 
-.badge.agent.wait {
-  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--amber);
-}
-.badge.agent.run {
-  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--green);
-}
+/* 状态不再用外圈：见文末的 Atoll 环标（环 + 豆），豆的颜色才是状态 */
+.badge.agent.wait,
+.badge.agent.run,
 .badge.agent.err {
-  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--red);
+  box-shadow: inset 0 0 0 1px var(--badge-ring);
 }
 
 .c-clock {
@@ -1716,74 +1710,126 @@ body {
   min-height: 12px;
 }
 
-/* 「我自己」（豆包）那一格：豆包的头像 + 一圈**虚线环** + 环上一颗豆。
- * 虚线环和截图徽章同一套「虚线」语义；状态全由这颗豆和环的动作表达：
- *   run  → 环在转（像在干活）
- *   其它 → 豆在闪
- * 所以这一格**不套状态外圈**，免得多出第二套语言。 */
-.badge.agent.self,
-.agb.self {
-  position: relative;
-  padding: 0;
+/* ── Agent 徽章的外圈：Atoll 环标本体 ─────────────────────────────
+ * 几何照抄资产 atoll_logo.svg：环 r=320、线宽 104、缺口在右上、豆在环上 45°。
+ * viewBox 已裁到图形外接框（140..884），所以这个 svg 正好铺满 20×20 的徽章。
+ *
+ * 语义（用户口径）：**豆就是状态灯**
+ *   在跑   → 豆变绿，**顺时针**沿着环绕圈（环自己不动，缺口位置固定）
+ *   等你   → 豆变琥珀，闪
+ *   出错   → 豆变红，闪
+ *   闲着   → 豆是品牌薄荷，常亮
+ *   没开启 → 整体变淡，豆慢闪
+ * 这也是为什么「状态外圈」那套被删掉了：一圈里只有一颗豆该说话。 */
+.mk {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
-  border-radius: 50%;
-  background: var(--badge-bg);
-  box-shadow: inset 0 0 0 1px var(--badge-ring);
-  --st: var(--t3);
+  pointer-events: none;
 }
 
-.badge.agent.self.wait,
-.agb.self.wait { --st: var(--amber); }
-.badge.agent.self.run,
-.agb.self.run { --st: var(--green); }
-.badge.agent.self.err,
-.agb.self.err { --st: var(--red); }
+/* .badge svg / .agb svg 会把 svg 定成 13px 线条图标，这里必须按环标放大并接管描边 */
+.badge .mk,
+.agb .mk {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: none;
+  stroke-width: 0;
+}
+
+.mk-ring {
+  stroke: var(--mk-stroke);
+  stroke-width: 104;
+  stroke-linecap: round;
+  fill: none;
+  transition: stroke .2s ease;
+}
+
+.mk-orbit {
+  transform-box: view-box;
+  transform-origin: 512px 512px;
+}
+
+.mk-bean {
+  fill: var(--st, var(--mint));
+  stroke: none;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* 徽章落在「等你 / 出错 / 在跑 / 闲着」时的豆色 */
+.badge.agent,
+.agb {
+  --st: var(--mint);
+  /* 外圈就是环标本体了，那圈 1px 内描边会跟环重叠成双线，去掉 */
+  box-shadow: none;
+}
+
+.badge.agent.wait,
+.agb.wait { --st: var(--amber); }
+.badge.agent.run,
+.agb.run { --st: var(--green); }
+.badge.agent.err,
+.agb.err { --st: var(--red); }
+.badge.agent.off,
+.agb.off { --st: var(--t3); }
+
+/* 闲着/等你/出错：豆在闪（闪的是豆，不是环） */
+.mk-bean {
+  animation: atoll-blink 1.6s ease-in-out infinite;
+}
+
+/* 在跑：豆不闪，改成绕着环顺时针转 */
+.badge.agent.run .mk-bean,
+.agb.run .mk-bean {
+  animation: none;
+}
+
+.badge.agent.run .mk-orbit,
+.agb.run .mk-orbit {
+  animation: atoll-orbit 2.2s linear infinite;
+}
+
+/* 环标之外的图标要缩进缺口里面：环内空 ≈14.4px，图标 11px、头像 12px 才不压线 */
+.badge.agent img:not(.av),
+.agb img:not(.av) {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  object-fit: contain;
+  display: block;
+  position: relative; /* 压在环标上面（环是 absolute，同层里谁后谁上） */
+}
+
+.badge.agent .ch,
+.agb .ch {
+  font-size: 10px;
+  position: relative;
+}
+
+/* 「我自己」那一格：头像在环里；状态只由那颗豆表达，不再叠第二圈 */
+.badge.agent.self,
+.agb.self {
+  padding: 0;
+}
 
 .badge.agent.self .av,
 .agb.self .av {
   position: absolute;
-  left: 2px;
-  top: 2px;
-  /* <img> 是替换元素，只写 inset 不写尺寸会按原图 720px 铺开（被长条裁掉只剩一块底色） */
-  width: calc(100% - 4px);
-  height: calc(100% - 4px);
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   object-fit: cover;
   display: block;
 }
 
-.badge.agent.self .ring,
-.agb.self .ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 1.5px dashed color-mix(in srgb, var(--st) 80%, transparent);
-  pointer-events: none;
-}
-
-.badge.agent.self.run .ring,
-.agb.self.run .ring {
-  animation: atoll-spin 1.5s linear infinite;
-}
-
-.badge.agent.self .dot,
-.agb.self .dot {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--st);
-  animation: atoll-blink 1.5s ease-in-out infinite;
-  pointer-events: none;
-}
-
-/* 在跑的时候靠环转，豆常亮；其它状态豆在闪 */
-.badge.agent.self.run .dot,
-.agb.self.run .dot { animation: none; }
-
-@keyframes atoll-spin {
+@keyframes atoll-orbit {
   to { transform: rotate(1turn); }
 }
 
