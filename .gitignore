@@ -3,3 +3,6 @@ _edgeprofile/
 *.log
 shot-*.png
 !docs/*.png
+
+# 临时放大自检图（tools 里随手 Crop 出来的）
+_z*.png
