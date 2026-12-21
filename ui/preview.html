@@ -1,0 +1,75 @@
+<!doctype html>
+<!--
+  开发预览页（只在浏览器里看界面用，不参与运行时）
+
+  为什么要它：真机截图会被全屏游戏/别的顶层窗口盖住，而且要看"设置页长什么样"
+  得先点进那一页。这里用一份假桥（window.__TAURI__）喂固定快照，界面走的是
+  同一套 css/js —— 和岛上看到的是同一份代码。
+
+  用法（无头 Edge 也行）：
+    preview.html?theme=ink&page=prefs
+    preview.html?theme=porcelain&page=quota
+  page 可取值：calendar / agents / quota / weather / search / feed / tray / clip / prefs
+-->
+<html lang="zh-CN" data-theme="ink">
+  <head>
+    <meta charset="utf-8" />
+    <title>Atoll 预览</title>
+    <link rel="stylesheet" href="css/themes.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <style>
+      /* 预览时给个假背景，好判断描边/投影 */
+      body {
+        background: #26272b;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="atoll" class="atoll" data-mode="quiet" data-pinned="0">
+      <header class="bar" id="bar">
+        <span class="seg lead" id="bar-lead"></span>
+        <span class="seg left" id="bar-left"></span>
+        <span class="spring"></span>
+        <span class="seg right" id="bar-right"></span>
+        <button class="collapse" id="collapse" data-no-drag title="收起">⌃</button>
+      </header>
+
+      <section class="panel" id="panel" hidden>
+        <button class="edge l" id="prev" data-no-drag title="上一个模块">‹</button>
+        <div class="pbody" id="pbody"></div>
+        <button class="edge r" id="next" data-no-drag title="下一个模块">›</button>
+        <div class="dots" id="dots"></div>
+      </section>
+    </div>
+
+    <script src="preview-data.js"></script>
+    <script src="js/core/ns.js"></script>
+    <script src="js/icons.js"></script>
+    <script src="js/core/cfg.js"></script>
+    <script src="js/core/registry.js"></script>
+    <script src="js/core/store.js"></script>
+    <script src="js/core/clockbus.js"></script>
+    <script src="js/core/frame.js"></script>
+    <script src="js/core/theme.js"></script>
+    <script src="js/modules/calendar.js"></script>
+    <script src="js/modules/agents.js"></script>
+    <script src="js/modules/quota.js"></script>
+    <script src="js/modules/weather.js"></script>
+    <script src="js/modules/placeholders.js"></script>
+    <script src="js/modules/settings.js"></script>
+    <script src="js/app.js"></script>
+    <script>
+      (function () {
+        const q = new URLSearchParams(location.search);
+        const page = q.get("page") || "calendar";
+        // 等壳跑完 boot 再展开，不然量高量到的是空 DOM
+        setTimeout(() => {
+          const list = Atoll.store.order();
+          const idx = Math.max(0, list.indexOf(page));
+          Atoll.theme.apply(Atoll.cfg.get().theme);
+          Atoll.shell && Atoll.shell.expand(idx);
+        }, 400);
+      })();
+    </script>
+  </body>
+</html>

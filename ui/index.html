@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+  <head>
+    <meta charset="utf-8" />
+    <title>Atoll</title>
+    <link rel="stylesheet" href="css/themes.css" />
+    <link rel="stylesheet" href="css/app.css" />
+  </head>
+  <body>
+    <div id="atoll" class="atoll" data-mode="quiet" data-pinned="0">
+      <!-- 长条：Agent 固定最左 → 左侧自定义条目 → 弹簧 → 右侧自定义条目 → 收起 -->
+      <header class="bar" id="bar">
+        <span class="seg lead" id="bar-lead"></span>
+        <span class="seg left" id="bar-left"></span>
+        <span class="spring"></span>
+        <span class="seg right" id="bar-right"></span>
+        <button class="collapse" id="collapse" data-no-drag title="收起">⌃</button>
+      </header>
+
+      <section class="panel" id="panel" hidden>
+        <button class="edge l" id="prev" data-no-drag title="上一个模块">‹</button>
+        <div class="pbody" id="pbody"></div>
+        <button class="edge r" id="next" data-no-drag title="下一个模块">›</button>
+        <div class="dots" id="dots"></div>
+      </section>
+    </div>
+
+    <!-- 框架层：顺序不能乱（ns → 图标 → 配置 → 注册表 → 仓 → 时钟 → 外壳 → 主题） -->
+    <script src="js/core/ns.js"></script>
+    <script src="js/icons.js"></script>
+    <script src="js/core/cfg.js"></script>
+    <script src="js/core/registry.js"></script>
+    <script src="js/core/store.js"></script>
+    <script src="js/core/clockbus.js"></script>
+    <script src="js/core/frame.js"></script>
+    <script src="js/core/theme.js"></script>
+
+    <!-- 模块：加一个模块就在这里加一行 -->
+    <script src="js/modules/calendar.js"></script>
+    <script src="js/modules/agents.js"></script>
+    <script src="js/modules/quota.js"></script>
+    <script src="js/modules/weather.js"></script>
+    <script src="js/modules/clipboard.js"></script>
+    <script src="js/modules/search.js"></script>
+    <script src="js/modules/clip.js"></script>
+    <script src="js/modules/placeholders.js"></script>
+    <script src="js/modules/settings.js"></script>
+    <script src="js/modules/demo.js"></script>
+
+    <!-- 壳 -->
+    <script src="js/app.js"></script>
+  </body>
+</html>

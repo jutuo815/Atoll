@@ -1,0 +1,85 @@
+/* ─────────────────────────────────────────────────────────────
+   双主题 token（方案 §4.2 / §10）
+   规则：组件里不许出现颜色字面量，一律走变量。
+   切主题只换 <html data-theme>，不重建窗口、不重载页面。
+   ───────────────────────────────────────────────────────────── */
+
+[data-theme="ink"] {
+  --ink: #17181c;
+  --surface: rgba(255, 255, 255, 0.05);
+  --line: rgba(255, 255, 255, 0.08);
+
+  --t1: #f2f3f5;
+  --t2: #9aa0a6;
+  --t3: #5f6368;
+
+  --amber: #ffb020;
+  --red: #ff5a4f;
+  --green: #3dd68c;
+
+  --badge-bg: #2b2e35;
+  --badge-ring: rgba(255, 255, 255, 0.16);
+  --badge-ink: #a9afb7;
+
+  --c-clock: #8ab4f8;
+  --c-wx: #5bc8dd;
+  --c-quota: #a78bfa;
+  --c-search: #f2a0c0;
+  --c-feed: #ff9e64;
+  --c-tray: #d7dce4;
+  --c-clip: #e3e6ea;
+
+  --bat-line: rgba(255, 255, 255, 0.5);
+  --cut-line: rgba(255, 255, 255, 0.58);
+
+  --shadow-bar: 0 6px 16px rgba(0, 0, 0, 0.2);
+  --shadow-panel: 0 12px 28px rgba(0, 0, 0, 0.24);
+  --ring-pin: rgba(255, 255, 255, 0.6);
+  /* 悬停底 / 浮层底（行 hover、⋯ 菜单） */
+  --hover: rgba(255, 255, 255, 0.06);
+  --card: #1d1f24;
+  /* 长条上「待处理」词条的底色与描边（要能一眼看出是在等你） */
+  --wait-bg: rgba(255, 176, 32, 0.13);
+  --amber-dim: rgba(255, 176, 32, 0.42);
+}
+
+[data-theme="porcelain"] {
+  --ink: #ffffff;
+  --surface: #ffffff;
+  --line: rgba(20, 22, 26, 0.1);
+
+  --t1: #15171b;
+  --t2: #5c636e;
+  --t3: #8b929c;
+
+  /* 白底上原色对比不足，三色统一压深一档 */
+  --amber: #c97c00;
+  --red: #cf342b;
+  --green: #0b9662;
+
+  --badge-bg: #e9ebef;
+  --badge-ring: rgba(20, 22, 26, 0.07);
+  --badge-ink: #464c55;
+
+  --c-clock: #2f6bd6;
+  --c-wx: #0f8497;
+  --c-quota: #6a4bd8;
+  --c-search: #c04a88;
+  --c-feed: #b85f1e;
+  --c-tray: #3f454d;
+  --c-clip: #22252a;
+
+  --bat-line: rgba(20, 22, 26, 0.34);
+  --cut-line: rgba(20, 22, 26, 0.4);
+
+  --shadow-bar: 0 8px 22px rgba(20, 22, 26, 0.16),
+    inset 0 0 0 1px rgba(20, 22, 26, 0.12);
+  --shadow-panel: 0 14px 30px rgba(20, 22, 26, 0.14),
+    inset 0 0 0 1px rgba(20, 22, 26, 0.1);
+  --ring-pin: rgba(20, 22, 26, 0.55);
+  /* 瓷白的悬停底要「压深」而不是提亮 */
+  --hover: rgba(20, 22, 26, 0.055);
+  --card: #ffffff;
+  --wait-bg: rgba(201, 124, 0, 0.1);
+  --amber-dim: rgba(201, 124, 0, 0.38);
+}

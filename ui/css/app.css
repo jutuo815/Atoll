@@ -1,0 +1,1813 @@
+/* 纯展示岛 · 壳（长条三档 + 单模块面板）
+   颜色全部来自 themes.css 的变量。 */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Microsoft YaHei UI", "Segoe UI Variable Text", system-ui, sans-serif;
+  color: var(--t1);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+.atoll {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* ── 长条 ── */
+.bar {
+  width: 100%;
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border-radius: 20px;
+  background: var(--ink);
+  box-shadow: var(--shadow-bar);
+  white-space: nowrap;
+  cursor: pointer;
+  overflow: hidden;
+  transition: box-shadow 150ms ease;
+}
+
+.atoll[data-pinned="1"] .bar {
+  box-shadow: var(--shadow-bar), 0 0 0 1.5px var(--ring-pin);
+}
+
+/* 拖拽中：光标换成抓手，状态环弱化（别让人以为在拖的是个按钮） */
+.atoll[data-dragging="1"] .bar {
+  cursor: grabbing;
+}
+
+.seg {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* 弹簧：把左右两串条目推到两头 */
+.spring {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 长条上的一个条目（由模块的 barItem() 画） */
+.bi {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.bi:hover {
+  background: var(--surface);
+}
+
+.bi .txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+
+/* 长条上的 Agent 词条：一个 Agent 一条，宽度固定，长文字在里面滚 ──
+   宽度必须固定：词条按文字长度伸缩的话，滚动到底/换字都会改岛宽 → 一长一短地闪。 */
+.bi[data-item="agents"] {
+  gap: 4px;
+}
+
+/* 外层是「一组词条」，悬停反馈交给每个词条自己，别整块一起亮 */
+.bi[data-item="agents"]:hover {
+  background: transparent;
+}
+
+/* ── 长条最左的 Agent 区：条状徽章并排 + 一条上下翻页的状态消息 ──
+   徽章之间只留 2px（挨在一起，像一排指示灯）；消息槽宽度固定，
+   翻页只换字不换宽，岛才不会跟着消息长短一伸一缩。 */
+.agbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* 长条上的 Agent 徽章：正方形 20×20（和面板里同一套尺寸），只放应用自己的图标 */
+.agb {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--badge-bg);
+  box-shadow: inset 0 0 0 1px var(--badge-ring);
+  cursor: pointer;
+}
+
+.agb:hover {
+  background: var(--surface);
+}
+
+.agb img {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  display: block;
+}
+
+.agb .ch {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--badge-ink);
+}
+
+/* 状态色只放在外圈上（和面板里的徽章同一套颜色语义） */
+.agb.wait {
+  background: var(--wait-bg);
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--amber);
+}
+.agb.run {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--green);
+}
+.agb.err {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--red);
+}
+.agb.off {
+  opacity: 0.45;
+}
+
+/* 状态消息：一次只显示一条，上下翻页；颜色跟着这条消息的状态走 */
+.agn {
+  position: relative;
+  width: 176px;
+  height: 18px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  cursor: pointer;
+  margin-left: 2px;
+}
+
+.agn b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--t2);
+  will-change: transform, opacity;
+}
+
+.agn.wait b {
+  font-weight: 600;
+}
+  50% {
+    opacity: 1;
+  }
+}
+
+.clock {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.wx {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--t2);
+  font-size: 13px;
+}
+
+.wx svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 收起键在安静态只是「看不见」，位置仍然占着——这样展开/收起时岛宽一个像素都不变，
+   不会出现一长一短（display:none 会让宽度跳一下，正是用户说的那个闪）。 */
+.atoll[data-mode="quiet"] .collapse {
+  visibility: hidden;
+}
+
+/* ── 徽章（§9.2）：统一灰底方块，色只放图标上 ── */
+.badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--badge-bg);
+  box-shadow: inset 0 0 0 1px var(--badge-ring);
+  color: var(--badge-ink);
+}
+
+.badge svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.badge.agent {
+  border-radius: 22%;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.badge.agent.wait {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--amber);
+}
+.badge.agent.run {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--green);
+}
+.badge.agent.err {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--red);
+}
+
+.c-clock {
+  color: var(--c-clock);
+}
+.c-wx {
+  color: var(--c-wx);
+}
+.c-quota {
+  color: var(--c-quota);
+}
+.c-search {
+  color: var(--c-search);
+}
+.c-feed {
+  color: var(--c-feed);
+}
+.c-tray {
+  color: var(--c-tray);
+}
+
+/* 截图：全岛唯一虚线取景框 */
+.badge.clip {
+  background: none;
+  border: 1px dashed var(--cut-line);
+  color: var(--c-clip);
+}
+
+/* ── 面板 ── */
+.collapse {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.collapse:hover {
+  background: var(--surface);
+  color: var(--t2);
+}
+
+.panel {
+  width: 100%;
+  margin-top: 8px;
+  position: relative;
+  border-radius: 14px;
+  background: var(--ink);
+  box-shadow: var(--shadow-panel);
+  overflow: hidden;
+  /* 左右 32 + pbody 的 8：内容仍在原来的 40，但 pbody 的裁剪边界退到 32，
+     徽章外圈 1.5px 的色环就不会被切掉左半边（原来贴着 40 直接被裁） */
+  padding: 14px 32px 26px;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.pbody {
+  overflow: hidden;
+  /* 这 8px 是给悬停底色、状态色环留的出血位（行用 margin -8 抵回来） */
+  padding: 0 8px;
+}
+
+/* noMeasure 的页面（设置）：高度跟别人一样，内容多了自己滚 */
+.pbody.scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+/* 滚动条不画出来：岛是无边框浮层，一条系统滚动条很扎眼 */
+.pbody.scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.phead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t2);
+  margin-bottom: 10px;
+}
+
+.phead .more {
+  margin-left: auto;
+  color: var(--t3);
+  letter-spacing: 1px;
+}
+
+.edge {
+  position: absolute;
+  /* 上下各让出一段：别压住页脚那行字和标题栏，只在中段当翻页热区 */
+  top: 46px;
+  bottom: 40px;
+  width: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--t3);
+  font-size: 18px;
+  opacity: 0.35;
+  cursor: pointer;
+}
+
+.edge:hover {
+  opacity: 1;
+}
+
+.edge.l {
+  left: 0;
+}
+.edge.r {
+  right: 0;
+}
+
+.dots {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 9px;
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+}
+
+.dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+.dots i.on {
+  background: var(--t2);
+}
+
+/* ── 内容件 ── */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  padding: 7px 0;
+}
+
+.row .name {
+  width: 110px;
+  flex: none;
+}
+
+.row .st {
+  flex: 1;
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .tm {
+  color: var(--t3);
+  font-size: 12px;
+  flex: none;
+}
+
+/* Agent 行：整行可点（跳窗口），右侧「⋯」单独管列表（§3.2） */
+.agent-row {
+  cursor: pointer;
+  border-radius: 6px;
+  margin: 0 -8px;
+  padding: 7px 8px;
+}
+
+.agent-row:hover {
+  background: var(--hover);
+}
+
+/* 没在运行的那几行压暗一档：一眼分得出「开着」和「没开」 */
+.agent-row.off {
+  opacity: 0.55;
+}
+
+.agent-row .st {
+  flex: 0 1 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 行里的弹性空档：让「去处理」紧跟在这句话后面，而不是被甩到行尾 */
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 待处理的那一行：左侧一条琥珀竖线，行尾给一个「去处理」按钮 */
+.agent-row.wait {
+  box-shadow: inset 2px 0 0 var(--amber);
+  background: var(--wait-bg);
+}
+
+.agent-row .go {
+  flex: none;
+  margin-left: 6px;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--amber-dim);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--amber);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.agent-row .go:hover {
+  background: var(--wait-bg);
+  border-color: var(--amber);
+}
+
+.agent-row .go:active {
+  transform: translateY(0.5px);
+}
+
+/* 标记完的那一行：给一句「已处理」，别让人以为按钮失灵 */
+.agent-row .ok {
+  flex: none;
+  margin-left: 6px;
+  color: var(--t3);
+  font-size: 12px;
+}
+
+.row-more {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t3);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.45;
+}
+
+.agent-row:hover .row-more,
+.agent-row.menu-open .row-more {
+  opacity: 1;
+}
+
+.row-more:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+/* 「⋯」的小菜单：贴着行右边缘弹，三项而已，不做二级 */
+.row-menu {
+  position: absolute;
+  z-index: 40;
+  min-width: 124px;
+  padding: 5px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 32%);
+}
+
+.row-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.row-menu button:hover {
+  background: var(--hover);
+}
+
+.row-menu .sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line);
+}
+
+.bi .more {
+  color: var(--t3);
+  font-size: 11px;
+  margin-left: 2px;
+}
+
+.muted {
+  color: var(--t3);
+}
+
+.stale {
+  font-size: 12px;
+  color: var(--t3);
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+
+/* 电池（§9.3） */
+.bat {
+  position: relative;
+  width: 26px;
+  height: 13px;
+  flex: none;
+  border-radius: 4px;
+  padding: 2px;
+  box-shadow: inset 0 0 0 1.5px var(--bat-line);
+}
+
+.bat::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: 4px;
+  width: 2px;
+  height: 5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--bat-line);
+}
+
+.bat i {
+  display: block;
+  height: 100%;
+  border-radius: 1.5px;
+  /* 默认就是"够用"的绿：近白色填充在耀黑下看不出还剩多少 */
+  background: var(--green);
+}
+
+.bat.warn i {
+  background: var(--amber);
+}
+.bat.bad i {
+  background: var(--red);
+}
+.bat.off i {
+  background: var(--t3);
+}
+.bat.bad {
+  animation: batpulse 1.4s ease-in-out infinite;
+}
+
+@keyframes batpulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* 万年历 */
+.cal-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cal-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--t1);
+}
+
+.cal-meta {
+  font-size: 12px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-sub {
+  font-size: 12.5px;
+  color: var(--t2);
+  margin-top: 4px;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.cal-wd {
+  font-size: 11.5px;
+  color: var(--t3);
+  text-align: center;
+  padding: 4px 0;
+}
+
+.cal-wd.we {
+  color: var(--t2);
+}
+
+.cal-cell {
+  position: relative;
+  height: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1.05;
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-cell.out {
+  color: var(--t3);
+  opacity: 0.55;
+}
+
+.cal-cell.rest {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
+}
+
+.cal-cell.rest.out {
+  color: var(--t3);
+  background: none;
+}
+
+.cal-cell .mk {
+  font-style: normal;
+  font-size: 8.5px;
+  line-height: 1;
+  letter-spacing: 0;
+  color: var(--red);
+  opacity: 0.9;
+}
+
+.cal-cell.work .mk {
+  color: var(--t3);
+}
+
+.cal-cell.out .mk {
+  opacity: 0.5;
+}
+
+.cal-cell.today {
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1.5px var(--t2);
+}
+
+.cal-foot {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--t2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cal-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.cal-line b {
+  font-weight: 600;
+  color: var(--red);
+  min-width: 28px;
+}
+
+.cal-line.work b {
+  color: var(--t3);
+}
+
+.cal-line span {
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 剪贴板中转站 */
+.clip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 2px;
+}
+
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.clip-row:hover {
+  background: var(--hover);
+}
+
+.clip-row.fresh {
+  box-shadow: inset 2px 0 0 var(--green);
+}
+
+.clip-kind {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.5;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--t3);
+  font-weight: 600;
+}
+
+.clip-kind.k-text {
+  color: var(--green);
+}
+
+.clip-kind.k-files {
+  color: var(--amber);
+}
+
+.clip-txt {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--t1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clip-meta {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-row .cp {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.clip-row .cp.off {
+  opacity: 0.45;
+}
+
+.clip-row:hover .cp {
+  color: var(--t1);
+}
+
+/* 本地搜索 */
+.sch-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--t1);
+  padding: 2px 0 6px;
+}
+
+.sch-run i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
+  animation: sch-pulse 1.4s ease-in-out infinite;
+}
+
+.sch-run.done i {
+  background: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 16%, transparent);
+  animation: none;
+}
+
+.sch-run b {
+  font-weight: 600;
+}
+
+.sch-run span {
+  font-size: 12px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes sch-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.sch-drives {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sch-drive {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+
+.sch-d {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.sch-n {
+  font-size: 12px;
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+}
+
+.sch-mb {
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sch-h {
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--t3);
+  letter-spacing: 0.02em;
+}
+
+.sch-files {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.sch-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  margin: 0 -8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+.sch-file:hover {
+  background: var(--hover);
+}
+
+.sch-fn {
+  flex: 0 0 auto;
+  max-width: 46%;
+  color: var(--t1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sch-fd {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--t3);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.sch-fa {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sch-cur {
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.empty {
+  font-size: 13px;
+  color: var(--t2);
+  padding: 14px 0 4px;
+  text-align: center;
+}
+
+.empty .hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--t3);
+}
+
+/* 量高度用 */
+.measure {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ── 框架统一件（§11 第 4 步） ─────────────────────────── */
+
+/* 卡片头：徽章 + 标题 + 角标 + ⋯ */
+.phead .ttl {
+  color: var(--t1);
+  font-weight: 600;
+}
+
+.tag {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--t2);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.tag.dim {
+  color: var(--t3);
+}
+
+/* 徽章里放应用图标（Agent） */
+.badge.has-icon {
+  padding: 2px;
+  overflow: hidden;
+}
+
+.badge img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 4px;
+}
+
+.badge.c-warn {
+  color: var(--amber);
+}
+
+/* 徽章外环报状态（额度吃紧时用；形状不变，只加环） */
+.badge.warn {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--amber);
+}
+
+.badge.bad {
+  box-shadow: inset 0 0 0 1px var(--badge-ring), 0 0 0 1.5px var(--red);
+}
+
+/* 骨架 */
+.sk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0 4px;
+}
+
+.sk i {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--surface);
+  animation: sk 1.2s ease-in-out infinite;
+}
+
+.sk i.s {
+  width: 55%;
+}
+
+@keyframes sk {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 标准状态块：错误 / 未接入 */
+.state {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0 6px;
+}
+
+.state .state-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.state b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.state span {
+  font-size: 12.5px;
+  color: var(--t2);
+  line-height: 1.5;
+}
+
+.state .dim {
+  color: var(--t3);
+}
+
+/* 底部状态行 */
+.pfoot {
+  margin-top: 10px;
+  padding-top: 9px;
+  /* 右边留出翻页热区的宽度，页脚文字不会从箭头底下穿过去 */
+  padding-right: 26px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--t3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pfoot.warn {
+  color: var(--amber);
+}
+
+.pfoot > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pfoot .retry {
+  margin-left: auto;
+  flex: none;
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--t1);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pfoot .retry:hover {
+  color: var(--amber);
+}
+
+/* 天气大图 */
+.wx-big {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0 4px;
+}
+
+.wx-ico svg {
+  width: 34px;
+  height: 34px;
+  fill: none;
+  stroke: var(--c-wx);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wx-temp {
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -1px;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-desc {
+  font-size: 13px;
+  color: var(--t2);
+  margin-left: 2px;
+}
+
+.wx-meta {
+  font-size: 11.5px;
+  color: var(--t3);
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 58%;
+}
+
+/* 预警片：蓝/黄/橙/红 = 级别，颜色只放在这一块上，不外溢 */
+.wx-warns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+
+.wx-warn {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  border: 1px solid transparent;
+  max-width: 100%;
+}
+
+.wx-warn b {
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.wx-warn span {
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wx-warn.lv-blue {
+  color: #2f7ef0;
+  background: color-mix(in srgb, #2f7ef0 12%, transparent);
+  border-color: color-mix(in srgb, #2f7ef0 35%, transparent);
+}
+
+.wx-warn.lv-yellow {
+  color: #c98a00;
+  background: color-mix(in srgb, #f2b705 16%, transparent);
+  border-color: color-mix(in srgb, #f2b705 40%, transparent);
+}
+
+.wx-warn.lv-orange {
+  color: #d2711a;
+  background: color-mix(in srgb, #f2801e 15%, transparent);
+  border-color: color-mix(in srgb, #f2801e 40%, transparent);
+}
+
+.wx-warn.lv-red {
+  color: #d33b32;
+  background: color-mix(in srgb, #e8483c 14%, transparent);
+  border-color: color-mix(in srgb, #e8483c 38%, transparent);
+}
+
+/* 未来 6 小时 */
+.wx-hours {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.wx-h {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 0 5px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+
+.wx-ht {
+  font-size: 10.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-hi svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: none;
+  display: block;
+}
+
+.wx-hv {
+  font-size: 12px;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-hp {
+  font-size: 10px;
+  color: #3f97f6;
+  font-variant-numeric: tabular-nums;
+  min-height: 12px;
+}
+
+/* 下雨摘要 */
+.wx-rain {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--t2);
+}
+
+.wx-rain b {
+  color: var(--t1);
+  font-weight: 600;
+}
+
+.wx-rain .rd {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #3f97f6;
+  flex: 0 0 auto;
+}
+
+.wx-rain .rd.l2 {
+  background: #2f7ef0;
+}
+
+.wx-rain .rd.l3 {
+  background: #1f63d6;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #1f63d6 22%, transparent);
+}
+
+/* 长条上的"几小时后有雨"小标 */
+.wx .wx-drop {
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 4px;
+  color: #2f7ef0;
+  background: color-mix(in srgb, #2f7ef0 14%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx .wx-drop.l3,
+.wx .wx-drop.l4 {
+  color: #fff;
+  background: #1f63d6;
+}
+
+/* ── 设置页（prefs 模块） ─────────────────────────────────
+   一行一块，块与块之间用极细分割线；选项是 chip，亮着=已选。 */
+.set-blk {
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+
+.set-blk:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.set-h {
+  font-size: 11.5px;
+  color: var(--t2);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.set-h .dim {
+  color: var(--t3);
+  font-size: 11px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 3px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--t2);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.chip .badge {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  opacity: 0.45;
+}
+
+.chip:hover {
+  color: var(--t1);
+}
+
+.chip.on {
+  color: var(--t1);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line), 0 0 0 1px var(--ring-pin);
+}
+
+.chip.on .badge {
+  opacity: 1;
+}
+
+.chip.lock {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* 危险动作（退出）：平时安静，悬停才现红 */
+.chip.danger {
+  color: var(--t2);
+}
+
+.chip.danger:hover {
+  color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red);
+}
+
+.chip:only-child,
+.chip.plain {
+  padding: 0 10px;
+}
+
+/* 还能往下滚的时候，底部来一层渐隐，别让人以为到底了 */
+.panel.scrollable::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 18px;
+  border-radius: 0 0 14px 14px;
+  background: linear-gradient(rgba(0, 0, 0, 0), var(--ink));
+  pointer-events: none;
+}
+
+
+/* 截图（clip）：一行一张缩略图 + 复制/译，右上角「截一张」 */
+.sh-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 8px;
+}
+
+.sh-new {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--t1);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.sh-new:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+}
+
+.sh-new b {
+  font-weight: 600;
+}
+
+.sh-new span {
+  font-size: 10.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sh-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sh-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sh-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+}
+
+.sh-row:hover {
+  background: var(--hover);
+}
+
+.sh-thumb {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 40px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sh-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.18s;
+}
+
+.sh-thumb img.on {
+  opacity: 1;
+}
+
+.sh-noimg {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--t3);
+}
+
+.sh-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sh-line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.sh-dim {
+  font-size: 12.5px;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+
+.sh-meta {
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sh-tr {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--t2);
+  margin-top: 2px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.sh-tr-t {
+  color: var(--t1);
+}
+
+.sh-tr-e {
+  color: var(--red);
+}
+
+.sh-acts {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 4px;
+}
+
+.sh-act {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--t2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sh-act:hover {
+  color: var(--t1);
+  border-color: color-mix(in srgb, var(--t1) 30%, var(--line));
+}
+
+.sh-act.tr:hover {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--line));
+}
+
+/* 未来 7 天：一天一格竖着排（周几 / 图标 / 高低温 / 概率），一行七格不折行 */
+.wx-days-h {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.wx-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  margin-top: 5px;
+}
+
+.wx-d {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 0 4px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+
+.wx-d.today {
+  background: var(--card);
+  border-color: var(--line);
+}
+
+.wx-dw {
+  font-size: 10.5px;
+  color: var(--t3);
+}
+
+.wx-d.today .wx-dw {
+  color: var(--amber);
+}
+
+.wx-di svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: none;
+  display: block;
+}
+
+.wx-dt {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-dt b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.wx-dt i {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--t3);
+}
+
+.wx-dp {
+  font-size: 10px;
+  color: #3f97f6;
+  font-variant-numeric: tabular-nums;
+  min-height: 12px;
+}
+
+/* 「我自己」（豆包）那一格：同规格方徽章，图标固定琥珀色 —— 一眼看出它不是某个软件 */
+.badge.agent.self,
+.agb.self {
+  color: var(--amber);
+}
+
+.badge.agent.self svg,
+.agb.self svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 长条 Agent 徽章里的矢量图标（「我自己」那格走这里；应用图标是 <img>） */
+.agb svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.agb.self {
+  background: var(--badge-bg, rgba(255, 176, 32, 0.14));
+}
+
+/* 7 天格：窄岛（320）到宽岛（760）都得 7 列放得下，不许右边被切 */
+.wx-days {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.wx-d {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wx-dw,
+.wx-dt,
+.wx-dp {
+  white-space: nowrap;
+}
+
+.wx-dt {
+  gap: 2px;
+}
+
+.wx-dt b {
+  font-size: 11px;
+}
+
+.wx-dt i {
+  font-size: 9.5px;
+}
+
+/* 额度行：电池右边把百分比写出来（只靠电池长度看不出「还剩几个点」） */
+.pct {
+  flex: 0 0 auto;
+  width: 36px;
+  text-align: right;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--t2);
+}
+
+.pct.warn {
+  color: var(--amber);
+}
+
+.pct.bad {
+  color: var(--red);
+}
+
+/* 设置页「数据源」块：左标签右说明，长说明自动换行 */
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.kv > div {
+  display: flex;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.kv b {
+  flex: 0 0 auto;
+  width: 64px;
+  font-weight: 500;
+  color: var(--t3);
+}
+
+.kv span {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--t2);
+  word-break: break-all;
+}
+
+/* 搜索页顶部：两个入口按钮（开小窗 / 搜剪贴板） */
+.sch-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 10px;
+}
+
+.sch-acts .chip b {
+  font-weight: 600;
+  color: var(--t3);
+  font-size: 10px;
+  margin-left: 2px;
+}
+
+.sch-acts .dim {
+  font-size: 11px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

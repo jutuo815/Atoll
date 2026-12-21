@@ -1,0 +1,250 @@
+# Atoll
+
+屏幕顶部的 AI 仪表盘：只展示、不派活。Rust + Tauri v2 + 原生前端（无打包器）。
+
+名字取自环礁：一条贴着屏幕顶的窄环，围住一圈各自独立的小岛（模块）。
+
+设计与实现依据同仓外的方案文档《Atoll-架构交互UI方案.md》——`§9` 形态与徽章、`§10` 双主题、`§11` 开工顺序、`§13` 改名与搜索小窗。
+模块怎么加：见 [`docs/MODULE.md`](docs/MODULE.md)。
+
+> 0.2 起改名为 **Atoll**：crate/二进制 `atoll`、窗口 label `atoll`、配置与数据在 `%APPDATA%\atoll`、日志 `%APPDATA%\atoll\atoll-debug.log`。老的 `%APPDATA%\island` 第一次启动时自动整目录搬过来，不用手工迁。
+
+## 当前进度
+
+| 方案 §11 步 | 状态 |
+|---|---|
+| 1. Tauri 骨架 + NOACTIVATE 透明置顶窗口 | 已实现，实机验过 |
+| 2. token 层：两套主题 + `data-theme` 切换 | 已实现 |
+| 3. UI 壳：长条三档 + 单模块面板 | 已实现 |
+| 4. 模块框架（trait / 快照缓存 / 降级 / 资源登记） | **已实现**，6 个单测通过，含插模块与降级实测 |
+| 5. 时钟 + 天气（含两个活徽章） | **已实现**：时钟走秒、天气接 Open-Meteo 真数据（15 分钟一刷，失败停上一图标） |
+| 6. Agent 徽章图标抽取 | **已实现**：四个 Agent 全部抽到应用自身 logo（4/4 命中），按进程定位 exe + 商店包 Assets 兜底，PNG 缓存到 `%APPDATA%\atoll\icons` |
+| 7. headline 仲裁 + 命中区 | **已实现**：§3.3 四条规则（优先级 / 60s 去重 / 3s 最短展示 / 5min 过期）带 6 个单测；点 headline 跳应用窗口、Alt+点钉住、行「⋯」上移/下移/隐藏、卡片标题区防误触 |
+
+长条本身的三件事也做完了（不在原 §11 里，是你后来提的）：**贴屏幕顶、可沿左右和上拖拽、左右显示内容可配**。
+
+### 逐个模块补齐（按目录顺序推进）
+
+| 模块 | 状态 | 真数据/行为 |
+|---|---|---|
+| `calendar` 万年历 | **已接真数据** | 公历网格 + 法定节假日与调休（holiday-cn 年度 JSON，联网更新 → 缓存到 `%APPDATA%\atoll\holiday\<年>.json` → 都没有就诚实空态）；格子里标「休 / 班」，头上一行「本月无假期 / 休 N 天 · 补班 N 天」，底下一行「下一个假期 · 还有几天」+「下个补班」。农历/节气仍要年度数据源，继续 null |
+| `agents` Agent 状态 | 已接真数据 | 行 = 进程/窗口读到的应用；**第一行固定是「豆包」（我自己，`self:true`）**，图标走自绘的四角星，不取任何应用 logo；它汇报的是这套岛自己的健康状况（见 `engine/health.rs`）。模块取不到数据时它变红、口气改成「X 取不到数据 · 去看一眼」，行尾给「去处理」，点了把岛翻到那一页（`need_id` 用 `mod:<模块id>` 前缀，前端只在 `mod:` 前缀下跳页、不 ack——模块自己恢复了才消失，不装作已处理） |
+| `quota` 额度 | **已接本地文件** | 读 `%APPDATA%\atoll\quota.json`（`{"items":[{name,pct,note,level?,reset?}]}`，也认裸数组），30s 一读，改文件就变；`pct` 夹到 0–100 取整、缺 name/pct 的行跳过、`level` 只认 `""/warn/bad/off`；面板里电池 + 百分比（≤20% 黄、≤10% 红并呼吸），长条上只放钱包徽章（取最紧那一档，红环＝有额度快见底）；没有文件时诚实空态并给出路径与格式 |
+| `weather` 天气 | **已接真数据（v3）** | Open-Meteo 一次拿 current + hourly(24h) + daily(7 天)，15 分钟一刷。给出：未来 6 小时（彩色图标 + 温度 + 降水概率）、**几小时后开始下雨/下雪 + 约下多久 + 峰值强度**、**未来 7 天**（日期/星期/彩色图标/最高最低/降水概率，`forecast_days=7`，日雨量按 ÷6 折成小时强度定档，所以雨滴数=档位）、雨量四档（<2.5 小 / <8 中 / <16 大 / ≥16 暴，**档位＝图标里雨滴的个数**）、气温 ≤0.5℃ 或雪码自动切「小雪/中雪…」、预警（**道路结冰 · 蓝**：气温 ≤0.5° 或未来 12h 最低 ≤0° 且有降水；另有降雨 2.5/8/16/32 蓝黄橙红、大风 10.8/17.2、高温 35/37）。预警标 `alert_kind:"推算"`——Open-Meteo 没有中国官方预警。**和风天气的官方预警已决定不接**（`/v7/warning/now` 2026-09-01 停服，只剩收费的 `/weatheralert/v1/`，用户明确不做），所以预警永远是这套本机推算，页面上也据此标注 |
+| `search` 全盘文件名索引 | **已接真数据** | 广度优先遍历所有固定磁盘，只存名称+路径（不读内容）：目录写一行 `#路径`、文件写 `mtime/大小/名字`；每次只扫 300ms 不挡面板，大目录到点**记下第几条下轮接着扫**（不重复计数）；本机实测 34 万文件 / 5 万目录 / 40 秒建完 / 索引 17.8 MB；页面上报进度、每盘条数、最近改动的 8 条（缓存与系统目录不进榜）。**搜索本身在独立的可激活小窗里**（岛是 NOACTIVATE 窗口收不到键盘）：`Alt+S` 随时开窗，或面板里「开搜索窗 / 搜剪贴板」；剪贴板有文字就**直接拿它当关键词**搜。结果按「相等 > 前缀 > 中间」排，再按路径深浅、名字长短、新旧收尾，并滤掉浏览器缓存/`node_modules`/`Program Files`/`AppData` 这类成片同名的噪音（实测不滤的话搜 `README` 前 80 条全是 WebView2 缓存） |
+| `tray` 剪贴板中转站 | **已接真数据** | 2s 看一次剪贴板序号，变了才读；内存留最近 8 条（不落盘），标「文本 / 文件 / 图片」+ 字数 + 多久前；点一条把文本放回剪贴板；带「别记我」标记（`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory=0`）的复制整条跳过 |
+| `clip` 截图 | **已接真功能** | 全局热键 `Alt+`` （`RegisterHotKey`，专用线程 + 消息循环，可在 `clip.hotkey` 改）→ 全屏透明覆盖层（压暗 + 框选 + 尺寸标签，Esc / 右键取消）→ 松手 BitBlt 抓那块 → 存 PNG（`%APPDATA%\atoll\shots`，留最近 60 张）→ 图直接进剪贴板（CF_DIB，别处能粘）。面板里每张有缩略图、尺寸、大小、多久前，能「复制」再来一次；「译」走 OpenCode Zen 免费通道，**没填 `clip.zen_key` 就直说没填**，不假装能翻 |
+| `prefs` 设置 | 已实现 | — |
+
+## 跑起来
+
+```powershell
+cd C:\WorkXingYao\src-tauri
+cargo run
+```
+
+前端是纯静态文件且**编译期嵌入二进制**：改 `ui/` 后必须重新 `cargo build`，不需要 node。
+
+```powershell
+cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图标 3 + 激活 1 + Agent 5 + 日历 3 + 日期反算 1 + 中转站 3 + 搜索 5 + 路径 2 + 天气 6 + 截图 5 + 热键 3 + 额度 3 + 健康表 2）
+```
+
+## 模块框架一句话
+
+**Rust 出数据 → 快照缓存 → 前端只读。** 界面渲染路径上一次模块调用都没有，所以模块慢/崩/断网，界面只会看到"没更新的旧快照"，不会卡也不会空白。
+
+- 加模块 = 后端一个文件 + `modules/mod.rs` 一行 + 前端一份 descriptor + `index.html` 一行（详见 `docs/MODULE.md`）。
+- 失败不清空：`Err` 时保留上一次成功的数据，界面画旧数据 + 底部"数据源异常：原因 · 显示 HH:MM 的快照"+ 重试；从没成功过才画降级卡片。
+- 资源登记：`module_catalog` 报的是**实时存活线程数**；`disable()` 会 `join` 等线程真退出。单测断言了"禁用后 `fetch` 调用次数不再增长"。
+- `Todo` 模块零线程（`cost = NONE`），四个还没接的模块不占任何资源。
+
+## 已实现的行为
+
+- 窗口：透明、无边框、置顶、不在 Alt+Tab 里（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`），点击长条不会把焦点从你正在用的窗口抢走。
+- 长条位置：**贴屏幕顶**（`y = 0`，没有留白）；**沿屏幕左右和上方拖拽**，松手落盘、下次启动原地起来；宽度变化时锚在"中心 x"，所以变宽不会跳回屏幕中间。
+- 展开：悬停 260ms 展开、移开 420ms 收起；点一下钉住（再点空白取消）。
+- **宽度只有一套**：长条和面板共用一个宽度（展开不换宽，只加高），最窄 320、最宽 760。长条跟着内容长；变宽立刻生效，变窄要等 1.2s 且窄过 16px 才算，时钟走字、温度 -6→-10 这类几像素抖动不会让它来回跳。
+- 长条内容：`Agent 状态固定在最左`（不进配置、不受左右列表影响），右侧/左侧其余条目由配置决定；条目加多了岛自动变宽（上限 760，再多就省略号）。
+- 长条条目就是模块的入口：**点时间开万年历、点天气开天气、点电池开额度、点剪贴板图标开中转站**。
+- 万年历是**真节假日**：月历格子里直接标「休」（法定放假/调休放假，红）和「班」（调休补班，灰），底下一行「元旦 · 1/1 起 3 天 · 11 天后」和「补班 1/31 周日 · 41 天后」。假期表联网取，取完落盘缓存，断网就用缓存（页脚写清"联网更新 / 本地缓存"）。
+- 中转站是**真剪贴板**：复制点什么，面板里就有最近 8 条（文本 / 文件 / 图片，带字数与"多久前"），最新一条左边一条绿线；点一条就把那段文字放回剪贴板（点完不含重复记录）。内容只在内存、退出即清，`Win+V` 里"别记我"的东西这里同样不记。
+- 本地搜索是**真索引**：后台广度优先把全盘文件名扫一遍（34 万文件 / 40 秒 / 索引 17.8 MB），只存名称与路径、不读内容；页面上能看到进度、每个盘多少条、最近改动的 8 条。
+- **搜索小窗**（岛本身收不到键盘，所以搜索必须另开一个可激活窗口）：`Alt+S` 随时开，面板里也有「开搜索窗 Alt+S」「搜剪贴板」两个入口；开窗是 640×460 无边框圆角、贴着长条下方居中、始终置顶、不进任务栏；`Esc` 或右上 ✕ 关（关是 hide 不是销毁，下次开得快）；↑↓ 选、`Enter` 打开、`Ctrl+Enter` / 右键在资源管理器里定位、`Alt+V` 把剪贴板文字塞进输入框。剪贴板里有文字时**入口直接拿它当关键词**，开窗就是结果。
+- 搜索结果的排序是「名字全等 > 名字前缀 > 名字里出现」，同档再按**路径深浅**（`C:\WorkXingYao\README.md` 排在十几层深的同名文件前面）、名字长短、新旧；同时滤掉成片同名的噪音（WebView2 缓存、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站），否则搜 `README` 前 80 条全是缓存垃圾。
+- Agent 状态是**真数据**：每 15s 扫一次进程与窗口，行里写「窗口标题 / 在跑（没有窗口）/ 没在运行」，没在运行的整行压暗。
+- **几个 Agent 就几个方徽章**：20×20 正方（圆角 6，只放应用图标 13px，和面板里同一套尺寸），gap 2px **挨着排**；外圈颜色 = 状态（琥珀等你 / 绿在跑 / 红出错 / 变淡没开）。
+- **徽章后面一条状态消息**：固定 176px 槽宽，每 3.2s 上下翻页（旧的上走、新的下进），**文字颜色跟着这条的状态色**；有待处理时**停止翻页、常驻**（琥珀加粗），一条琥珀都在没有就是"没消息"。
+- 徽章与消息槽都是定宽：翻页/换字都不改岛宽（宽度只跟"几个 Agent、有没有待处理"有关）。
+- Agent 那块：**点条状徽章 = 展开 Agent 列表**，点状态消息 = 跳到这条消息里那个应用的窗口；`Alt+点` 任何条目 = 钉住。
+- Agent 行：整行可点（跳窗口），右侧「⋯」上移 / 下移 / 隐藏，全部写进配置，重启还在。
+- **「去处理」**：某条 Agent 有待处理的事时，那一行行尾出现「去处理」按钮。点它 = 先标记已处理（长条上那条立刻从琥珀常驻退回普通词条）**再把那个应用的窗口提到前台**；行里留一句「已处理」，同一件事不会再喊你，文案变了才算新事件。
+- 徽章：统一 20×20 灰底方块，色只放图标上；图标取自**应用自己的 logo**（不打包素材），抽不到才退字母；状态用外环颜色（琥珀=等 / 绿=跑 / 红=错 / 无环=完成）。截图是唯一虚线取景框。长条上的额度入口是**钱包**（额度页里仍是电池）。
+- 主题：`ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色；设置页里能改，右键长条能快速切。
+- 设置页（模块 `prefs`）：改主题、勾长条左右条目、选天气地点、开关模块、回中贴顶、退出。它比面板高，自己在面板里滚，不会把别的页一起顶高。
+- 托盘：左键显示/隐藏长条，右键菜单「显示 / 隐藏」「设置…」「退出」；设置页底部也有「退出Atoll」。
+- 快照推送：Rust 后台线程 → `atoll://snapshot` → 前端按模块重绘。
+
+## 配置
+
+`%APPDATA%\atoll\config.json`（Rust 读写，前端只持有一份副本、改完整份回传）：
+
+```json
+{
+  "theme": "ink",
+  "bar": { "left": [], "right": ["calendar", "weather", "quota", "tray"] },
+  "window": { "cx": 1280, "cy": 0 },
+  "weather": { "lat": 46.75, "lon": 82.98, "place": "塔城" },
+  "agents": { "hidden": [], "order": [] },
+  "modules": { "search": true },
+  "clip": { "hotkey": "Alt+`", "zen_key": "", "to": "中文", "zen_model": "gpt-5-mini" },
+  "search": { "hotkey": "Alt+S" }
+}
+```
+
+- `bar.left/right` 是模块 id 列表，顺序即显示顺序；`agents` 不在这里（固定最左）。
+- `agents.hidden` 被隐藏的应用名；`agents.order` 自定义顺序（不在表里的排后面）。这两项就是面板里「⋯」改的东西。
+- `window.cx` = 长条**中心 x**（`null` = 屏幕水平居中），`cy` = 顶边 y（`0` = 贴顶）。
+- `clip.hotkey` 是全局截图热键（`parse()` 认 `Alt+` / `Ctrl+Shift+F1` 这类写法，认不出退回 `Alt+``）；`clip.zen_key` 填了才启翻译。
+- `search.hotkey` 是搜索小窗的全局热键，默认 `Alt+S`；老配置里没有这一项时按默认补上（`#[serde(default)]`），不用手写。
+- 配置文件坏了不影响启动：自动改名 `config.json.broken` 并用默认值。
+
+额度是**另一个文件**（岛只读它，不帮你写）：`%APPDATA%\atoll\quota.json`
+
+```json
+{ "items": [ { "name": "Gemini 组", "pct": 12, "note": "按周配额", "level": "bad" } ] }
+```
+
+`pct` 是这个月/这周**还剩几成**（0–100）；`level` 可省（省了按 pct 自动判 ≤20 黄 / ≤10 红）；`reset` 可选，写「什么时候归零」。
+
+## 踩过的坑（别再踩）
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 面板永远不更新，只有启动时的数据 | 没有 `capabilities/default.json`，`core:event:default` 没授权，`listen` 直接拒绝 | 已加 `src-tauri/capabilities/default.json` |
+| 鼠标明明还在面板上，界面自己收起了 | 面板重绘替换 `pbody` 子节点，浏览器补一对 `pointerleave` | 收起前用 `cursor_inside` 命令问系统要光标坐标，坐标在窗口内就不收 |
+| 底部说明把面板顶高、被裁掉 | `.pfoot` 内容不换行限制 | 内容包 `<span>` + 单行省略，`title` 里放全文 |
+| 天气图标只剩一个黑点 | SVG 没设 `fill:none; stroke:currentColor` | 徽章/图标 SVG 统一在 `app.css` 里定线宽和端点 |
+| 编译报缺 `icons/icon.ico` | `tauri-build` 要求图标 | 已生成 `src-tauri/icons/` |
+| 刚启动时页脚报 `Cannot read properties of null (reading 'source')` | `frame.foot()` 在"还没数据"（loading/首次失败）时也调了模块的 `footer(data)`，`data` 是 `null` | `foot()` 里先判 `snap.data`，没有就不画页脚 |
+| 安静态宽度一路涨到 480 | 量宽度把 `.spring`（弹簧）也算进去了，窗口越宽它越宽 | 量宽度时跳过 `.spring` 和零宽子元素，只算"条目 + 间距 + 内边距" |
+| 设置页把整个面板顶到 518px 高 | 面板高度取"所有模块最大"，设置页天生比别的页长 | 模块可声明 `noMeasure: true`：高度不参与取最大，自己在面板里滚，底部加渐隐提示 |
+| 全屏游戏盖住岛时截不到图、也点不到 | 独占全屏直接绕过合成器，屏幕像素里没有岛 | 用 `tools/cdp.ps1` 走 WebView2 远程调试口：`Page.captureScreenshot` 只截 webview 内容，`Runtime.evaluate` 还能直接调命令验行为 |
+| `PrivateExtractIconsW` 找不到 | `windows 0.58` 的 metadata 没收录这个 API | 用 `ExtractIconExW`（32×32 大图标）+ `SHGetFileInfoW` 兜底 |
+| 商店应用（Muse / Gemini）找不到 exe | 装在 `C:\Program Files\WindowsApps`，普通权限列不出目录 | **先按「正在跑的进程」定位真实 exe**（`CreateToolhelp32Snapshot` + `QueryFullProcessImageNameW`），exe 在包里就往上找 `Assets\Square44x44Logo*.png` |
+| Muse 徽章显示成「未知应用」占位图 | 商店应用的 exe 自带图标是系统占位图，而旧逻辑**先抽 exe 再找包** | 顺序反过来：exe 在包内（上层有 `Assets`）就**先读包里的图**，再退 exe 图标；包内图优先 `unplated` 且**取最大尺寸**（256 缩到 20px 才不糊），加了 `logo_score` 单测 |
+| 图标抽不到就变问号 | 没有兜底 | 抽不到返回 `null`，前端退首字母（不画问号、不留空块） |
+| `AttachThreadInput` 编译不到 | 它不在 `Win32::UI::Input::KeyboardAndMouse` | 在 `Win32::System::Threading` |
+| 点 headline 提不动别的窗口 | 岛自己是 `WS_EX_NOACTIVATE`，不是前台进程，系统拒绝非前台进程 `SetForegroundWindow` | 临时 `AttachThreadInput` 借前台身份，提完立刻摘掉 |
+| headline 每隔 15 秒莫名降级成「Gemini · 空闲」 | 去重把**正在显示的那条**也摘了，第二优先就顶上来 | 去重跳过当前 key；同 key 再来算「事件还在发生」，只刷新不清空（有回归单测） |
+| CDP 截图里文字重影、多出一条横线 | `-ShotW/-ShotH` 走 `Emulation.setDeviceMetricsOverride`，缩放时偶发合成伪影 | 判真伪用**原生尺寸**截图（不带 `-ShotW/-ShotH`）；DOM 尺寸用 `Runtime.evaluate` 量 |
+| 关了岛就找不回来 | 窗口是 `WS_EX_TOOLWINDOW`，任务栏里没有它 | 托盘：左键显示/隐藏，右键菜单「设置…」「退出」；设置页底部也留了退出 |
+| 天气偶发「超过 800ms 没返回，已放弃等待」 | 默认预算是给本地读取用的，网络请求天然会超 | 硬超时改成模块自己声明 `budget()`：天气 7s（ureq 自己 6s 断），其余保持 800ms |
+| 展开一下、收起一下，岛就一长一短地闪 | 展开态固定 480、安静态按内容算，两个数不一样；收起键还是 `display:none`，两种状态内容宽度也不同 | 全岛只留**一个宽度**：展开只加高；收起键改 `visibility:hidden` 仍占位；变宽立刻、变窄延时 1.2s 且要窄过 16px |
+| 长条上的词条一边滚一边把岛撑宽/缩窄 | 词条按文字长度自适应 + 滚动动画 | 词条槽宽**按条数固定**（96/112/136/150），文字在槽里滚，滚动不参与宽度计算 |
+| 刚启动先闪一下 320 的窄条 | 快照还没到就先画了空长条 | 第一帧 `visibility:hidden`，等 `document.fonts.ready` 量完宽度再露脸 |
+| 点「去处理」窗口没反应 / 岛没变化 | 只标记不提前台，或者先提前台失败把标记也一起判失败 | `ack_agent` 一条命令干两件事：先标记（必成功）、再 `focus_app`（失败只写在返回文案里，不回滚标记） |
+| Agent 行的徽章左边被削掉一块 | 行的 `margin: 0 -6px` 把内容顶到 `pbody` 的裁剪边界上，1.5px 状态色环正好落在外面 | `.panel` 左右 32 + `.pbody` 左右 8（内容位置不变，裁剪边界外移 8px），行 `margin 0 -8px` 抵回来 |
+| 长条上的消息一翻页岛就抖 | 消息槽跟着文字长度走 | 消息槽定宽 176px，翻页只换字；徽章 32px 定宽、gap 2px 挨着排 |
+| 日历页内容被裁掉半截（只量到"加载中"的矮骨架） | `measurePanel()` 只在启动时量一次，日历/Agent 的数据是**之后**才到的，高度按旧内容算 | 快照变化后**节流 300ms 重量一次**，高度变了且展开态就 `syncSize()`；模块不用自己声明高度 |
+| 点一次「复制」中转站就多出一条一模一样的记录 | 自己写剪贴板也会让序号 +1，轮询把它当成"新的复制" | 写完立刻记下 `GetClipboardSequenceNumber()`，见着这个序号就跳过（`own_seq`） |
+| 索引扫出 389 万文件、索引文件 613 MB（真实只有 34 万 / 18 MB） | 旧逻辑"大目录扫到一半到点"时把整个目录重新排队，同一个目录被扫很多遍，文件重复计数、路径重复写 | 改成**断点续扫**：`Job::Resume(dir, n)` 记住扫到第几条，下次跳过前 n 条接着来；索引格式也改成"目录写一行 `#路径`、文件只写名字" |
+| `CF_UNICODETEXT` 在 `windows` crate 里找不到 | 0.58 的 `Win32_System_DataExchange` 没导出这几个格式常量 | 按 `WinUser.h` 的定值写死：`CF_UNICODETEXT=13`、`CF_HDROP=15`、`CF_DIB=8` |
+| 点「截一张」/按 `Alt+`` 之后岛直接卡死、框选窗口停在 `about:blank` | 同步 `#[tauri::command]` 跑在主线程上，而 `WebviewWindowBuilder::build()` 要把"建窗口"丢回主线程 —— 主线程正卡在命令里等它，死锁 | 建窗口的命令一律声明成 `async fn`（在异步运行时线程上跑，主线程空着接活）；实测改完立刻出框 |
+| 面板里缩略图一直是空的 | 壳里从来没调用过 `onMount`：注册表文档写着有，`renderPanel` 里没实现 | `renderPanel` 插完 DOM 就调 `spec.onMount(pbody, {data, snap})`，并 try/catch 包住（钩子抛错不能连累面板）；模块侧自己做幂等（事件只绑一次 `data-sh-bound`） |
+| `tools/cdp.ps1` 报 `Cannot convert System.Object[] to System.Uri` | `Invoke-RestMethod` 把 `/json` 的**数组**当成一个对象返回，管道里过滤出来仍是"数组的数组"，`.webSocketDebuggerUrl` 就成了数组 | 自己 `foreach` 摊平；并且加了 `-Page main|clip`——同时开着岛和框选窗口时，目标顺序会变，必须点名 |
+| 「豆包」那一格永远不明原因地报「取不到数据」 | 健康表要在**快照落库前**就知道 id 对应哪个中文名；`Registry::new` 里没登记，`note()` 只能拿 id 顶上，翻出来是一串英文 id | `Registry::new` 先把所有模块 `register(id, title)`；快照落库时 `Store::put` 再 `note(id, ok)` |
+| 模板块挂了，点「豆包」行的「去处理」却把它标成已处理、从此不再提醒 | 用普通 ack 语义（`app:need_id` 拉黑） | 「我自己」这条的 `need_id` 用 `mod:<模块id>`：前端见到前缀只**跳页不 ack**，模块哪天取到数据了它自己消失——状态别说谎 |
+| 改名之后长条变成一个空黑胶囊、`Atoll.shell` 未定义、`listen` 报权限被拒 | Tauri v2 的 core 权限按**窗口 label** 白名单发放，`capabilities/default.json` 里还写着旧 label `island` | 窗口 label 改成 `atoll` 后，`"windows"` 必须跟着写成 `["atoll","search"]`——**以后每加一个窗口，都要把它的 label 写进这里**，否则那个窗口的 `listen`/`set_size`/`show` 全废 |
+| 前端整片 JS 挂了但控制台只报一句 `Atoll.style is undefined` | 批量改名把**DOM 引用**也替换了：`island.style` / `island.dataset` 被换成 `Atoll.style` / `Atoll.dataset`（`Atoll` 是命名空间对象，不是元素） | 只有 `window.Island` → `window.Atoll` 该改；`const island = I.el("atoll")` 这类变量名保持 `island`，`island.style/island.dataset` 一律不动 |
+| 搜 `README` 前 80 条全是缓存里的小文件 | 索引是全盘的，WebView2 / Chromium 的 profile 目录里成片放着同名 `README`、`LICENSE`，且它们的 mtime 比你的文档新 | 搜索时按 `HIT_NOISE` 硬过滤（`ebwebview`、`webcache`、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站…），过滤后按路径深浅优先——`C:\WorkXingYao\README.md` 立刻排第一 |
+| 搜索窗在、但打不开第二次 / 每次开都闪一下 | 关窗用 `close()` 会把 webview 销毁，重建要重新加载页面 | `close` 只 `hide()`，下次 `show()+set_focus()`；要换词就发 `atoll://search-fill` 事件，不重建窗口 |
+| 同步命令里建窗口 → 主线程死锁（搜索窗也会踩） | `#[tauri::command]` 默认在主线程跑，`WebviewWindowBuilder::build()` 要把建窗口排回主线程 | `search_open` 写成 `async fn` || 未来 7 天格在窄岛（526 及以下）右边被切掉一列 | `grid-template-columns: repeat(7, 1fr)` 的 `1fr` 最小是内容宽度，7 列挤不下就把格撑出面板 | 改 `repeat(7, minmax(0, 1fr))` + 格内 `min-width:0; overflow:hidden`，温度字号 11/9.5 |
+## 主题
+
+`ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色走。
+
+三个入口：**设置页第一块**（正式）、**右键点长条**（快速切）、`config.json` 的 `theme`（跟着机器走，优先级最高）。`localStorage["Atoll.theme"]` 只是配置读回来之前的兜底，所以"跟系统"只在从没手动切过时生效。
+
+## 快捷键（窗口需要先拿到键盘焦点，当前基本用不上）
+
+| 键 | 作用 |
+|---|---|
+| `Esc` | 收起并取消钉住 |
+| `←` / `→` | 切换模块 |
+
+全局热键（不依赖焦点，`RegisterHotKey`）：
+
+| 键 | 作用 |
+|---|---|
+| `Alt+`` | 截图：压暗全屏 → 框选 → 进剪贴板 |
+| `Alt+S` | 打开搜索小窗（窗口已在就聚焦它，并把新词填进去） |
+
+实际翻页靠面板左右边缘的 44px 热区点击。
+
+## 调试
+
+没有 devtools，所有诊断走文件日志 `%APPDATA%\atoll\atoll-debug.log`（可用 `ATOLL_LOG` 换路径）：
+
+- `[ui] …` 前端（`Atoll.log`，含每次展开收起、面板高度、宽度变化及原因、配置保存、拖拽起止、搜索窗开关）
+- `[module] …` Rust 侧模块状态（只在非 Ok 时记，避免刷盘）
+- `[agents] …` Rust 侧「去处理」标记
+- `[cursor] …` 收起判定时的光标与窗口矩形
+
+### 造一个「需要你处理」来验常驻词条和「去处理」
+
+真信号要各家 Agent 自己的钩子（还在待办），验收用环境变量注入：
+
+```powershell
+$env:ATOLL_DEMO_NEED="OpenCode:等你选模型|Muse:等你确认发布"
+Start-Process C:\WorkXingYao\src-tauri\target\debug\atoll.exe
+```
+
+长条上这两条会变琥珀常驻词条，Agent 页两行出现「去处理」。点一下 = 标记 + 把那个应用窗口提到前台。
+
+### 隔着全屏应用验（CDP）
+
+岛被全屏游戏或别的顶层窗口盖住时，屏幕像素和鼠标都够不着它。用 WebView2 的远程调试口：
+
+```powershell
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222"
+Start-Process C:\WorkXingYao\src-tauri\target\debug\atoll.exe
+cd C:\WorkXingYao
+
+.\tools\cdp.ps1 -Expr "Atoll.invoke('atoll_rect')" -Await      # 窗口在哪、多大
+.\tools\cdp.ps1 -Expr "Atoll.shell.expand(8)" -Await            # 直接展开到第 8 页（设置）
+.\tools\cdp.ps1 -Shot C:\WorkXingYao\shot.png -ShotW 480 -ShotH 435   # 只截 webview
+```
+
+`Atoll.shell.expand(i)` / `.collapse()` 是开发钩子，岛上没有任何地方调它。
+
+### 纯界面预览（不启动 Tauri）
+
+`ui/preview.html?theme=ink&page=prefs`：用一份假桥喂固定快照，跑的是同一套 css/js。
+无头 Edge 出图：
+
+```powershell
+& "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --disable-gpu `
+  --user-data-dir=C:\WorkXingYao\_edgeprofile --force-device-scale-factor=1 --window-size=480,470 `
+  --virtual-time-budget=4000 --screenshot=C:\WorkXingYao\shot.png `
+  "file:///C:/WorkXingYao/ui/preview.html?theme=porcelain&page=prefs"
+```
+
+故障注入（验降级用）：
+
+```powershell
+$env:ATOLL_FAULT='weather'        # 第一次成功、之后失败 → 验"保留上次快照"
+$env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片"
+```
+
+## 待办（按方案 §11 往下推）
+
+1. ~~`icon_source`：抽应用自身 logo~~ —— 已完成（进程定位 + 商店包兜底 + 按源文件 mtime 缓存）。
+2. ~~headline 点开跳到对应应用窗口~~ —— 已完成（`focus_app`，面板 Agent 行同样生效）。
+3. ~~托盘图标 + 退出入口~~ —— 已完成（托盘左键显示/隐藏、右键菜单「设置…」「退出」；设置页底部也有退出）。
+4. ~~`fetch` 的 800ms 硬超时~~ —— 已完成（`Module::budget()`，默认 800ms，天气 7s；超时立刻降级，不等它）。
+5. ~~天气坐标的界面入口~~ —— 已完成（设置页「天气地点」8 个候选，点了立刻换坐标并刷新；精确坐标仍可改 `config.json`）。
+6. Agent 的**任务级**信号还没接：现在只有进程/窗口（真的），「等你确认 / 正在跑任务」要各家 CLI 自己的钩子。仲裁器已经就位，喂候选即可。
+7. 命中区还差一条：面板内 Agent 行的「跳到窗口」在应用没开窗口时只写日志（比如 Gemini 只跑了启动器），要不要顺带拉起应用还没定。
+8. ~~想手打地名/坐标就没有入口了~~ —— 搜索已经用「可激活小窗」这条路走通了（`ui/search.html`），地名/坐标输入哪天要做，照同一套开窗即可。
+9. 搜索只搜**名字**，不搜内容（内容检索要建全文索引，另算一份预算）；也没做「按类型筛 / 按修改时间筛」，等真用起来再说。
+10. `quota.json` 里现在是示例数字，谁来写这份文件（各家 CLI 的用量导出？手工维护？）还没定。

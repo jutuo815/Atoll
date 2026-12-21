@@ -1,0 +1,116 @@
+// 这台机器上「Atoll 的东西放哪儿」——只有这一处回答，别处不要自己拼 APPDATA。
+//
+// 为什么单独拎出来：配置、图标缓存、假期缓存、索引、截图、额度文件、日志
+// 各自都写过一遍 `APPDATA\island\...`，改个名字要改七处，改漏一处就分叉。
+//
+// 定名 Atoll 之后目录从 `%APPDATA%\atoll` 改成 `%APPDATA%\atoll`。
+// 老用户机器上原来的目录里有配置、图标缓存、索引、截图，**首次启动整目录搬过去**
+// （先试 rename，跨卷或被占用失败就退化成递归复制），不让人重配一遍。
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// 旧名字的数据目录（只在迁移时用一次）
+const LEGACY: &str = "island";
+/// 现在叫这个
+const NAME: &str = "atoll";
+
+fn appdata() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// 数据根目录 `%APPDATA%\atoll`（第一次访问时顺手做老目录迁移）
+pub fn data_dir() -> PathBuf {
+    static READY: OnceLock<()> = OnceLock::new();
+    READY.get_or_init(|| {
+        let base = appdata();
+        let new = base.join(NAME);
+        let old = base.join(LEGACY);
+        if !new.exists() && old.exists() {
+            if std::fs::rename(&old, &new).is_err() {
+                let _ = copy_tree(&old, &new);
+            }
+        }
+        let _ = std::fs::create_dir_all(&new);
+    });
+    appdata().join(NAME)
+}
+
+pub fn config_file() -> PathBuf {
+    data_dir().join("config.json")
+}
+
+pub fn icons_dir() -> PathBuf {
+    data_dir().join("icons")
+}
+
+pub fn holiday_dir() -> PathBuf {
+    data_dir().join("holiday")
+}
+
+pub fn index_dir() -> PathBuf {
+    data_dir().join("index")
+}
+
+pub fn shots_dir() -> PathBuf {
+    data_dir().join("shots")
+}
+
+pub fn quota_file() -> PathBuf {
+    data_dir().join("quota.json")
+}
+
+/// 日志：数据目录下的 `atoll-debug.log`（`AToLL_LOG` 环境变量可以改到别处，调试用）
+pub fn log_file() -> PathBuf {
+    if let Ok(p) = std::env::var("ATOLL_LOG") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    data_dir().join("atoll-debug.log")
+}
+
+/// 递归复制（跨卷 rename 会失败时兜底）。只用于一次性迁移，不追求性能。
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_path_stays_under_data_dir() {
+        let base = data_dir();
+        for p in [
+            config_file(),
+            icons_dir(),
+            holiday_dir(),
+            index_dir(),
+            shots_dir(),
+            quota_file(),
+        ] {
+            assert!(p.starts_with(&base), "{} 应该落在 {} 下面", p.display(), base.display());
+        }
+    }
+
+    #[test]
+    fn file_names_are_stable() {
+        // 这几个名字被文档和用户手改的文件引用，改名要连文档一起改
+        assert!(quota_file().ends_with("quota.json"));
+        assert!(config_file().ends_with("config.json"));
+        assert!(log_file().ends_with("atoll-debug.log"));
+    }
+}
