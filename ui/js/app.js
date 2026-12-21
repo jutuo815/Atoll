@@ -44,7 +44,12 @@
   /* ── 模块顺序：后端 catalog 的顺序为准，缺的排后面 ────── */
   function activeModules() {
     const order = I.store.order();
-    const specs = I.registry.list().filter((s) => I.store.isEnabled(s.id));
+    // prefs 不在面板里出现了：设置搬去了独立窗口（托盘右键 → 设置…）。
+    // 它的模块定义还留着，因为那个窗口就是拿 js/modules/settings.js 渲染的。
+    const specs = I.registry
+      .list()
+      .filter((s) => s.id !== "prefs")
+      .filter((s) => I.store.isEnabled(s.id));
     const rank = (s) => {
       const i = order.indexOf(s.id);
       return i < 0 ? 900 + s.order : i;
@@ -752,10 +757,21 @@
     I.theme.apply();
     I.clock.subscribe((now) => pumpLive(now));
 
-    // 托盘菜单「设置…」→ 直接开设置页
+    // 托盘菜单「设置…」→ 现在开独立设置窗（后端 open_prefs）
     if (I.listen) {
       I.listen("atoll://goto", (e) => {
         if (typeof e.payload === "string") gotoModule(e.payload);
+      });
+
+      // 设置窗里点了芯片 → 后端改完配置广播过来 → 岛重读配置、重排长条、重量高度
+      I.listen("atoll://cfg-changed", async () => {
+        await I.cfg.load();
+        I.theme.apply(); // 主题也是配置的一部分（设置窗里换主题，岛要立刻跟着换）
+        S.mods = activeModules();
+        renderBar();
+        measurePanel();
+        if (S.expanded) syncSize();
+        renderPanel();
       });
     }
 

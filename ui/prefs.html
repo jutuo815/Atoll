@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Atoll 设置</title>
+    <link rel="stylesheet" href="css/themes.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/prefs.css" />
+  </head>
+  <body class="pw">
+    <!-- 无边框窗口：这一条既是标题也是拖动把手（data-tauri-drag-region） -->
+    <header class="pw-top" data-tauri-drag-region>
+      <span class="pw-dot"></span>
+      <b data-tauri-drag-region>Atoll 设置</b>
+      <span class="pw-hint" data-tauri-drag-region>改完立刻生效</span>
+      <button class="pw-x" id="pwClose" title="关闭（Esc）">✕</button>
+    </header>
+
+    <main class="pw-body" id="pwRoot"></main>
+
+    <script src="js/core/ns.js"></script>
+    <script src="js/icons.js"></script>
+    <script src="js/core/cfg.js"></script>
+    <script src="js/core/registry.js"></script>
+    <script src="js/core/theme.js"></script>
+    <!-- 模块只为了「注册进 registry」——设置页的芯片要从这里读标题和徽章 -->
+    <script src="js/modules/calendar.js"></script>
+    <script src="js/modules/agents.js"></script>
+    <script src="js/modules/quota.js"></script>
+    <script src="js/modules/weather.js"></script>
+    <script src="js/modules/clipboard.js"></script>
+    <script src="js/modules/search.js"></script>
+    <script src="js/modules/clip.js"></script>
+    <script src="js/modules/placeholders.js"></script>
+    <script src="js/modules/settings.js"></script>
+    <script src="js/prefs.js"></script>
+  </body>
+</html>

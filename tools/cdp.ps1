@@ -18,7 +18,7 @@ param(
   [double]$ShotScale = 1,
   # 选哪个页面：main = 岛本体；clip = 框选覆盖层。同时开着两个窗口时必须指定，
   # 否则"第一个 page target"会随创建顺序变，脚本会连到另一个页面上（实测过）。
-  [ValidateSet("main", "clip", "search")]
+  [ValidateSet("main", "clip", "search", "prefs")]
   [string]$Page = "main"
 )
 
@@ -33,7 +33,8 @@ function Get-Ws {
     if ($p.type -ne "page") { continue }
     $isClip = $p.url -like "*clip.html*"
     $isSearch = $p.url -like "*search.html*"
-    $want = if ($Page -eq "clip") { $isClip } elseif ($Page -eq "search") { $isSearch } else { -not $isClip -and -not $isSearch }
+    $isPrefs = $p.url -like "*prefs.html*"
+    $want = if ($Page -eq "clip") { $isClip } elseif ($Page -eq "search") { $isSearch } elseif ($Page -eq "prefs") { $isPrefs } else { -not $isClip -and -not $isSearch -and -not $isPrefs }
     if ($want) { $sel += $p }
   }
   $t = $sel[0]

@@ -28,13 +28,13 @@
 | 模块 | 状态 | 真数据/行为 |
 |---|---|---|
 | `calendar` 万年历 | **已接真数据** | 公历网格 + 法定节假日与调休（holiday-cn 年度 JSON，联网更新 → 缓存到 `%APPDATA%\atoll\holiday\<年>.json` → 都没有就诚实空态）；格子里标「休 / 班」，头上一行「本月无假期 / 休 N 天 · 补班 N 天」，底下一行「下一个假期 · 还有几天」+「下个补班」。农历/节气仍要年度数据源，继续 null |
-| `agents` Agent 状态 | 已接真数据 | 行 = 进程/窗口读到的应用；**第一行固定是「豆包」（我自己，`self:true`）**，图标走自绘的 Atoll 环标（一圈留缺口的环 + 一颗豆），不取任何应用 logo；它汇报的是这套岛自己的健康状况（见 `engine/health.rs`）。模块取不到数据时它变红、口气改成「X 取不到数据 · 去看一眼」，行尾给「去处理」，点了把岛翻到那一页（`need_id` 用 `mod:<模块id>` 前缀，前端只在 `mod:` 前缀下跳页、不 ack——模块自己恢复了才消失，不装作已处理） |
-| `quota` 额度 | **已接本地文件** | 读 `%APPDATA%\atoll\quota.json`（`{"items":[{name,pct,note,level?,reset?}]}`，也认裸数组），30s 一读，改文件就变；`pct` 夹到 0–100 取整、缺 name/pct 的行跳过、`level` 只认 `""/warn/bad/off`；面板里电池 + 百分比（≤20% 黄、≤10% 红并呼吸），长条上只放钱包徽章（取最紧那一档，红环＝有额度快见底）；没有文件时诚实空态并给出路径与格式 |
+| `agents` Agent 状态 | 已接真数据 | 行 = 进程/窗口读到的应用；**第一行固定是「豆包」（我自己，`self:true`）**，用豆包官方女头像 + 一圈虚线环 + 一颗状态豆：**在跑时虚线环转、其它状态豆闪**（豆色=状态色），这一格不套状态外圈（避免两套状态表达）；面板行与长条徽章**统一 20×20 圆形**，其它 Agent 用应用自身 logo 居中放圆里、外圈颜色表示状态。它汇报的是这套岛自己的健康状况（见 `engine/health.rs`）。模块取不到数据时它变红、口气改成「X 取不到数据 · 去看一眼」，行尾给「去处理」，点了把岛翻到那一页（`need_id` 用 `mod:<模块id>` 前缀，前端只在 `mod:` 前缀下跳页、不 ack——模块自己恢复了才消失，不装作已处理） |
+| `quota` 额度 | **已接真数据（Magpie）** | 直接翻译本机 Magpie 网关的 `%USERPROFILE%\.config\magpie\quotas.json`（它已经在轮询 Kiro / Trae / 小浣熊 / Loomy / Marvis / OpenCode Go）：每家取第一个**有 limit** 的窗口，`pct = 100 - used/limit*100`（表示还剩多少），同名 provider 多账号只留最紧的那个，按剩得少的排序；没有 limit 的（OpenCode Go 只报 used）**跳过不猜**。`%APPDATA%\atoll\quota.json` 变成「补」：只放网关没有的条目（`{"magpie":true,"items":[{name,pct,note,level?}]}`），写 `"magpie": false` 就完全不看网关。30s 一读；面板里电池 + 百分比（≤20% 黄、≤10% 红并呼吸），长条上只放钱包徽章（取最紧那一档，红环＝有额度快见底）。手工文件坏了不再整块变红，只在底部写一句原因、网关的数照给 |
 | `weather` 天气 | **已接真数据（v3）** | Open-Meteo 一次拿 current + hourly(24h) + daily(7 天)，15 分钟一刷。给出：未来 6 小时（彩色图标 + 温度 + 降水概率）、**几小时后开始下雨/下雪 + 约下多久 + 峰值强度**、**未来 7 天**（日期/星期/彩色图标/最高最低/降水概率，`forecast_days=7`，日雨量按 ÷6 折成小时强度定档，所以雨滴数=档位）、雨量四档（<2.5 小 / <8 中 / <16 大 / ≥16 暴，**档位＝图标里雨滴的个数**）、气温 ≤0.5℃ 或雪码自动切「小雪/中雪…」、预警（**道路结冰 · 蓝**：气温 ≤0.5° 或未来 12h 最低 ≤0° 且有降水；另有降雨 2.5/8/16/32 蓝黄橙红、大风 10.8/17.2、高温 35/37）。预警标 `alert_kind:"推算"`——Open-Meteo 没有中国官方预警。**和风天气的官方预警已决定不接**（`/v7/warning/now` 2026-09-01 停服，只剩收费的 `/weatheralert/v1/`，用户明确不做），所以预警永远是这套本机推算，页面上也据此标注 |
 | `search` 全盘文件名索引 | **已接真数据** | 广度优先遍历所有固定磁盘，只存名称+路径（不读内容）：目录写一行 `#路径`、文件写 `mtime/大小/名字`；每次只扫 300ms 不挡面板，大目录到点**记下第几条下轮接着扫**（不重复计数）；本机实测 34 万文件 / 5 万目录 / 40 秒建完 / 索引 17.8 MB；页面上报进度、每盘条数、最近改动的 8 条（缓存与系统目录不进榜）。**搜索本身在独立的可激活小窗里**（岛是 NOACTIVATE 窗口收不到键盘）：`Alt+S` 随时开窗，或面板里「开搜索窗 / 搜剪贴板」；剪贴板有文字就**直接拿它当关键词**搜。结果按「相等 > 前缀 > 中间」排，再按路径深浅、名字长短、新旧收尾，并滤掉浏览器缓存/`node_modules`/`Program Files`/`AppData` 这类成片同名的噪音（实测不滤的话搜 `README` 前 80 条全是 WebView2 缓存） |
 | `tray` 剪贴板中转站 | **已接真数据** | 2s 看一次剪贴板序号，变了才读；内存留最近 8 条（不落盘），标「文本 / 文件 / 图片」+ 字数 + 多久前；点一条把文本放回剪贴板；带「别记我」标记（`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory=0`）的复制整条跳过 |
 | `clip` 截图 | **已接真功能** | 全局热键 `Alt+`` （`RegisterHotKey`，专用线程 + 消息循环，可在 `clip.hotkey` 改）→ 全屏透明覆盖层（压暗 + 框选 + 尺寸标签，Esc / 右键取消）→ 松手 BitBlt 抓那块 → 存 PNG（`%APPDATA%\atoll\shots`，留最近 60 张）→ 图直接进剪贴板（CF_DIB，别处能粘）。面板里每张有缩略图、尺寸、大小、多久前，能「复制」再来一次；「译」默认走**本机 Magpie 网关**（`http://127.0.0.1:3425/v1`，免 key，路由组在设置里点一下就能换），也可以切回 OpenCode Zen（要 key；没填就直说没填，不假装能翻）；**译文直接进剪贴板**、并在行里标「已进剪贴板」，点译文可再复制一遍 |
-| `prefs` 设置 | 已实现 | — |
+| `prefs` 设置 | **已实现（独立窗口）** | 不再占面板一页：托盘右键「设置…」→ 弹一个**可激活的普通窗口**（`prefs.html`，无边框 + 自绘标题栏可拖，`prefs_open` / `prefs_close` 只 show/hide 不重建）。改完写 `save_config`，后端广播 `atoll://cfg-changed`，岛收到后重读配置 → 换主题 / 重排长条 / 重量高度，所以两边永远一致。之所以搬出去：岛是 `WS_EX_NOACTIVATE`，面板里放输入框也收不到键盘 |
 
 ## 跑起来
 
@@ -46,7 +46,7 @@ cargo run
 前端是纯静态文件且**编译期嵌入二进制**：改 `ui/` 后必须重新 `cargo build`，不需要 node。
 
 ```powershell
-cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图标 3 + 激活 1 + Agent 5 + 日历 3 + 日期反算 1 + 中转站 3 + 搜索 5 + 路径 2 + 天气 6 + 截图 5 + 热键 3 + 额度 3 + 健康表 2）
+cargo test        # 58 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图标 3 + 激活 1 + Agent 5 + 日历 3 + 日期反算 1 + 中转站 3 + 搜索 5 + 路径 2 + 天气 6 + 截图 5 + 热键 3 + 额度 7 + 健康表 2）
 ```
 
 ## 模块框架一句话
@@ -78,11 +78,11 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 - Agent 那块：**点条状徽章 = 展开 Agent 列表**，点状态消息 = 跳到这条消息里那个应用的窗口；`Alt+点` 任何条目 = 钉住。
 - Agent 行：整行可点（跳窗口），右侧「⋯」上移 / 下移 / 隐藏，全部写进配置，重启还在。
 - **「去处理」**：某条 Agent 有待处理的事时，那一行行尾出现「去处理」按钮。点它 = 先标记已处理（长条上那条立刻从琥珀常驻退回普通词条）**再把那个应用的窗口提到前台**；行里留一句「已处理」，同一件事不会再喊你，文案变了才算新事件。
-- 徽章：统一 20×20，灰底（`--badge-bg`），色只放图标上；图标取自**应用自己的 logo**（不打包素材），抽不到才退字母；状态用外圈颜色（琥珀=等 / 绿=跑 / 红=错 / 无环=完成）。长条上按用户口径改成**圆形**，`我自己`不带外圈、状态点在环上。截图是唯一虚线取景框。长条上的额度入口是**钱包**（额度页里仍是电池）。
-- 图标：桌面 / 开始菜单 / 托盘 / 窗口图标全部来自 `C:\Users\Admin\Downloads\Atoll_Icons_Pack\atoll_assets`，已经复制成 `src-tauri/icons/` 下的 `32x32.png`、`128x128.png`、`128x128@2x.png`、`icon-256.png`、`icon.ico`（桌面版：深色圆角方块 + 白环 + 薄荷豆）和 `tray.ico`、`tray.png`（细环无方块版）。长条里的「我自己」用的就是环标本体（薄环 `stroke-opacity .45` + 实心豆），**豆的颜色=状态灯**。
-- 主题：`ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色；设置页里能改，右键长条能快速切。
-- 设置页（模块 `prefs`）：改主题、勾长条左右条目、选天气地点、开关模块、回中贴顶、退出。它比面板高，自己在面板里滚，不会把别的页一起顶高。
-- 托盘：左键显示/隐藏长条，右键菜单「显示 / 隐藏」「设置…」「退出」；设置页底部也有「退出Atoll」。
+- 徽章：统一 20×20 **圆形**（`.badge` / `.badge.agent` / `.agb` 全是 `border-radius:50%`），灰底（`--badge-bg`），色只放图标上；图标取自**应用自己的 logo**（不打包素材），抽不到才退字母；状态用外圈颜色（琥珀=等 / 绿=跑 / 红=错 / 无环=完成）。`我自己`那一格不套外圈：**豆包官方女头像 + 一圈虚线环 + 一颗状态豆**，在跑时环转、其它状态豆闪。截图是唯一虚线取景框（也是圆的）。长条上的额度入口是**钱包**（额度页里仍是电池）。
+- 图标：桌面 / 开始菜单 / 托盘 / 窗口图标全部来自 `C:\Users\Admin\Downloads\Atoll_Icons_Pack\atoll_assets`，已经复制成 `src-tauri/icons/` 下的 `32x32.png`、`128x128.png`、`128x128@2x.png`、`icon-256.png`、`icon.ico`（桌面版：深色圆角方块 + 白环 + 薄荷豆）和 `tray.ico`、`tray-white.png`、`tray-dark.png`（细环无方块版，按任务栏深浅选）。
+- 主题：`ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色；设置窗里能改，右键长条能快速切。
+- 设置窗：托盘右键「设置…」弹出（`prefs.html`），无边框、自绘标题栏、可拖可缩，改主题 / 勾长条左右条目 / 选天气地点 / 开关模块 / 回中贴顶 / 切翻译路由组 / 退出。它**不在面板里**了——岛是 `NOACTIVATE` 窗口，面板里放输入框也收不到键盘。
+- 托盘：左键显示/隐藏长条，右键菜单「显示 / 隐藏」「设置…」「退出」；设置窗底部也有「退出 Atoll」。
 - 快照推送：Rust 后台线程 → `atoll://snapshot` → 前端按模块重绘。
 
 ## 配置
@@ -119,13 +119,16 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 - `clip.gw_base` 是 Magpie 网关地址（到 `/v1` 为止），`clip.gw_model` 是里面的路由组或模型 id：`group/xxx` 是路由组（换一个等于换一批模型、带自动兜底），`auto/xxx` 是单个模型。设置页「翻译 → 路由组」里点一下写的就是这个字段，清单来自网关的 `/v1/models`（本机 108 个）。
 - 配置文件坏了不影响启动：自动改名 `config.json.broken` 并用默认值。
 
-额度是**另一个文件**（岛只读它，不帮你写）：`%APPDATA%\atoll\quota.json`
+额度默认**不用你写**：岛直接翻译本机 Magpie 网关的 `%USERPROFILE%\.config\magpie\quotas.json`（它已经把 Kiro / Trae / 小浣熊 / Loomy / Marvis / OpenCode Go 都轮询好了）。`%APPDATA%\atoll\quota.json` 只当「补充」：
 
 ```json
-{ "items": [ { "name": "Gemini 组", "pct": 12, "note": "按周配额", "level": "bad" } ] }
+{
+  "magpie": true,
+  "items": [ { "name": "Colab 单位", "pct": 12, "note": "按周配额", "level": "bad" } ]
+}
 ```
 
-`pct` 是这个月/这周**还剩几成**（0–100）；`level` 可省（省了按 pct 自动判 ≤20 黄 / ≤10 红）；`reset` 可选，写「什么时候归零」。
+`pct` 是这个月/这周**还剩几成**（0–100）；`level` 可省（省了按 pct 自动判 ≤20 黄 / ≤10 红）；`reset` 可选，写「什么时候归零」；`"magpie": false` = 完全不看网关，只用你写的这几条。网关那份里没有 `limit` 的窗口（OpenCode Go 只报 used）算不出百分比，跳过不猜。
 
 ## 踩过的坑（别再踩）
 
@@ -162,7 +165,7 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 | `CF_UNICODETEXT` 在 `windows` crate 里找不到 | 0.58 的 `Win32_System_DataExchange` 没导出这几个格式常量 | 按 `WinUser.h` 的定值写死：`CF_UNICODETEXT=13`、`CF_HDROP=15`、`CF_DIB=8` |
 | 点「截一张」/按 `Alt+`` 之后岛直接卡死、框选窗口停在 `about:blank` | 同步 `#[tauri::command]` 跑在主线程上，而 `WebviewWindowBuilder::build()` 要把"建窗口"丢回主线程 —— 主线程正卡在命令里等它，死锁 | 建窗口的命令一律声明成 `async fn`（在异步运行时线程上跑，主线程空着接活）；实测改完立刻出框 |
 | 面板里缩略图一直是空的 | 壳里从来没调用过 `onMount`：注册表文档写着有，`renderPanel` 里没实现 | `renderPanel` 插完 DOM 就调 `spec.onMount(pbody, {data, snap})`，并 try/catch 包住（钩子抛错不能连累面板）；模块侧自己做幂等（事件只绑一次 `data-sh-bound`） |
-| `tools/cdp.ps1` 报 `Cannot convert System.Object[] to System.Uri` | `Invoke-RestMethod` 把 `/json` 的**数组**当成一个对象返回，管道里过滤出来仍是"数组的数组"，`.webSocketDebuggerUrl` 就成了数组 | 自己 `foreach` 摊平；并且加了 `-Page main|clip`——同时开着岛和框选窗口时，目标顺序会变，必须点名 |
+| `tools/cdp.ps1` 报 `Cannot convert System.Object[] to System.Uri` | `Invoke-RestMethod` 把 `/json` 的**数组**当成一个对象返回，管道里过滤出来仍是"数组的数组"，`.webSocketDebuggerUrl` 就成了数组 | 自己 `foreach` 摊平；并且加了 `-Page main\|clip\|search\|prefs`——同时开着岛、框选层、搜索窗、设置窗时，目标顺序会变，必须点名 |
 | 「豆包」那一格永远不明原因地报「取不到数据」 | 健康表要在**快照落库前**就知道 id 对应哪个中文名；`Registry::new` 里没登记，`note()` 只能拿 id 顶上，翻出来是一串英文 id | `Registry::new` 先把所有模块 `register(id, title)`；快照落库时 `Store::put` 再 `note(id, ok)` |
 | 模板块挂了，点「豆包」行的「去处理」却把它标成已处理、从此不再提醒 | 用普通 ack 语义（`app:need_id` 拉黑） | 「我自己」这条的 `need_id` 用 `mod:<模块id>`：前端见到前缀只**跳页不 ack**，模块哪天取到数据了它自己消失——状态别说谎 |
 | 长条最右边那个图标被切掉一半 | `measureBar()` 只数"宽度 > 0"的子元素，可 `spring` 和空的 `seg.left` 宽度是 0、**仍各占一个 gap**，于是少算 20px | 间距按全部子元素个数算（`all.length - 1`），只把 `spring` 的宽度当 0；判据是 `bar.scrollWidth === innerWidth` |
@@ -178,6 +181,9 @@ cargo test        # 55 个单测（模块框架 7 含硬超时 + 仲裁 5 + 图�
 | 截图翻译偶尔返回一堆零散字 | 网关那条 `auto/deepseek-v4.1-flash-1214` 确实能收图，但"能进图"不等于"认得准字" | 结果按"尽力而为"展示，不当 OCR 用；要准确文字请用系统截图 + 专门 OCR |
 | 中转站里冒出自己刚译出来的话 | 「自己写的序号」只存了最新一个，连点两次「译」时前一个被覆盖，那一 tick 它看起来就像用户自己复制的 | 改成记最近 16 个序号（`OWN_SEQS` + `own_seq_is`），`fetch` 按集合判断 |
 | 「我自己」那行隔一会儿就报「Agent 状态 取不到数据」 | `agents` 要枚举全机进程 + 逐窗口读标题，默认 800ms 预算在机器忙时会超 | `agents` 的 `budget()` 单独提到 2.5s（模块可以各自覆盖预算，默认仍是 800ms） |
+| 长条上「我自己」的头像只露出一块蓝底 | `<img>` 是替换元素，`.av` 只写 `inset:2px` 不写尺寸时按原图 720px 渲染，被 20px 长条裁掉（CDP 量到 `naturalWidth=720, clientWidth=720`） | 必须显式给 `width/height: calc(100% - 4px)`，再 `object-fit:cover` + `border-radius:50%` |
+| 设置窗里换了主题，岛纹丝不动 | 两个 webview 各持一份配置副本；`save_config` 只落盘不通知，岛那侧也没有重新 `theme.apply()` | `save_config` 广播 `atoll://cfg-changed`，岛收到后 `cfg.load() → theme.apply() → renderBar() → measurePanel()`（重量高度还要 `syncSize()`） |
+| 想把天气那块蓝色方底裁成圆的，改 CSS 没反应 | 先误判成 SVG 的方底；其实是温度后面那颗 `i.wx-drop` 小标（16×12 + `border-radius:4px`） | 小标改胶囊 `border-radius:999px`；**注意 CSS/JS 是编译期嵌进二进制的，改完必须 `cargo build` 才生效**（只重启 exe 不变） |
 ## 主题
 
 `ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色走。

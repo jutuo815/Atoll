@@ -114,11 +114,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             "quit" => app.exit(0),
             "toggle" => toggle_window(app),
             "prefs" => {
-                let _ = app.emit_to(
-                    tauri::EventTarget::webview_window("atoll"),
-                    "atoll://goto",
-                    "prefs",
-                );
+                // 设置是独立窗口（可激活、能打字），不再往面板里跳页
+                if let Err(e) = crate::open_prefs(app) {
+                    crate::log_line(&format!("[prefs] {e}"));
+                }
             }
             _ => {}
         })

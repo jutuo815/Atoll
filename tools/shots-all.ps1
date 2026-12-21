@@ -1,22 +1,27 @@
-# 双主题全量截图：先把 9 个模块逐个展开量出面板高度，再按 ink / porcelain 各拍一遍。
-# 切主题走设置页里那颗真芯片（[data-set=theme][data-val=...]），不走内部函数。
+# 双主题全量截图：先把 7 个面板模块逐个展开量出高度，再按 ink / porcelain 各拍一遍。
+#
+# 两处和以前不一样：
+#   · 设置页已经从面板里搬走（托盘右键 → 独立窗口），所以 $pages 里没有 prefs 了；
+#   · 切主题走的是**设置窗里的真芯片**（[data-set=theme][data-val=...]），不是内部函数——
+#     applySet 没暴露到 Atoll 上，而且这样才能顺便验证「设置窗改完岛跟着变」这条链路。
+#
 # 用法：pwsh -File tools\shots-all.ps1   （要求 atoll.exe 已带 --remote-debugging-port=9222 启动）
 $root = "C:\WorkXingYao\Atoll"
 $cdp = Join-Path $root "tools\cdp.ps1"
-$pages = @("calendar", "agents", "quota", "weather", "search", "tray", "clip", "prefs")
+$pages = @("calendar", "agents", "quota", "weather", "search", "tray", "clip")
 
 function Cdp($expr) { & $cdp -Page main -Expr $expr 2>&1 | Select-Object -Last 1 }
 function CdpAwait($expr) { & $cdp -Page main -Await -Expr $expr 2>&1 | Select-Object -Last 1 }
 
 function Set-Theme([string]$theme) {
-  Cdp "Atoll.shell.expand(7),'x'" | Out-Null
+  # 开设置窗（已开就是 show，不重建），点那颗芯片，再顺手拍一张设置窗自己
+  & $cdp -Page main -Await -Expr "Atoll.invoke('prefs_open').then(()=>'ok')" 2>&1 | Out-Null
   Start-Sleep -Milliseconds 700
-  Cdp "document.querySelector('.pbody').scrollTop=0,'x'" | Out-Null
-  Start-Sleep -Milliseconds 300
-  $r = Cdp "(()=>{const b=document.querySelector('[data-set=theme][data-val=$theme]');if(!b)return 'missing';b.click();return 'ok'})()"
+  $r = & $cdp -Page prefs -Expr "(()=>{const b=document.querySelector('[data-set=theme][data-val=$theme]');if(!b)return 'missing';b.click();return 'ok'})()" 2>&1 | Select-Object -Last 1
   Start-Sleep -Milliseconds 900
+  & $cdp -Page prefs -Shot "$root\shot-atoll-prefs-win-$theme.png" -ShotW 560 -ShotH 660 2>&1 | Select-Object -Last 1
   $now = CdpAwait "document.documentElement.dataset.theme"
-  "主题 $theme → $r / 实际 $now"
+  "主题 $theme → $r / 岛实际 $now"
 }
 
 $w = (CdpAwait "String(innerWidth)") -as [int]
@@ -41,7 +46,6 @@ foreach ($theme in @("ink", "porcelain")) {
     $name = $pages[$i]
     Cdp "Atoll.shell.expand($i),'x'" | Out-Null
     Start-Sleep -Milliseconds 700
-    if ($name -eq "prefs") { Cdp "document.querySelector('.pbody').scrollTop=0,'x'" | Out-Null; Start-Sleep -Milliseconds 400 }
     $out = "$root\shot-atoll-$name-$theme.png"
     & $cdp -Page main -Shot $out -ShotW $w -ShotH $heights[$i] 2>&1 | Select-Object -Last 1
   }

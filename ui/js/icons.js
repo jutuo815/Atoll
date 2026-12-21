@@ -22,7 +22,9 @@
     /** 「我自己」（豆包）：一颗四角星 + 一个光点 —— 13px 下仍看得清，且不是任何应用的 logo */
     // 「我自己」：Atoll 的品牌 mark（环礁：一圈留个缺口 + 一颗豆）。
   // 环跟着徽章的前景色，**豆就是状态灯**——琥珀等 / 绿在跑 / 红取不到数据。
-  me: `<svg viewBox="0 0 1024 1024"><path d="M812.7 402.55A320 320 0 1 1 621.45 211.3" fill="none" stroke="currentColor" stroke-width="104" stroke-linecap="round" stroke-opacity=".45"/><circle cx="738.27" cy="285.73" r="118" fill="currentColor" stroke="none"/></svg>`,
+  // 「我自己」：豆包的头像 + 一圈虚线环 + 环上一颗豆（豆的颜色/环的动作 = 状态，
+  // 见 app.css 的 .self 系列）。头像文件在 ui/assets/ 下，随页面一起发。
+  me: `<img class="av" src="assets/doubao-avatar.png" alt=""><i class="ring"></i><i class="dot"></i>`,
     warn: `<svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.2h.01"/></svg>`,
     retry: `<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>`,
     gear: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>`,

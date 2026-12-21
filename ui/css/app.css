@@ -111,11 +111,12 @@ body {
   flex: 0 0 auto;
 }
 
-/* 长条上的 Agent 徽章：圆形 20×20，只放应用自己的图标；状态色放外圈 */
+/* 长条上的 Agent 徽章：**圆**形 20×20，只放应用自己的图标；状态色放外圈 */
 .agb {
   width: 20px;
   height: 20px;
   border-radius: 50%;
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -130,9 +131,10 @@ body {
 }
 
 .agb img {
-  width: 13px;
-  height: 13px;
-  border-radius: 4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  object-fit: contain;
   display: block;
 }
 
@@ -222,7 +224,7 @@ body {
 .badge {
   width: 20px;
   height: 20px;
-  border-radius: 6px;
+  border-radius: 50%;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -244,7 +246,8 @@ body {
 }
 
 .badge.agent {
-  border-radius: 22%;
+  border-radius: 50%;
+  position: relative;
   font-size: 11px;
   font-weight: 700;
 }
@@ -414,6 +417,10 @@ body {
 .row .name {
   width: 110px;
   flex: none;
+  /* 「腾讯 Marvis TENCENT」这种长名字要一行截断，不然会把整行顶成两行高 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .row .st {
@@ -1026,7 +1033,7 @@ body {
   height: 100%;
   object-fit: contain;
   display: block;
-  border-radius: 4px;
+  border-radius: 50%;
 }
 
 .badge.c-warn {
@@ -1342,8 +1349,9 @@ body {
   font-style: normal;
   font-size: 10px;
   line-height: 1;
-  padding: 1px 3px;
-  border-radius: 4px;
+  padding: 1px 4px;
+  /* 胶囊而不是方块角：这是「现在就在下雪」那种小标，跟着整体全圆的调子 */
+  border-radius: 999px;
   color: #2f7ef0;
   background: color-mix(in srgb, #2f7ef0 14%, transparent);
   font-variant-numeric: tabular-nums;
@@ -1708,26 +1716,83 @@ body {
   min-height: 12px;
 }
 
-/* 「我自己」（豆包）那一格：同规格方徽章，图标固定琥珀色 —— 一眼看出它不是某个软件 */
+/* 「我自己」（豆包）那一格：豆包的头像 + 一圈**虚线环** + 环上一颗豆。
+ * 虚线环和截图徽章同一套「虚线」语义；状态全由这颗豆和环的动作表达：
+ *   run  → 环在转（像在干活）
+ *   其它 → 豆在闪
+ * 所以这一格**不套状态外圈**，免得多出第二套语言。 */
 .badge.agent.self,
 .agb.self {
-  color: var(--amber);
+  position: relative;
+  padding: 0;
+  overflow: visible;
+  border-radius: 50%;
+  background: var(--badge-bg);
+  box-shadow: inset 0 0 0 1px var(--badge-ring);
+  --st: var(--t3);
 }
 
-.badge.agent.self svg,
-.agb.self svg {
-  width: 13px;
-  height: 13px;
+.badge.agent.self.wait,
+.agb.self.wait { --st: var(--amber); }
+.badge.agent.self.run,
+.agb.self.run { --st: var(--green); }
+.badge.agent.self.err,
+.agb.self.err { --st: var(--red); }
+
+.badge.agent.self .av,
+.agb.self .av {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  /* <img> 是替换元素，只写 inset 不写尺寸会按原图 720px 铺开（被长条裁掉只剩一块底色） */
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  border-radius: 50%;
+  object-fit: cover;
   display: block;
-  fill: none;
-  stroke: currentColor;
-  /* Atoll 的环：viewBox 1024 里线宽 104，缩到 13px 刚好一圈 */
-  stroke-width: 104;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
-/* 长条 Agent 徽章里的矢量图标（「我自己」那格走这里；应用图标是 <img>） */
+.badge.agent.self .ring,
+.agb.self .ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px dashed color-mix(in srgb, var(--st) 80%, transparent);
+  pointer-events: none;
+}
+
+.badge.agent.self.run .ring,
+.agb.self.run .ring {
+  animation: atoll-spin 1.5s linear infinite;
+}
+
+.badge.agent.self .dot,
+.agb.self .dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st);
+  animation: atoll-blink 1.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* 在跑的时候靠环转，豆常亮；其它状态豆在闪 */
+.badge.agent.self.run .dot,
+.agb.self.run .dot { animation: none; }
+
+@keyframes atoll-spin {
+  to { transform: rotate(1turn); }
+}
+
+@keyframes atoll-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+/* 长条 Agent 徽章里的矢量图标（应用图标是 <img>，这里给少数矢量兜底） */
 .agb svg {
   width: 13px;
   height: 13px;
@@ -1738,22 +1803,6 @@ body {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-
-.agb.self {
-  background: var(--badge-bg);
-  color: var(--t3);
-}
-
-/* 「我自己」这格：环上的那颗豆才是状态灯，所以不再套外圈，颜色跟着状态走 */
-.agb.self,
-.agb.self.wait,
-.agb.self.run,
-.agb.self.err {
-  box-shadow: inset 0 0 0 1px var(--badge-ring);
-}
-.agb.self.wait { color: var(--amber); }
-.agb.self.run { color: var(--green); }
-.agb.self.err { color: var(--red); }
 
 /* 7 天格：窄岛（320）到宽岛（760）都得 7 列放得下，不许右边被切 */
 .wx-days {

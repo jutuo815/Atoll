@@ -1,0 +1,109 @@
+/* 设置窗（独立窗口，托盘右键 → 设置…）
+ *
+ * 它不是岛的一部分：岛是 WS_EX_NOACTIVATE，永远拿不到键盘焦点；
+ * 设置要放输入框、要能滚、要能选中复制，只能是个可激活的普通窗口。
+ * 视觉沿用同一套 token，所以两个窗口看起来是同一个软件。
+ */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+body.pw {
+  /* 窗口本身是 transparent + decorations(false)，圆角和描边都靠这一层画 */
+  padding: 6px;
+  box-sizing: border-box;
+  font: 13px/1.5 "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  color: var(--t1);
+  user-select: none;
+}
+
+/* 外壳：卡片 */
+body.pw::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 14px;
+  background: var(--ink);
+  box-shadow: var(--shadow-panel);
+  z-index: -1;
+}
+
+.pw-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px 0 12px;
+  box-sizing: border-box;
+}
+
+.pw-top b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.pw-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 22%, transparent);
+}
+
+.pw-hint {
+  margin-left: auto;
+  color: var(--t3);
+  font-size: 11.5px;
+}
+
+.pw-x {
+  width: 26px;
+  height: 26px;
+  margin-left: 6px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--t2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pw-x:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+/* 内容区：自己滚，窗口高度拖到多小都能看全 */
+.pw-body {
+  position: absolute;
+  inset: 46px 6px 6px;
+  overflow: auto;
+  padding: 0 14px 14px;
+  box-sizing: border-box;
+  border-radius: 0 0 12px 12px;
+}
+
+.pw-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.pw-body::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 4px;
+}
+
+.pw-body .set-blk:first-child {
+  margin-top: 2px;
+}
+
+/* 设置页在窗口里不需要「面板高度取最大值」那套约束，给个上限让它自然铺开 */
+.pw-body .set-blk {
+  max-width: none;
+}

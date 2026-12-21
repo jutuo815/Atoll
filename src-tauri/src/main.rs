@@ -144,7 +144,11 @@ fn get_config(state: State<'_, AtollState>) -> Result<Config, String> {
 /// 用「整体回传」而不是「逐字段增量」：前端持有的是唯一一份 UI 状态，
 /// 回传整体最不容易出现两边各改一半、谁覆盖谁的竞态。
 #[tauri::command]
-fn save_config(state: State<'_, AtollState>, next: Config) -> Result<(), String> {
+fn save_config(
+    app: tauri::AppHandle,
+    state: State<'_, AtollState>,
+    next: Config,
+) -> Result<(), String> {
     {
         let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
         *cfg = next.clone();
@@ -157,6 +161,13 @@ fn save_config(state: State<'_, AtollState>, next: Config) -> Result<(), String>
             state.registry.set_enabled(id, *on);
         }
     }
+
+    // 设置窗改了配置，岛要跟着重排长条（两个 webview 各持一份副本，只能靠通知同步）
+    let _ = app.emit_to(
+        tauri::EventTarget::webview_window("atoll"),
+        "atoll://cfg-changed",
+        (),
+    );
     Ok(())
 }
 
@@ -330,6 +341,67 @@ fn search_hit(path: String, reveal: bool) -> Result<String, String> {
     crate::modules::search::hit(&path, reveal)
 }
 
+// ── 设置窗 ──────────────────────────────────────────────────────────────────
+// 设置从面板里搬出来，改成托盘右键弹的独立窗口。原因：岛的窗口是 WS_EX_NOACTIVATE，
+// 面板里放输入框也收不到键盘；独立窗是可激活的普通窗口，以后要加真的输入框不受限。
+// 建窗口的命令必须 async（同 search_open），否则主线程自锁。
+
+/// 叫出设置窗（已存在就 show + 提前台，不重建，保留上次滚动位置）
+pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+    if let Some(win) = app.get_webview_window("prefs") {
+        win.show().map_err(|e| e.to_string())?;
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(app, "prefs", WebviewUrl::App("prefs.html".into()))
+        .title("Atoll 设置")
+        .inner_size(560.0, 660.0)
+        .min_inner_size(440.0, 380.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .always_on_top(true)
+        .skip_taskbar(false)
+        .resizable(true)
+        .visible(false)
+        .focused(true)
+        .build()
+        .map_err(|e| format!("建设置窗失败：{e}"))?;
+
+    // 摆在主屏中间偏上：设置是个「回头看一眼」的窗口，别压住岛也别落到屏幕最底下
+    if let Ok(Some(mon)) = win.primary_monitor() {
+        let scale = mon.scale_factor();
+        let size = mon.size().to_logical::<f64>(scale);
+        let pos = mon.position().to_logical::<f64>(scale);
+        let w = 560.0_f64.min(size.width - 40.0);
+        let h = 660.0_f64.min(size.height - 80.0);
+        let x = pos.x + (size.width - w) / 2.0;
+        let y = pos.y + ((size.height - h) / 2.0).max(60.0);
+        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+    }
+
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+async fn prefs_open(app: tauri::AppHandle) -> Result<(), String> {
+    open_prefs(&app)
+}
+
+/// 关设置窗只 hide 不销毁：下次开秒出，也不用重新灌一遍模块
+#[tauri::command]
+fn prefs_close(app: tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("prefs") {
+        let _ = win.hide();
+    }
+}
+
 /// 剪贴板里的文字（搜索窗的「搜剪贴板」用它，只读不记）
 #[tauri::command]
 fn clip_text() -> Result<String, String> {
@@ -460,6 +532,8 @@ fn main() {
             search_query,
             search_hit,
             clip_text,
+            prefs_open,
+            prefs_close,
             tr_routes,
             dbg_log
         ])

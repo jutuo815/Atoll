@@ -1,14 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Atoll 默认能力：只给事件订阅（快照推送）和窗口自身的位置/尺寸控制",
-  "windows": ["atoll", "search"],
+  "description": "Atoll 默认能力：事件订阅（快照推送）、窗口自身的位置/尺寸控制；prefs 窗还要能自绘标题栏拖动",
+  "windows": ["atoll", "search", "prefs"],
   "permissions": [
     "core:default",
     "core:event:default",
     "core:window:allow-set-size",
     "core:window:allow-set-position",
     "core:window:allow-show",
-    "core:window:allow-set-always-on-top"
+    "core:window:allow-hide",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-start-dragging"
   ]
 }

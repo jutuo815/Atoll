@@ -231,10 +231,21 @@ pub struct Clipboard { state: Mutex<State> }   // State { last_seq, items: Vec<I
 
 搜索小窗（`search`）是**第三个窗口**，它多教了两件事：
 
-- **一加窗口，就要同步 `capabilities/default.json` 的 `"windows"`**。Tauri v2 的 core 权限是按窗口 label 发的白名单，没写进去的 label 会被拒：`listen`、`set_size`、`set_position`、`show` 全不生效。现在的值是 `["atoll","search"]`（`clip` 的框选窗只做覆盖层、不需要这些权限，所以没列）。漏写时的现象是窗口能出现、但里面的事件全哑、`window.Atoll` 都不一定有。
+- **一加窗口，就要同步 `capabilities/default.json` 的 `"windows"`**。Tauri v2 的 core 权限是按窗口 label 发的白名单，没写进去的 label 会被拒：`listen`、`set_size`、`set_position`、`show` 全不生效。现在的值是 `["atoll","search","prefs"]`（`clip` 的框选窗只做覆盖层、不需要这些权限，所以没列）。漏写时的现象是窗口能出现、但里面的事件全哑、`window.Atoll` 都不一定有。
 - **关窗用 `hide()`，不用 `close()`**。搜索窗要被反复开关，`close()` 会销毁 webview、下次重建又要重新加载页面（还闪一下）。`hide()` 留着实例，重开只 `show() + set_focus()`；换了关键词就发 `atoll://search-fill` 事件让它自己换词，而不是重建。命令侧用 `app.get_webview_window("search")` 判存在。
 - **通用「可激活小窗」配方**（以后地名输入、任何要打字的功能照抄）：`decorations(false) + transparent + shadow + always_on_top + skip_taskbar + visible(false)` → 摆到主屏上方居中（`primary_monitor()` 取逻辑尺寸算 x）→ `show() + set_focus()`；页面自带自己的 `invoke`（**不加载 `core/ns.js`**，它不是岛的一部分）；主题跟 `get_config().theme` 走。
 - **开关状态要能被岛知道**：热键线程 → `search::open(&handle, "")`；面板入口 → 前端 `search_open({q})`，剪贴板入口先 `clip_text()` 取文字再开，取不到就把按钮文案临时改成「剪贴板里没文字」，别弹空窗。
+
+### 3.8.1 第四个窗口：设置窗（`prefs`），以及两个 webview 怎么保持一致
+
+设置以前是面板里的一页（模块 `prefs`，`noMeasure:true`）。搬出去的理由很硬：岛的窗口是 `WS_EX_NOACTIVATE`，永远不会是前台窗口，面板里放输入框也收不到键盘。现在它是**可激活的普通窗口**：
+
+- 后端 `open_prefs(&AppHandle)`（`main.rs`）：已存在就 `show()+set_focus()`，不存在才 `WebviewWindowBuilder` 建；命令 `prefs_open` 是 `async fn`（同 §3.8），`prefs_close` 只 `hide()`。
+- 页面 `ui/prefs.html`：**复用同一份渲染代码**——加载 `ns / icons / cfg / registry / theme` + 全部 `modules/*.js` + `js/prefs.js`，然后直接把 `registry.get("prefs")` 的 `render/onMount` 接到窗口里。设置页只有一份，不会和岛里跑偏。
+- 它没有 `store`，`js/prefs.js` 里给了一个最小 shim（`get/isEnabled/order/refresh/reloadCatalog`），数据来自一次 `snapshot_all` + `config_path`。
+- 芯片点击后的 `apply()` 只做「改配置」（`cfg.save`），不碰任何布局；布局在岛那边。
+- **两边一致性靠后端广播**：`save_config` 落盘后 `emit_to("atoll", "atoll://cfg-changed")`，岛收到就 `cfg.load() → theme.apply() → renderBar() → measurePanel() →（展开态）syncSize()`。少了这一步的典型现象：设置窗里换了主题，岛纹丝不动（它手里的配置副本没变）。
+- 面板因此**少一页**：`app.js::activeModules()` 把 `prefs` 过滤掉（模块定义还留着，给设置窗用）；`tools/shots-all.ps1` 的 `$pages` 同步去掉 prefs，切主题改成「开设置窗 → 点真芯片」。
 
 ## 4. 四种标准状态（框架统一画）
 | 状态 | 触发 | 画法 |
