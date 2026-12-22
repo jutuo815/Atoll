@@ -108,12 +108,12 @@
       body =
         (url ? `<img class="t-side-img" data-act="open" src="${url}" alt="" title="点一下看大图" />` : "") +
         (it.ocr
-          ? `<div class="t-side-title">图片里认出的文字（已存索引，本地搜索能搜到）</div><p class="t-side-text">${esc(it.ocr)}</p>`
-          : `<div class="t-side-title">还没识别图里的文字</div>`);
+          ? `<div class="t-side-title">图片文字</div><p class="t-side-text">${esc(it.ocr)}</p>`
+          : `<div class="t-side-title">暂无文字</div>`);
       acts += `<button class="t-btn" data-act="ocr">${it.ocr ? "重新识图" : "识别文字"}</button>
         <button class="t-btn" data-act="open">看大图</button>`;
     } else if (it.kind === "files") {
-      body = `<div class="t-side-title">${it.files} 个文件（已有副本在中转站，原文件删了也在）</div>
+      body = `<div class="t-side-title">${it.files} 个文件</div>
         <ul class="t-side-list">${(it.file_names || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
     } else {
       body = `<div class="t-side-title">${it.chars} 字</div><p class="t-side-text">${esc(
@@ -132,8 +132,8 @@
     if (!items.length) {
       const q = qEl.value.trim();
       listEl.innerHTML = q
-        ? `<div class="t-empty"><b>没找到含「${esc(q)}」的条目</b>文字、文件名、图片识别出的字都能搜</div>`
-        : `<div class="t-empty"><b>中转站还是空的</b>复制点文字 / 图片 / 文件试试；也可以把文件拖到长条上</div>`;
+        ? `<div class="t-empty"><b>没找到「${esc(q)}」</b></div>`
+        : `<div class="t-empty"><b>暂无内容</b></div>`;
       countEl.textContent = "";
       sideEl.innerHTML = "";
       return;

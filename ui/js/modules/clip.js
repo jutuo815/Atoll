@@ -65,7 +65,7 @@
     if (S.busy.has(name)) return;
     S.busy.add(name);
     const box = row && row.querySelector(".sh-tr");
-    if (box) box.innerHTML = `<span class="dim">正在译…（要点时间，别关面板）</span>`;
+    if (box) box.innerHTML = `<span class="dim">正在译…</span>`;
     try {
       const r = await I.invoke("clip_translate", { name });
       S.trans.set(name, { ok: true, text: r.text || "" });
@@ -111,10 +111,9 @@
 
       if (!shots.length) {
         return `<div class="sh-top">${btn}${dirBtn}
-          <span class="sh-count">还没有截图</span></div>
+          <span class="sh-count">0 张</span></div>
           <div class="state"><div class="state-txt">
-            <b>还没截过</b>
-            <span class="dim">按 ${I.esc(hot)}（或点上面那个按钮）拉一块区域，截完自动进剪贴板，也留在这里</span>
+            <b>暂无截图</b>
           </div></div>`;
       }
 
@@ -130,7 +129,7 @@
             : "";
           const ocrText = S.ocr.get(s.name) || s.ocr || "";
           const ocrHtml = ocrText
-            ? `<div class="sh-ocr" title="系统 OCR 认出的文字（已存索引，本地搜索能搜到）">${I.esc(ocrText)}</div>`
+            ? `<div class="sh-ocr" title="识别的文字">${I.esc(ocrText)}</div>`
             : "";
           return `<div class="sh-row" data-shot-row="${I.esc(s.name)}">
             <div class="sh-thumb" data-shot-open="${I.esc(s.name)}" title="点一下打开大图"><img data-thumb="${I.esc(
@@ -147,7 +146,7 @@
             <div class="sh-acts">
               <button class="sh-act" data-shot-open="${I.esc(s.name)}" title="用系统看图程序打开">打开</button>
               <button class="sh-act" data-shot-copy="${I.esc(s.name)}" title="再复制一次到剪贴板">复制</button>
-              <button class="sh-act ocr" data-shot-ocr="${I.esc(s.name)}" title="用 Windows 自带 OCR 提取图里的文字（已存索引，搜索能搜到）">${
+              <button class="sh-act ocr" data-shot-ocr="${I.esc(s.name)}" title="识别文字">${
                 S.oding.has(s.name) ? "识别中…" : "识图"
               }</button>
               <button class="sh-act tr" data-shot-tr="${I.esc(s.name)}" title="${
@@ -160,18 +159,8 @@
         })
         .join("");
 
-      return `<div class="sh-top">${btn}${dirBtn}<span class="sh-count">${d.total || shots.length} 张 · 留最近 60 张 · 截完自动识别文字</span></div>
+      return `<div class="sh-top">${btn}${dirBtn}<span class="sh-count">${d.total || shots.length} 张</span></div>
         <div class="sh-list">${rows}</div>`;
-    },
-
-    footer: (data) => {
-      if (!data) return "";
-      const ch = data.channel || "Magpie 网关";
-      return I.esc(
-        data.can_translate
-          ? `存在 ${data.dir}｜译成 ${data.to || "中文"} 走 ${ch}，点了才调一次`
-          : `存在 ${data.dir}｜${ch} 还没配 key（设置页「翻译」里换通道或填 key）`
-      );
     },
 
     onMount: (root) => {
@@ -194,7 +183,7 @@
           try {
             const text = await I.invoke("clip_ocr", { name });
             S.ocr.set(name, text);
-            toast("认出来了 · 已在本地搜索里可搜");
+            toast("已识别");
             I.store.refresh("clip");
           } catch (e) {
             toast(`没认出来：${e}`);

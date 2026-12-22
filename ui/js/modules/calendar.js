@@ -264,8 +264,6 @@
         ${lines.length ? `<div class="cal-foot">${lines.join("")}</div>` : ""}`;
     },
 
-    footer: (data) => I.esc(data.note || ""),
-
     /** 长条上的时间 + 倒计时进度（走 tickBar，不重画整条） */
     barItem: () => {
       const now = new Date();

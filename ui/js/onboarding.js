@@ -57,13 +57,13 @@
       const rows = (await invoke("onboarding_scan")) || [];
       const found = rows.filter((r) => r.found);
       $("#obScanSub").textContent = found.length
-        ? `发现 ${found.length} 个已装好的 Agent，Atoll 会自动接管它们的运行状态。`
-        : "没检测到常见 Agent（不影响使用，可稍后在设置里查看）。";
-      box.innerHTML = rows
+        ? `检测到 ${found.length} 个 Agent`
+        : "未检测到 Agent";
+      box.innerHTML = found
         .map(
           (r) =>
-            `<span class="ob-ag ${r.found ? "found" : "miss"}" title="${r.path || r.app}"><i>${r.letter || "?"}</i>${r.app}${
-              r.running ? "<em>运行中</em>" : r.found ? "" : "<em>未安装</em>"
+            `<span class="ob-ag found" title="${r.path || r.app}"><i>${r.letter || "?"}</i>${r.app}${
+              r.running ? "<em>运行中</em>" : ""
             }</span>`
         )
         .join("");
@@ -93,7 +93,7 @@
     } catch (e) {
       $("#obErr").textContent = `保存失败：${e}`;
       doneBtn.disabled = false;
-      doneBtn.textContent = "完成，开始使用";
+      doneBtn.textContent = "完成";
     }
   });
 

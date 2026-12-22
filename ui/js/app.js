@@ -190,13 +190,52 @@
     return `<span class="bi" data-item="${id}" title="${I.esc(spec.title)}">${html}</span>`;
   }
 
-  const AGENT_FALLBACK = `<span class="bi" data-item="agents" title="Agent 状态"><span class="agbs"><span class="agb">${I.agentSvg({ letter: "·" })}</span></span><span class="txt">静默中</span></span>`;
+  const AGENT_FALLBACK = `<span class="agbs"><span class="agb">${I.agentSvg({ letter: "·" })}</span></span><span class="txt">暂无运行中的 Agent</span>`;
+
+  /** bar-lead 持久化外壳：Agent 刷新只做节点内属性/文字更新，绝不重建旋转 SVG */
+  function renderAgentLead() {
+    const lead = I.el("bar-lead");
+    const spec = I.registry.get("agents");
+    if (!spec || !I.store.isEnabled("agents")) {
+      lead.innerHTML = "";
+      return;
+    }
+    let bi = lead.querySelector(":scope > .bi[data-item='agents']");
+    if (!bi) {
+      bi = document.createElement("span");
+      bi.className = "bi";
+      bi.dataset.item = "agents";
+      lead.innerHTML = "";
+      lead.appendChild(bi);
+    }
+    bi.title = spec.title;
+    const snap = I.store.get("agents");
+    const ctx = { data: snap.data, snap, esc: I.esc, hhmm: I.hhmm };
+    if (typeof spec.syncBar === "function") {
+      try {
+        spec.syncBar(bi, ctx);
+      } catch (e) {
+        I.log(`syncBar agents 异常 ${e && e.message}`);
+      }
+    } else if (typeof spec.barItem === "function") {
+      const html = spec.barItem(ctx) || "";
+      bi.innerHTML = html || AGENT_FALLBACK;
+    } else {
+      bi.innerHTML = AGENT_FALLBACK;
+    }
+  }
 
   function renderBar() {
     const cfg = I.cfg.get();
-    I.el("bar-lead").innerHTML = itemHtml("agents") || AGENT_FALLBACK;
-    I.el("bar-left").innerHTML = (cfg.bar.left || []).map(itemHtml).join("");
-    I.el("bar-right").innerHTML = (cfg.bar.right || []).map(itemHtml).join("");
+    renderAgentLead();
+    I.el("bar-left").innerHTML = (cfg.bar.left || [])
+      .filter((id) => I.store.isEnabled(id))
+      .map(itemHtml)
+      .join("");
+    I.el("bar-right").innerHTML = (cfg.bar.right || [])
+      .filter((id) => I.store.isEnabled(id))
+      .map(itemHtml)
+      .join("");
     // 竖排时收起键在底部，箭头朝上；顶边时在右侧，箭头朝下
     collapseBtn.title = edge() === "top" ? "收起" : "收起";
     pumpLive();
@@ -495,23 +534,44 @@
       .join("");
   }
 
-  function renderPanel() {
+  function renderPanel(reuse) {
     if (S.mods.length && S.idx >= S.mods.length) S.idx = 0;
     const spec = current();
     if (!spec) {
       pbody.innerHTML = "";
+      delete pbody.dataset.rendered;
       pbody.style.height = "";
       paintDots();
       paintActive();
       return;
     }
+    const snap = I.store.get(spec.id) || {};
+    // 同一模块的常规刷新：复用已有 DOM（保留正在旋转的环礁 SVG 与动画相位）
+    if (
+      reuse &&
+      spec.id === "agents" &&
+      typeof spec.patch === "function" &&
+      pbody.dataset.rendered === "agents" &&
+      pbody.querySelector(".agent-list")
+    ) {
+      try {
+        spec.patch(pbody, { data: snap.data, snap });
+      } catch (e) {
+        I.log(`patch(agents) 异常：${e && e.message ? e.message : e}`);
+      }
+      paintDots();
+      paintActive();
+      if (S.hoverAgent && spec.id === "agents") setAgentHighlight(S.hoverAgent);
+      return;
+    }
     pbody.innerHTML = I.frame.card(spec);
+    pbody.dataset.rendered = spec.id;
     paintDots();
     paintActive();
     if (S.hoverAgent && spec.id === "agents") setAgentHighlight(S.hoverAgent);
     if (typeof spec.onMount === "function") {
       try {
-        spec.onMount(pbody, { data: (I.store.get(spec.id) || {}).data, snap: I.store.get(spec.id) });
+        spec.onMount(pbody, { data: snap.data, snap });
       } catch (e) {
         I.log(`onMount(${spec.id}) 抛错：${e && e.message ? e.message : e}`);
       }
@@ -1311,7 +1371,7 @@
     const cur = current();
     if (cur && cur.id === id) {
       forgetHeights(id);
-      renderPanel();
+      renderPanel(true);
       scheduleMeasure();
     }
     if (bar.querySelector(`.bi[data-item="${id}"]`)) renderBar();
@@ -1363,9 +1423,9 @@
       dropHintEl.className = "drop-hint";
       shell.appendChild(dropHintEl);
     }
-    dropHintEl.innerHTML = `<b>松手存入剪贴板中转站</b><span>${
-      n ? `要存 ${n} 个文件（会复制一份存在本机）` : "文件 / 图片都可以 · 拖进来"
-    }</span>`;
+    dropHintEl.innerHTML = `<b>存入剪贴板中转站</b>${
+      n ? `<span>${n} 个文件</span>` : ""
+    }`;
     dropHintEl.classList.toggle("on", !!show);
     shell.classList.toggle("dropping", !!show);
   }

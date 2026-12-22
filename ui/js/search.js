@@ -105,14 +105,14 @@
   function paint() {
     const q = qEl.value.trim();
     if (loading && !items.length) {
-      listEl.innerHTML = `<div class="s-empty"><b>搜索中…</b>正在读索引，稍等一下</div>`;
+      listEl.innerHTML = `<div class="s-empty"><b>搜索中…</b></div>`;
       countEl.textContent = "搜索中…";
       return;
     }
     if (!items.length) {
       listEl.innerHTML = q
-        ? `<div class="s-empty"><b>没找到带「${esc(q)}」的结果</b>能搜：应用名、文件名称 / 拼音首字母（hyjy → 会议纪要）、剪贴板历史、截图里认出的文字 · 索引可能还在建（面板「本地搜索」能看进度）</div>`
-        : `<div class="s-empty"><b>打个名字试试</b>应用、文件名、拼音首字母都能搜 · 也能搜剪贴板历史和截图里的文字 · 点「搜剪贴板」把刚复制的字填进来</div>`;
+        ? `<div class="s-empty"><b>没找到「${esc(q)}」</b></div>`
+        : `<div class="s-empty"><b>输入关键词</b></div>`;
       countEl.textContent = "";
       return;
     }

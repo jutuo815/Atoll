@@ -5,6 +5,48 @@
 // 通用做法是临时把输入队列挂到自己身上（AttachThreadInput），把前台身份骗过来，
 // 提完再摘掉。这是 Win32 的老办法，不需要模拟按键。
 
+// 标题按整词匹配：`Gemini - Google Chrome` 命中，`Gemini API 文档` 里的 gemini 也命中，
+// 但 `GeminiFoo` 不会误报（浏览器标签常见「Gemini - Google Chrome」这种分隔）。
+pub(crate) fn title_matches(title: &str, key: &str) -> bool {
+    let needle = key.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case(&needle))
+}
+
+/// CPU 判忙的滞回：连续 2 轮超阈值才进入 run；进入后至少再保持 1 个冷却周期才退回待命。
+#[derive(Clone, Debug, Default)]
+pub struct Hysteresis {
+    hot_streak: u8,
+    active: bool,
+    cool_left: u8,
+}
+
+impl Hysteresis {
+    pub fn observe(&mut self, pct: f32, threshold: f32) -> bool {
+        if pct >= threshold {
+            self.hot_streak = self.hot_streak.saturating_add(1).min(2);
+            if self.hot_streak >= 2 {
+                self.active = true;
+                self.cool_left = 1;
+            }
+        } else {
+            self.hot_streak = 0;
+            if self.active {
+                if self.cool_left > 0 {
+                    self.cool_left -= 1;
+                } else {
+                    self.active = false;
+                }
+            }
+        }
+        self.active
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use std::collections::HashMap;
@@ -112,20 +154,89 @@ mod win {
             .collect()
     }
 
-    /// 找主窗口：可见、有标题、属于这些 pid、标题最长
+    /// 浏览器标题精确词匹配（Gemini 等只开网页、没有独立进程的 Agent）
+    struct TitleHit {
+        wanted: Vec<u32>,
+        needle: String,
+        hit: Option<(HWND, String)>,
+    }
+
+    unsafe extern "system" fn enum_title_hit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let s = &mut *(lparam.0 as *mut TitleHit);
+        if s.hit.is_some() || !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let title_len = GetWindowTextLengthW(hwnd);
+        if title_len == 0 {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if !s.wanted.contains(&pid) {
+            return BOOL(1);
+        }
+        let mut buf = vec![0u16; (title_len as usize + 1).min(1024)];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        if !title.trim().is_empty() && super::title_matches(&title, &s.needle) {
+            s.hit = Some((hwnd, title));
+        }
+        BOOL(1)
+    }
+
+    /// 在浏览器进程里找标题含指定整词的可见窗口
+    pub fn find_browser_title(procs: &[(u32, String)], needle: &str) -> Option<(HWND, String)> {
+        const BROWSERS: [&str; 9] = [
+            "chrome",
+            "msedge",
+            "firefox",
+            "brave",
+            "opera",
+            "vivaldi",
+            "arc",
+            "chromium",
+            "360se",
+        ];
+        let wanted: Vec<u32> = procs
+            .iter()
+            .filter(|(_, name)| {
+                let stem = name.trim_end_matches(".exe");
+                BROWSERS.iter().any(|b| stem == *b || stem.starts_with(&format!("{b}.")))
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut s = TitleHit {
+            wanted,
+            needle: needle.to_ascii_lowercase(),
+            hit: None,
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_title_hit), LPARAM(&mut s as *mut _ as isize));
+        }
+        s.hit
+    }
+
+    /// 找主窗口：可见、有标题、属于这些 pid、标题最长；没有独立进程时退回浏览器标题
     pub fn find_window(key: &str) -> Result<(HWND, String), String> {
         let procs = proc_list();
         let pids = matching_pids(&procs, key);
+        if !pids.is_empty() {
+            let mut wins = windows_of(&pids);
+            if let Some((hwnd, title)) = wins.drain().next().map(|(_, v)| v) {
+                return Ok((hwnd, title));
+            }
+            drop(wins);
+        }
+        if let Some((hwnd, title)) = find_browser_title(&procs, key) {
+            return Ok((hwnd, title));
+        }
         if pids.is_empty() {
             return Err(format!("{key} 没在跑"));
         }
-        let mut wins = windows_of(&pids);
-        let (hwnd, title) = wins
-            .drain()
-            .next()
-            .map(|(_, v)| v)
-            .ok_or_else(|| format!("{key} 没有可显示的窗口"))?;
-        Ok((hwnd, title))
+        Err(format!("{key} 没有可显示的窗口"))
     }
 
     /// 只探测「会跳到哪个窗口」，不提前台（避免打断用户正在干的事）
@@ -223,12 +334,13 @@ mod cpu {
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
-    use super::{win, Probe};
+    use super::{win, Hysteresis, Probe};
 
     struct Sample {
         ticks: u64,
         at: Instant,
         pct: f32,
+        h: Hysteresis,
     }
 
     fn table() -> &'static Mutex<HashMap<String, Sample>> {
@@ -278,36 +390,47 @@ mod cpu {
     ///   · 其余按实际间隔算。
     fn update(key: &str, ticks: u64, now: Instant) -> f32 {
         let mut g = table().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(prev) = g.get(key).map(|s| (s.ticks, s.at, s.pct)) else {
+        let Some(prev) = g.get(key).map(|s| (s.ticks, s.at, s.h.clone(), s.pct)) else {
             g.insert(
                 key.to_string(),
                 Sample {
                     ticks,
                     at: now,
                     pct: 0.0,
+                    h: Hysteresis::default(),
                 },
             );
             return 0.0;
         };
-        let (pt, pat, ppct) = prev;
+        let (pt, pat, mut h, ppct) = prev;
         let secs = now.duration_since(pat).as_secs_f64();
         if secs < 0.5 {
             return ppct;
         }
-        let pct = if secs > 60.0 {
+        let raw = if secs > 60.0 {
             0.0
         } else {
             pct(ticks.saturating_sub(pt), secs)
         };
-        g.insert(
-            key.to_string(),
-            Sample {
-                ticks,
-                at: now,
-                pct,
-            },
-        );
-        pct
+        let active = h.observe(raw, super::BUSY_PCT);
+        let eff = if active { raw.max(super::BUSY_PCT) } else { 0.0 };
+        let sample = Sample {
+            ticks,
+            at: now,
+            pct: eff,
+            h,
+        };
+        let out = sample.pct;
+        g.insert(key.to_string(), sample);
+        out
+    }
+
+    /// 应用退出时清掉基线，避免重启后沿用上一轮的 run 滞回
+    fn reset(key: &str) {
+        table()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
     }
 
     /// 一轮快照：进程表扫一次、窗口表扫一次、每个匹配 pi d只 OpenProcess 一次。
@@ -330,14 +453,28 @@ mod cpu {
 
         let mut out = HashMap::new();
         for (key, pids) in by_key {
-            let running = !pids.is_empty();
             // 窗口标题取该应用所有进程里最长的那条（已按 pid 选过主窗口）
-            let window = pids
+            let mut window = pids
                 .iter()
                 .filter_map(|p| wins.get(p).map(|(_, t)| t.clone()))
                 .max_by_key(|t| t.chars().count());
+            // Gemini 可能只开在浏览器标签里：进程不存在时按浏览器标题找
+            let title_hit = if key == "gemini" && window.is_none() {
+                win::find_browser_title(&procs, "gemini").map(|(_, t)| t)
+            } else {
+                None
+            };
+            if window.is_none() {
+                window = title_hit;
+            }
+            let running = !pids.is_empty() || window.is_some();
             let ticks: u64 = pids.iter().map(|p| proc_ticks(*p)).sum();
-            let p = if running { update(&key, ticks, now) } else { 0.0 };
+            let p = if running {
+                update(&key, ticks, now)
+            } else {
+                reset(&key);
+                0.0
+            };
             out.insert(
                 key,
                 Probe {
@@ -377,6 +514,24 @@ mod tests {
     fn focus_unknown_app_is_an_error_not_a_panic() {
         let err = focus_app("definitely-not-running-xyz").unwrap_err();
         assert!(err.contains("没在跑"), "实际：{err}");
+    }
+
+    #[test]
+    fn title_match_is_whole_word() {
+        assert!(title_matches("Gemini - Google Chrome", "gemini"));
+        assert!(title_matches("Gemini", "Gemini"));
+        assert!(!title_matches("GeminiFoo - Chrome", "gemini"));
+        assert!(!title_matches("", "gemini"));
+    }
+
+    #[test]
+    fn cpu_hysteresis_needs_two_hot_rounds_and_holds_one_cooling_round() {
+        let mut h = Hysteresis::default();
+        assert!(!h.observe(20.0, 5.0), "首轮超阈值只记连续");
+        assert!(h.observe(20.0, 5.0), "连续 2 轮才进入 run");
+        assert!(h.observe(1.0, 5.0), "进入后至少保持 1 个冷却周期");
+        assert!(!h.observe(1.0, 5.0), "冷却结束才退回待命");
+        assert!(!h.observe(20.0, 5.0), "退出后还要重新连续 2 轮");
     }
 
     #[test]

@@ -450,9 +450,23 @@ body {
 }
 
 /* 环礁层单独在 g.mk-spin 里，围绕官方圆心 512,512 旋转 */
+.seg.lead:empty {
+  display: none;
+}
+
+.agent-empty {
+  padding: 14px 4px;
+  font-size: 12.5px;
+  color: var(--t3);
+  text-align: center;
+}
+
 .mk-spin {
   transform-box: view-box;
   transform-origin: 512px 512px;
+  transform: rotate(0deg);
+  transition: none;
+  will-change: transform;
 }
 
 .mk-ring {
@@ -533,7 +547,10 @@ body {
 }
 
 @keyframes atoll-ring-spin {
-  to {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
     transform: rotate(360deg);
   }
 }

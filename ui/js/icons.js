@@ -59,7 +59,8 @@
 
   const agentBadge = (row) => {
     const state = (row && row.state) || "";
-    const off = row && row.running === false ? " off" : "";
+    const off =
+      row && (row.online === false || (row.online === undefined && row.running === false)) ? " off" : "";
     const cls = `badge agent${state ? " " + state : ""}${off}${row && row.icon ? " has-icon" : ""}`;
     return `<span class="${cls}">${agentSvg(row)}</span>`;
   };

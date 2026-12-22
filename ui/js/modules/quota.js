@@ -53,10 +53,7 @@
       const list = data.rows || [];
       if (!list.length) {
         return `<div class="state"><div class="state-txt">
-          <b>还没有额度数据</b>
-          <span class="dim">${I.esc(
-            (data && data.note) || "在 quota.json 里按 name / pct / note 写几条，半分钟内就会出现"
-          )}</span>
+          <b>暂无数据</b>
         </div></div>`;
       }
       return list
@@ -73,10 +70,6 @@
         })
         .join("");
     },
-
-    footer: (data) =>
-      `≤${WARN_PCT}% 转琥珀、≤${BAD_PCT}% 转朱红并呼吸 · 趋势按本机 24h 采样估算` +
-      (data.source ? ` · ${I.esc(data.source)}` : ""),
 
     /** 长条钱包：取最紧的那一档，坏消息才染一点色；临近阈值（≤30%）轻脉冲提醒 */
     barItem: ({ data }) => {

@@ -346,7 +346,7 @@ fn annotate_trends(rows: &mut [Value]) {
         if let Some((rate, days)) = trend_for(&name, pct, &hist, now) {
             r["rate_day"] = json!(rate);
             r["days_left"] = json!(days);
-            r["trend"] = json!(format!("按当前速度约 {} 天用完（-{:.1}%/天）", fmt_days(days), rate));
+            r["trend"] = json!(format!("约 {} 天用完", fmt_days(days)));
         }
     }
 
@@ -408,6 +408,39 @@ fn rows_from(v: &Value) -> Vec<Value> {
     out
 }
 
+fn agent_aliases(agent: &str) -> Vec<String> {
+    let a = agent.trim().to_lowercase();
+    let mut out = vec![a.clone()];
+    let extra: &[&str] = match a.as_str() {
+        "antigravity" | "gemini" => &["gemini", "google", "antigravity"],
+        "claude" | "claude code" => &["claude", "anthropic"],
+        "codex" => &["codex", "openai", "chatgpt"],
+        "cursor" => &["cursor"],
+        "opencode" => &["opencode", "open code"],
+        "doubao" | "豆包" => &["doubao", "豆包"],
+        "muse" => &["muse"],
+        _ => &[],
+    };
+    for x in extra {
+        let s = x.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// 额度行（provider 名称）是否属于当前上岛的 Agent；大小写、空格与常见别名容错。
+fn row_matches_active(name: &str, active: &[String]) -> bool {
+    let p = name.trim().to_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    active
+        .iter()
+        .any(|ag| agent_aliases(ag).iter().any(|alias| p.contains(alias)))
+}
+
 impl Module for Quota {
     fn id(&self) -> &'static str {
         "quota"
@@ -425,6 +458,14 @@ impl Module for Quota {
     fn fetch(&self) -> Result<Value, String> {
         let path = quota_path();
         let file = path.display().to_string();
+        let active = crate::modules::agents::active_agents();
+        if active.is_empty() {
+            return Ok(json!({
+                "rows": [],
+                "file": file,
+                "source": "",
+            }));
+        }
 
         // ① 手工那份：先读，因为里面可能写着 "magpie": false（不想吃网关的数）
         let mut manual = Vec::new();
@@ -454,7 +495,13 @@ impl Module for Quota {
             if let Some(mp) = magpie_path() {
                 if let Ok(text) = std::fs::read_to_string(&mp) {
                     if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                        let got = rows_from_magpie(&v, mask);
+                        let mut got = rows_from_magpie(&v, mask);
+                        got.retain(|r| {
+                            row_matches_active(
+                                r.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+                                &active,
+                            )
+                        });
                         if !got.is_empty() {
                             rows.extend(got);
                             src.push("Magpie 网关");
@@ -464,8 +511,16 @@ impl Module for Quota {
             }
         }
         if !manual.is_empty() {
-            rows.extend(manual);
-            src.push("quota.json");
+            manual.retain(|r| {
+                row_matches_active(
+                    r.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+                    &active,
+                )
+            });
+            if !manual.is_empty() {
+                rows.extend(manual);
+                src.push("quota.json");
+            }
         }
 
         if let Some(e) = manual_err {
@@ -485,7 +540,7 @@ impl Module for Quota {
             return Ok(json!({
                 "rows": [],
                 "file": file,
-                "note": "没读到额度：Magpie 的 ~/.config/magpie/quotas.json 和 %APPDATA%\\atoll\\quota.json 都是空的",
+                "note": "暂无数据",
             }));
         }
 
@@ -630,6 +685,36 @@ mod tests {
         assert!(trend_for("Trae", 100.0, &hist, now).is_none());
         assert!(trend_for("Kiro", 20.0, &hist, now - 10 * hour + 10 * 60_000).is_none());
         assert!(trend_for("Kiro", 90.0, &hist, now).is_none());
+    }
+
+    #[test]
+    fn provider_filter_follows_active_agents_with_aliases() {
+        let active = vec!["OpenCode".to_string(), "Claude Code".to_string()];
+        assert!(row_matches_active("OpenCode Go", &active));
+        assert!(row_matches_active("  opencode-go ", &active));
+        assert!(row_matches_active("Claude", &active));
+        assert!(row_matches_active("Anthropic Claude", &active));
+        assert!(!row_matches_active("Kiro", &active));
+        assert!(!row_matches_active("Trae", &active));
+
+        let ag = vec!["Antigravity".to_string()];
+        assert!(row_matches_active("Gemini", &ag));
+        assert!(row_matches_active("Google AI", &ag));
+        assert!(row_matches_active("Antigravity", &ag));
+        assert!(!row_matches_active("OpenAI", &ag));
+
+        let codex = vec!["Codex".to_string()];
+        assert!(row_matches_active("OpenAI Codex", &codex));
+        assert!(row_matches_active("ChatGPT", &codex));
+        assert!(!row_matches_active("Claude", &codex));
+
+        let gemini = vec!["Gemini".to_string()];
+        assert!(row_matches_active("Google Gemini", &gemini));
+        let doubao = vec!["豆包".to_string()];
+        assert!(row_matches_active("豆包", &doubao));
+        assert!(row_matches_active("Doubao Pro", &doubao));
+        assert!(!row_matches_active("Kiro", &doubao));
+        assert!(!row_matches_active("Claude", &[]));
     }
 
     #[test]

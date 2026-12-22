@@ -30,6 +30,8 @@ impl Default for BarCfg {
                 "calendar".into(),
                 "weather".into(),
                 "quota".into(),
+                "clip".into(),
+                "search".into(),
                 "tray".into(),
             ],
         }
@@ -304,6 +306,9 @@ pub struct Config {
     /// 显式字段级 default：容器上的 #[serde(default)] 会让缺省值取 Config::default() 的 1，老配置就迁不动了
     #[serde(default)]
     pub hotkey_rev: u32,
+    /// 长条默认项迁移版本（0/缺省 = 老配置；1 = 已补上 clip / search）
+    #[serde(default)]
+    pub bar_rev: u32,
     /// 额度备注里对账号（邮箱/手机号）脱敏，默认开
     pub privacy: bool,
     /// 轻量版本检查与一键热更新（manifest JSON 地址；为空则只做本地检查）
@@ -348,6 +353,7 @@ impl Default for Config {
             search: SearchCfg::default(),
             stash: StashCfg::default(),
             hotkey_rev: 1,
+            bar_rev: 1,
         }
     }
 }
@@ -373,6 +379,23 @@ impl Config {
         true
     }
 
+    /// 老配置一次性补上长条里的 clip / search（只补不在任何一侧的），之后用手动调整为准。
+    /// 正在运行/已升级的配置 bar_rev=1，不再覆盖用户后续手动关闭的选择。
+    pub fn migrate_bar(&mut self) -> bool {
+        if self.bar_rev >= 1 {
+            return false;
+        }
+        for id in ["clip", "search"] {
+            let exists = self.bar.left.iter().any(|x| x == id)
+                || self.bar.right.iter().any(|x| x == id);
+            if !exists {
+                self.bar.right.push(id.to_string());
+            }
+        }
+        self.bar_rev = 1;
+        true
+    }
+
     pub fn load() -> Self {
         let p = path();
         match std::fs::read_to_string(&p) {
@@ -385,7 +408,9 @@ impl Config {
                     }
                     c.window.anchor = c.window.anchor.clamp(0.0, 1.0);
                     // 方案 §2 的默认热键：搜索 Alt+Space、截图 Alt+Shift+S；老配置是旧默认就迁一次
-                    if c.migrate_hotkeys() {
+                    let mut changed = c.migrate_hotkeys();
+                    changed |= c.migrate_bar();
+                    if changed {
                         let _ = c.save();
                     }
                     c
@@ -442,6 +467,31 @@ mod tests {
         assert_eq!(c.weather.qweather.kid, "TCWHB4R3N5");
         assert!(c.weather.qweather.enabled);
         assert_eq!(c.bar.right, vec!["calendar", "weather"]);
+        assert_eq!(c.bar_rev, 0, "老配置缺 bar_rev 必须是 0");
+    }
+
+    #[test]
+    fn bar_migration_adds_clip_and_search_once() {
+        let old = r#"{"bar":{"left":[],"right":["calendar","weather","quota","tray"]}}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        assert!(c.migrate_bar());
+        assert_eq!(
+            c.bar.right,
+            vec!["calendar", "weather", "quota", "tray", "clip", "search"]
+        );
+        assert_eq!(c.bar_rev, 1);
+        assert!(!c.migrate_bar(), "只迁一次");
+        // 用户之后手动移除搜索，下次加载不能再补回来
+        let after = serde_json::to_string(&c).unwrap();
+        let mut again: Config = serde_json::from_str(&after).unwrap();
+        assert_eq!(again.bar_rev, 1);
+        assert!(!again.migrate_bar());
+        // 已在左侧或右侧出现的不重复追加
+        let custom = r#"{"bar":{"left":["clip"],"right":["search"]}}"#;
+        let mut c2: Config = serde_json::from_str(custom).unwrap();
+        assert!(c2.migrate_bar());
+        assert_eq!(c2.bar.left, vec!["clip"]);
+        assert_eq!(c2.bar.right, vec!["search"]);
     }
 
     #[test]

@@ -559,6 +559,9 @@ fn save_config(
     for (id, on) in next.modules.iter() {
         if state.registry.module(id).is_some() {
             state.registry.set_enabled(id, *on);
+            if id == "agents" && !*on {
+                crate::modules::agents::clear_active_agents();
+            }
         }
     }
 
@@ -604,6 +607,9 @@ fn set_module_enabled(
         return Err(format!("没有这个模块：{id}"));
     }
     state.registry.set_enabled(&id, enabled);
+    if id == "agents" && !enabled {
+        crate::modules::agents::clear_active_agents();
+    }
     Ok(())
 }
 
@@ -616,14 +622,50 @@ fn refresh_module(state: State<'_, AtollState>, id: String) -> Result<(), String
     Ok(())
 }
 
+fn agent_process_keys(app: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(s) = engine::icon::known()
+        .into_iter()
+        .find(|s| s.app.eq_ignore_ascii_case(app))
+    {
+        keys.extend(s.process_keys());
+    }
+    if keys.is_empty() {
+        keys.push(app.trim().to_ascii_lowercase());
+    }
+    keys
+}
+
+fn focus_agent_app(app: &str) -> Result<String, String> {
+    let mut last = String::new();
+    for key in agent_process_keys(app) {
+        match engine::activate::focus_app(&key) {
+            Ok(msg) => return Ok(msg),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn peek_agent_app(app: &str) -> Result<String, String> {
+    let mut last = String::new();
+    for key in agent_process_keys(app) {
+        match engine::activate::peek_app(&key) {
+            Ok(msg) => return Ok(msg),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 #[tauri::command]
 fn focus_app(app: String) -> Result<String, String> {
-    crate::engine::activate::focus_app(&app)
+    focus_agent_app(&app)
 }
 
 #[tauri::command]
 fn peek_app(app: String) -> Result<String, String> {
-    crate::engine::activate::peek_app(&app)
+    peek_agent_app(&app)
 }
 
 #[tauri::command]
@@ -636,7 +678,7 @@ fn ack_agent(
         return Err("这条没有可处理的事（need_id 为空）".into());
     }
     state.registry.refresh("agents");
-    match crate::engine::activate::focus_app(&app) {
+    match focus_agent_app(&app) {
         Ok(msg) => Ok(format!("已处理 · {msg}")),
         Err(e) => Ok(format!("已处理 · 窗口没提起来：{e}")),
     }
@@ -1463,15 +1505,30 @@ fn onboarding_close(app: tauri::AppHandle) {
 #[tauri::command]
 fn onboarding_scan() -> Vec<serde_json::Value> {
     let srcs = engine::icon::known();
-    let keys: Vec<String> = srcs
-        .iter()
-        .map(|s| s.process.unwrap_or(s.app).to_ascii_lowercase())
-        .collect();
+    let mut keys: Vec<String> = Vec::new();
+    for s in &srcs {
+        for k in s.process_keys() {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    }
     let probes = engine::activate::probe_apps(&keys);
     srcs.iter()
         .map(|s| {
-            let key = s.process.unwrap_or(s.app).to_ascii_lowercase();
-            let probe = probes.get(&key).cloned().unwrap_or_default();
+            let probe = {
+                let mut merged = engine::activate::Probe::default();
+                for key in s.process_keys() {
+                    if let Some(p) = probes.get(&key) {
+                        merged.running |= p.running;
+                        merged.busy_pct = merged.busy_pct.max(p.busy_pct);
+                        if merged.window.is_none() {
+                            merged.window = p.window.clone();
+                        }
+                    }
+                }
+                merged
+            };
             let exe_ok = s
                 .exe
                 .as_ref()

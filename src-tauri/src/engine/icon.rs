@@ -18,10 +18,29 @@ pub struct Source {
     pub letter: &'static str,
     /// 进程名（小写、不带 .exe）前缀；应用在跑就能定位到真实 exe
     pub process: Option<&'static str>,
+    /// 额外进程名（Electron 子进程 / CLI 启动器等），匹配时与 process 一并尝试
+    pub aliases: &'static [&'static str],
     /// 没在跑时的已知安装位置
     pub exe: Option<String>,
     /// 商店包目录（含 Assets），exe 定位不到时的兜底
     pub package_dir: Option<String>,
+}
+
+impl Source {
+    /// 该应用的全部进程名匹配前缀（去重、小写）
+    pub fn process_keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for key in self.process.into_iter().chain(self.aliases.iter().copied()) {
+            let k = key.trim().trim_end_matches(".exe").to_ascii_lowercase();
+            if !k.is_empty() && !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        if out.is_empty() && !self.app.is_empty() {
+            out.push(self.app.to_ascii_lowercase());
+        }
+        out
+    }
 }
 
 /// 已知应用表。加新 Agent 就在这儿加一行；全都找不到也不算错，退字母。
@@ -34,6 +53,7 @@ pub fn known() -> Vec<Source> {
             app: "Antigravity",
             letter: "A",
             process: Some("antigravity"),
+            aliases: &[],
             exe: Some(format!("{la}\\Programs\\antigravity\\Antigravity.exe")),
             package_dir: None,
         },
@@ -41,6 +61,7 @@ pub fn known() -> Vec<Source> {
             app: "OpenCode",
             letter: "O",
             process: Some("opencode-desktop"),
+            aliases: &["opencode", "opencode-cli"],
             exe: Some(format!(
                 "{la}\\Programs\\ai.opencode.desktop\\opencode-desktop.exe"
             )),
@@ -50,6 +71,7 @@ pub fn known() -> Vec<Source> {
             app: "Gemini",
             letter: "G",
             process: Some("gemini"),
+            aliases: &["gemini-cli"],
             exe: None,
             package_dir: Some(format!("{pf}\\WindowsApps\\Google.Gemini")),
         },
@@ -57,6 +79,7 @@ pub fn known() -> Vec<Source> {
             app: "Muse",
             letter: "M",
             process: Some("muse"),
+            aliases: &[],
             exe: None,
             package_dir: Some(format!("{pf}\\WindowsApps\\Facebook.Muse_8xx8rvfyw5nnt")),
         },
@@ -64,6 +87,7 @@ pub fn known() -> Vec<Source> {
             app: "豆包",
             letter: "豆",
             process: Some("doubao"),
+            aliases: &[],
             exe: Some(format!("{la}\\Doubao\\Application\\app\\Doubao.exe")),
             package_dir: None,
         },
@@ -72,6 +96,7 @@ pub fn known() -> Vec<Source> {
             app: "Claude Code",
             letter: "C",
             process: Some("claude"),
+            aliases: &["claude-code"],
             exe: Some(format!("{la}\\AnthropicClaude\\claude.exe")),
             package_dir: None,
         },
@@ -79,6 +104,7 @@ pub fn known() -> Vec<Source> {
             app: "Cursor",
             letter: "R",
             process: Some("cursor"),
+            aliases: &[],
             exe: Some(format!("{la}\\Programs\\cursor\\Cursor.exe")),
             package_dir: None,
         },
@@ -86,6 +112,7 @@ pub fn known() -> Vec<Source> {
             app: "Codex",
             letter: "X",
             process: Some("codex"),
+            aliases: &["codex-cli"],
             exe: Some(format!("{la}\\Programs\\codex\\Codex.exe")),
             package_dir: None,
         },
@@ -117,8 +144,11 @@ fn data_url_of(png_bytes: &[u8]) -> String {
 
 /// 取某个应用的图标 data URL；取不到就 None（前端退字母）
 pub fn icon_data_url(src: &Source) -> Option<String> {
-    // 1. 正在跑的进程：真实 exe 路径
-    if let Some(exe) = src.process.and_then(exe_of_running) {
+    // 1. 正在跑的进程：真实 exe 路径（兼容 Electron 子进程 / CLI 别名）
+    for key in src.process_keys() {
+        let Some(exe) = exe_of_running(&key) else {
+            continue;
+        };
         // 商店包（exe 在 WindowsApps 里）**先取包内成图**：这类 exe 自带的图标
         // 往往就是系统的「未知应用」占位图（Muse 实测抽出来是白框+蓝块），
         // 所以不能沿用桌面程序的顺序。
@@ -176,22 +206,39 @@ pub fn cached_map() -> std::collections::HashMap<String, String> {
             .any(|s| !s.app.is_empty() && !g.contains_key(s.app))
     };
     if missing {
-        let mut made = Vec::new();
-        for src in &sources {
-            let already = {
-                let g = lock.read().unwrap_or_else(|e| e.into_inner());
-                g.contains_key(src.app)
-            };
-            if !already {
-                if let Some(url) = icon_data_url(src) {
-                    made.push((src.app.to_string(), url));
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        // 未抽到的图标不要每轮刷新都重扫进程表 + 抽 exe（10s 再试一次即可）
+        static LAST_MISS: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+        let retry = {
+            let mut last = LAST_MISS
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let due = last.map_or(true, |t| t.elapsed() >= Duration::from_secs(10));
+            if due {
+                *last = Some(Instant::now());
+            }
+            due
+        };
+        if retry {
+            let mut made = Vec::new();
+            for src in &sources {
+                let already = {
+                    let g = lock.read().unwrap_or_else(|e| e.into_inner());
+                    g.contains_key(src.app)
+                };
+                if !already {
+                    if let Some(url) = icon_data_url(src) {
+                        made.push((src.app.to_string(), url));
+                    }
                 }
             }
-        }
-        if !made.is_empty() {
-            let mut g = lock.write().unwrap_or_else(|e| e.into_inner());
-            for (k, v) in made {
-                g.insert(k, v);
+            if !made.is_empty() {
+                let mut g = lock.write().unwrap_or_else(|e| e.into_inner());
+                for (k, v) in made {
+                    g.insert(k, v);
+                }
             }
         }
     }
@@ -623,7 +670,20 @@ mod tests {
                 "{} 没有来源",
                 s.app
             );
+            assert!(!s.process_keys().is_empty(), "{} 没有进程名", s.app);
         }
+    }
+
+    #[test]
+    fn multi_process_aliases_cover_cli_and_desktop() {
+        let all = known();
+        let oc = all.iter().find(|s| s.app == "OpenCode").unwrap();
+        let keys = oc.process_keys();
+        assert!(keys.contains(&"opencode-desktop".to_string()));
+        assert!(keys.contains(&"opencode-cli".to_string()));
+        assert!(keys.contains(&"opencode".to_string()));
+        let claude = all.iter().find(|s| s.app == "Claude Code").unwrap();
+        assert!(claude.process_keys().iter().any(|k| k == "claude-code"));
     }
 
     #[test]

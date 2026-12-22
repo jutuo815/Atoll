@@ -18,11 +18,11 @@
   const routes = { loading: false, tried: false, loaded: false, error: null, items: [], current: "", note: "" };
 
   function routeHtml() {
-    if (routes.loading) return `<span class="dim">正在问网关要清单…</span>`;
-    if (routes.error) return `<span class="dim">问不到网关：${I.esc(routes.error)}</span>`;
-    if (!routes.loaded) return `<span class="dim">还没拉清单，点「刷新清单」问问网关</span>`;
+    if (routes.loading) return `<span class="dim">加载中…</span>`;
+    if (routes.error) return `<span class="dim">${I.esc(routes.error)}</span>`;
+    if (!routes.loaded) return `<span class="dim">—</span>`;
     const list = routes.items || [];
-    if (!list.length) return `<span class="dim">${I.esc(routes.note || "网关里没有可选模型")}</span>`;
+    if (!list.length) return `<span class="dim">${I.esc(routes.note || "—")}</span>`;
     const cur = routes.current || "";
     const pick = (m) =>
       `<button class="chip${m.id === cur ? " on" : ""}" data-set="tr-model" data-val="${I.esc(m.id)}" title="${I.esc(
@@ -33,7 +33,7 @@
     return (
       groups.map(pick).join("") +
       models.map(pick).join("") +
-      `<span class="dim">当前 ${I.esc(cur)} · 网关共 ${list.length} 个，其余可改 config.json</span>`
+      `<span class="dim">${I.esc(cur)}</span>`
     );
   }
 
@@ -107,7 +107,7 @@
           <div class="set-gh">外观</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-l"><b>主题</b><span>岛、搜索窗与设置窗同步切换，立即生效</span></div>
+              <div class="set-l"><b>主题</b></div>
               <div class="seg-ctl">
                 ${segBtn(themeVal === "ink", `data-set="theme" data-val="ink"`, "耀黑")}
                 ${segBtn(themeVal === "porcelain", `data-set="theme" data-val="porcelain"`, "瓷白")}
@@ -136,7 +136,7 @@
           <div class="set-gh">长条布局</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-l">${I.badge("", I.icons.user)}<b>Agent 状态</b><span>永远固定在最左侧</span></div>
+              <div class="set-l">${I.badge("", I.icons.user)}<b>Agent 状态</b></div>
               <span class="set-fixed">固定</span>
             </div>
             ${barRows}
@@ -202,7 +202,7 @@
           <div class="set-gh">隐私</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-l"><b>额度备注里的账号</b><span>默认脱敏，防屏幕共享时泄露</span></div>
+              <div class="set-l"><b>额度账号</b></div>
               <div class="seg-ctl">
                 ${segBtn(privacyOn, `data-set="privacy" data-val="1"`, "脱敏账号")}
                 ${segBtn(!privacyOn, `data-set="privacy" data-val="0"`, "显示原文")}
@@ -219,23 +219,21 @@
           <div class="set-gh">翻译</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-l"><b>通道</b><span>截图页的「译」走哪条路</span></div>
+              <div class="set-l"><b>通道</b></div>
               <div class="seg-ctl">
                 ${segBtn(isMagpie, `data-set="tr-route" data-val="magpie"`, "Magpie 网关")}
                 ${segBtn(!isMagpie, `data-set="tr-route" data-val="zen"`, "OpenCode Zen")}
               </div>
             </div>
             <div class="set-block-in">
-              <div class="set-sub">Magpie 网关地址 <span class="dim">本机 · 免 key</span></div>
+              <div class="set-sub">Magpie 网关地址</div>
               <div class="set-form">
                 <input class="set-in grow" id="gwBase" type="text" spellcheck="false" value="${I.esc(
                   clip.gw_base || ""
                 )}" placeholder="http://127.0.0.1:3425/v1" />
                 <button class="chip plain" data-set="gw-base">保存地址</button>
               </div>
-              <div class="set-sub">OpenCode Zen Key <span class="dim">${
-                clip.zen_key ? "已配置（留空＝不改）" : "还没配"
-              } · 模型 ${I.esc(clip.zen_model || "gpt-5-mini")}</span></div>
+              <div class="set-sub">OpenCode Zen Key</div>
               <div class="set-form">
                 <input class="set-in grow" id="zenKey" type="password" autocomplete="off" spellcheck="false" placeholder="${
                   clip.zen_key ? "••••••••（留空不改）" : "填 API Key"
@@ -245,8 +243,7 @@
               ${
                 isMagpie
                   ? `<div class="set-sub set-sub-row">路由组
-                      <span class="dim">换个组＝换一批模型；点一下立刻生效</span>
-                      <button class="chip mini" data-set="tr-refresh" title="重新问网关要清单">刷新清单</button>
+                      <button class="chip mini" data-set="tr-refresh" title="刷新清单">刷新清单</button>
                     </div>
                     <div class="chips" data-tr-routes>${routeHtml()}</div>`
                   : ""
@@ -274,7 +271,7 @@
               )}" placeholder="Alt+S" />
             </div>
             <div class="set-row">
-              <div class="set-l"><span>写法如 Alt+\` / Alt+S；支持字母、数字、F1–F12</span></div>
+              <div class="set-l"><b>热键写法</b></div>
               <button class="chip plain" data-set="hotkeys">保存热键</button>
             </div>
           </div>
@@ -291,13 +288,12 @@
                 )}</button>`
             )
             .join("") + `<button class="chip plain" data-set="agent-unhide-all">全部恢复</button>`
-        : `<span class="dim">没有被隐藏的 Agent</span>`;
+        : `<span class="dim">—</span>`;
       const gHidden = `
         <section class="set-group">
           <div class="set-gh">已隐藏的 Agent</div>
           <div class="set-card set-block">
             <div class="chips">${hiddenBlock}</div>
-            <div class="set-sub">隐藏只是不显示在长条和列表里，数据照常刷新</div>
           </div>
         </section>`;
 
@@ -307,7 +303,7 @@
           <div class="set-gh">位置</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-l"><b>岛的位置</b><span>拖到屏幕顶边会自动贴顶；也可以一键回到屏幕中间并贴顶</span></div>
+              <div class="set-l"><b>岛的位置</b></div>
               <button class="chip plain" data-set="recenter">回到屏幕中间并贴顶</button>
             </div>
           </div>
@@ -321,7 +317,7 @@
           <div class="set-card">
             <div class="set-row">
               <div class="set-l"><b>截图热键</b></div>
-              <span class="set-val">${I.esc(clip.hotkey || "Alt+`")} · 框选后 Esc 取消</span>
+              <span class="set-val">${I.esc(clip.hotkey || "Alt+`")}</span>
             </div>
             <div class="set-row">
               <div class="set-l"><b>翻译通道</b></div>
@@ -342,8 +338,8 @@
               <span class="set-val">${I.esc(data.path || "config.json")}</span>
             </div>
             <div class="set-row">
-              <div class="set-l"><span>天气 / 额度 / Agent 都是只读实时数据，卡住时点这里</span></div>
-              <button class="chip plain" data-set="refresh-all">全部重新取一遍</button>
+              <div class="set-l"><b>刷新</b></div>
+              <button class="chip plain" data-set="refresh-all">全部刷新</button>
             </div>
           </div>
         </section>`;
@@ -354,7 +350,7 @@
           <div class="set-gh">退出</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-l"><b>退出 Atoll</b><span>托盘左键显示 / 隐藏，右键也能退出</span></div>
+              <div class="set-l"><b>退出 Atoll</b></div>
               <button class="chip plain danger" data-set="quit">退出 Atoll</button>
             </div>
           </div>
@@ -380,9 +376,6 @@
       paintRoutes();
       loadRoutes(false);
     },
-
-    footer: (data) =>
-      data.path ? `配置：${data.path}` : "配置存在 %APPDATA%\\atoll\\config.json",
   };
 
   I.registry.defineModule(mod);

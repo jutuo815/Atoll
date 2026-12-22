@@ -257,12 +257,58 @@ fn parse_needs(raw: &str) -> Vec<(String, String)> {
 }
 
 /// 真实数据源适配（方案 §3.1）：只读本地库 / 文件，不改它们，也不编状态
+/// 当前上岛的 Agent 名单（本轮有运行进程或未过期活跃信号），供额度模块过滤。
+fn active_store() -> &'static std::sync::RwLock<Vec<String>> {
+    static ACTIVE: std::sync::OnceLock<std::sync::RwLock<Vec<String>>> = std::sync::OnceLock::new();
+    ACTIVE.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+pub fn active_agents() -> Vec<String> {
+    active_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn set_active_agents(apps: &[String]) {
+    if let Ok(mut g) = active_store().write() {
+        *g = apps.to_vec();
+    }
+}
+
+pub fn clear_active_agents() {
+    if let Ok(mut g) = active_store().write() {
+        g.clear();
+    }
+}
+
+/// 上岛条件：进程在跑，或存在未过期且非 idle 的信号。
+fn should_show(is_up: bool, sig: Option<&Signal>) -> bool {
+    is_up || matches!(sig, Some(s) if s.state != "idle")
+}
+
 #[derive(Clone, Debug)]
 struct AdapterInfo {
     /// Some("run") = 库里明确显示在跑；None = 只换文案
     state: Option<&'static str>,
     activity: String,
     when: String,
+}
+
+type FileSig = (u64, u64);
+
+fn file_sig(p: &std::path::Path) -> FileSig {
+    match std::fs::metadata(p) {
+        Ok(m) => (
+            m.len(),
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        ),
+        Err(_) => (0, 0),
+    }
 }
 
 fn human_ago(ms: i64) -> String {
@@ -278,8 +324,11 @@ fn human_ago(ms: i64) -> String {
     }
 }
 
+type OcKey = (FileSig, FileSig, FileSig);
+type OcCache = std::sync::OnceLock<Mutex<Option<(OcKey, Option<AdapterInfo>)>>>;
+
 /// OpenCode：只读打开 `~/.local/share/opencode/opencode.db`（WAL 库），看最近一个会话。
-/// `time_busy > time_idle` = 正在跑；空闲落定 15 分钟内显示「做完了 · 任务名」。
+/// db / -wal / -shm 的 size+mtime 没变时直接复用上次结果，避免每轮全表查询。
 fn opencode_info() -> Option<AdapterInfo> {
     let home = std::env::var("USERPROFILE").ok()?;
     let db = std::path::PathBuf::from(home)
@@ -290,8 +339,30 @@ fn opencode_info() -> Option<AdapterInfo> {
     if !db.is_file() {
         return None;
     }
+    let key: OcKey = (
+        file_sig(&db),
+        file_sig(&db.with_file_name("opencode.db-wal")),
+        file_sig(&db.with_file_name("opencode.db-shm")),
+    );
+    static CACHE: OcCache = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cache.lock() {
+        if let Some((k, info)) = g.as_ref() {
+            if *k == key {
+                return info.clone();
+            }
+        }
+    }
+    let info = opencode_query(&db);
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((key, info.clone()));
+    }
+    info
+}
+
+fn opencode_query(db: &std::path::Path) -> Option<AdapterInfo> {
     let conn = rusqlite::Connection::open_with_flags(
-        &db,
+        db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
@@ -348,7 +419,7 @@ fn opencode_info() -> Option<AdapterInfo> {
 }
 
 /// Antigravity：看 `~/.gemini/antigravity/conversations/*.db` 的最新修改时间 + annotations 里的标题。
-/// 只能推断的写「最近活动 X 分钟前」，不写「正在思考」。
+/// 缓存键包含最新会话文件与 annotations 的 size+mtime；未变化时不再重复读 pbtxt。
 fn antigravity_info() -> Option<AdapterInfo> {
     let home = std::env::var("USERPROFILE").ok()?;
     let base = std::path::PathBuf::from(home).join(".gemini").join("antigravity");
@@ -372,8 +443,21 @@ fn antigravity_info() -> Option<AdapterInfo> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
+    let ann = base.join("annotations").join(format!("{id}.pbtxt"));
+    type AgKey = (String, i64, FileSig);
+    type AgCache = std::sync::OnceLock<Mutex<Option<(AgKey, AdapterInfo)>>>;
+    let key: AgKey = (id.clone(), ms, file_sig(&ann));
+    static CACHE: AgCache = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cache.lock() {
+        if let Some((k, info)) = g.as_ref() {
+            if *k == key {
+                return Some(info.clone());
+            }
+        }
+    }
     let mut title = String::new();
-    if let Ok(txt) = std::fs::read_to_string(base.join("annotations").join(format!("{id}.pbtxt"))) {
+    if let Ok(txt) = std::fs::read_to_string(&ann) {
         if let Some(pos) = txt.find("title:\"") {
             let rest = &txt[pos + 7..];
             let mut out = String::new();
@@ -393,11 +477,15 @@ fn antigravity_info() -> Option<AdapterInfo> {
             title = out.trim().to_string();
         }
     }
-    Some(AdapterInfo {
+    let info = AdapterInfo {
         state: None,
         activity: if title.is_empty() { "Antigravity".into() } else { clip(&title, 30) },
         when: format!("最近活动 {}", human_ago(ms)),
-    })
+    };
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((key, info.clone()));
+    }
+    Some(info)
 }
 
 impl Module for Agents {
@@ -408,7 +496,7 @@ impl Module for Agents {
         "Agent 状态"
     }
     fn interval(&self) -> Duration {
-        Duration::from_secs(15)
+        Duration::from_millis(2500)
     }
     fn cost(&self) -> Cost {
         Cost::THREAD
@@ -445,24 +533,50 @@ impl Module for Agents {
 
         // 只看读得到的事实：进程在不在、有没有窗口、窗口标题是什么。
         // 一轮快照把所有应用一起采（进程表/窗口表各只扫一遍，CPU 基线不 sleep）。
-        let keys: Vec<String> = srcs
-            .iter()
-            .map(|s| s.process.unwrap_or(s.app).to_ascii_lowercase())
-            .collect();
+        let mut keys: Vec<String> = Vec::new();
+        for s in &srcs {
+            for k in s.process_keys() {
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+        }
         let probes = crate::engine::activate::probe_apps(&keys);
 
         let mut running = 0usize;
         let mut rows: Vec<Value> = Vec::new();
+        let mut shown_apps: Vec<String> = Vec::new();
         // 本地真实数据源（只读）：有 DB 才看，没有就退回进程/窗口
         let oc_info = opencode_info();
         let ag_info = antigravity_info();
         for s in srcs.iter() {
-            let key = s.process.unwrap_or(s.app).to_ascii_lowercase();
-            let probe = probes.get(&key).cloned().unwrap_or_default();
+            let probe = {
+                let mut merged = crate::engine::activate::Probe::default();
+                for key in s.process_keys() {
+                    if let Some(p) = probes.get(&key) {
+                        merged.running |= p.running;
+                        merged.busy_pct = merged.busy_pct.max(p.busy_pct);
+                        if merged.window.is_none()
+                            || p.window.as_ref().map(|w| w.chars().count()).unwrap_or(0)
+                                > merged.window.as_ref().map(|w| w.chars().count()).unwrap_or(0)
+                        {
+                            merged.window = p.window.clone();
+                        }
+                    }
+                }
+                merged
+            };
             let is_up = probe.running;
+            // 只保留正在运行或有未过期活跃信号的 Agent；离线灰行不上岛
+            let sig = signals.iter().find(|sg| sg.app == s.app);
+            if !should_show(is_up, sig) {
+                continue;
+            }
+            let sig_active = sig.map(|x| x.state != "idle").unwrap_or(false);
             if is_up {
                 running += 1;
             }
+            shown_apps.push(s.app.to_string());
 
             let (mut activity, window) = if !is_up {
                 ("没在运行".to_string(), Value::Null)
@@ -477,7 +591,6 @@ impl Module for Agents {
 
             // 这条应用有没有待处理的事（need_id 带文字，文案变了就算新事件，会重新冒出来）
             // 来源 1：环境变量演示信号；来源 2：%APPDATA%\atoll\signals\*.json 真信号
-            let sig = signals.iter().find(|sg| sg.app == s.app);
             let need = needs.iter().find(|(app, _)| app == s.app);
             let (need_id, need_text) = match (sig, need) {
                 (Some(sg), _) if sg.state == "wait" => (sg.need_id.clone(), sg.text.clone()),
@@ -554,6 +667,7 @@ impl Module for Agents {
                 "activity": activity,
                 "when": when,
                 "running": is_up,
+                "online": is_up || sig_active,
                 "window": window,
                 "need_id": need_id,
                 "need_text": need_text,
@@ -609,6 +723,7 @@ impl Module for Agents {
             None => Value::Null,
         };
 
+        set_active_agents(&shown_apps);
         Ok(json!({
             "rows": rows,
             "headline": headline,
@@ -655,6 +770,27 @@ pub fn module(cfg: CfgHandle) -> Box<dyn Module> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_keeps_running_or_active_signal_only() {
+        assert!(should_show(true, None), "进程在跑要上岛");
+        assert!(!should_show(false, None), "没进程没信号不上岛");
+        let mut sig = Signal {
+            app: "Muse".into(),
+            state: "wait".into(),
+            text: "等你确认".into(),
+            need_id: "sig:1".into(),
+            elapsed_ms: None,
+        };
+        assert!(should_show(false, Some(&sig)), "wait 信号上岛");
+        sig.state = "run".into();
+        assert!(should_show(false, Some(&sig)), "run 信号上岛");
+        sig.state = "err".into();
+        assert!(should_show(false, Some(&sig)), "err 信号上岛");
+        sig.state = "idle".into();
+        assert!(!should_show(false, Some(&sig)), "idle 不算活跃信号");
+        assert!(should_show(true, Some(&sig)), "进程在跑仍要上岛");
+    }
 
     #[test]
     fn priority_table_matches_doc() {

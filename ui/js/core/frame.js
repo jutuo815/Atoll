@@ -35,29 +35,22 @@
 
   function todoCard(snap) {
     const hint = (snap.data && snap.data.hint) || "还没接";
-    const step = (snap.data && snap.data.step) || "";
     return `<div class="state todo">
       <div class="state-txt">
         <b>${I.esc(hint)}</b>
-        ${step ? `<span>排期：${I.esc(step)}</span>` : ""}
-        <span class="dim">数据源接进来后这个面板不用改结构</span>
       </div>
     </div>`;
   }
 
   function foot(spec, snap) {
     if (snap.status === "error") {
-      const when = snap.updated_at ? `显示 ${I.hhmm(snap.updated_at)} 的快照 · ` : "";
-      const why = snap.error ? I.esc(snap.error) : "刷新失败";
+      const when = snap.updated_at ? ` · ${I.hhmm(snap.updated_at)}` : "";
       return `<div class="pfoot warn">
-        <span title="数据源异常：${why}">${when}数据源异常：${why}</span>
+        <span>更新失败${when}</span>
         <button class="retry" data-act="retry" data-id="${spec.id}">重试</button>
       </div>`;
     }
-    if (snap.status === "todo") return "";
-    // 还没数据（loading / 首次失败）时 data 是 null，footer 不能硬读字段
-    const extra = snap.data && spec.footer ? spec.footer(snap.data, snap) : "";
-    return extra ? `<div class="pfoot"><span>${extra}</span></div>` : "";
+    return "";
   }
 
   function card(spec) {

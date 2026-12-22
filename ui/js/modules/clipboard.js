@@ -152,11 +152,9 @@
     render: ({ data }) => {
       const d = data || {};
       const items = d.items || [];
-      const hot = d.hotkey || "Alt+V";
       if (!items.length) {
         return `<div class="state"><div class="state-txt">
-          <b>中转站还是空的</b>
-          <span class="dim">复制点文字 / 图片 / 文件，或者把文件拖到长条上；按 ${I.esc(hot)} 叫出浮层，数字键 1–9 直接取</span>
+          <b>暂无内容</b>
         </div></div>`;
       }
 
@@ -169,10 +167,10 @@
             const isNewest = i === 0 && !pinned.length;
             return rowHtml(it, i, isNewest);
           }).join("")
-        : `<div class="cl-empty">最近没有新复制的内容${pinned.length ? "（钉住的都在下面「常驻」栏）" : ""}</div>`;
+        : `<div class="cl-empty">暂无最近内容</div>`;
       const pinnedHtml = pinned.length
         ? pinned.map((it) => rowHtml(it, 0, false)).join("")
-        : `<div class="cl-empty">还没有置顶的条目 · 点任意条目右侧的「置顶」把它放进常驻栏</div>`;
+        : `<div class="cl-empty">暂无置顶</div>`;
 
       const top = `<div class="cl-top">
         <span class="cl-count">共 ${d.count || items.length} 条 · 最近 ${items.filter((x) => !x.pinned).length} · 常驻 ${pinned.length}</span>
@@ -190,13 +188,6 @@
           <div class="cl-sec-h"><b>常驻 · 置顶</b><span>${pinned.length}</span></div>
           <div class="cl-list">${pinnedHtml}</div>
         </div>`;
-    },
-
-    footer: (data) => {
-      if (!data) return "";
-      return I.esc(
-        `${data.note || ""}｜最近 / 常驻两栏 · 纯文本直粘 · 文件可拖出 · 按 ${data.hotkey || "Alt+V"} 打开浮层`
-      );
     },
 
     onMount: (root) => {

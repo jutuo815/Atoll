@@ -56,19 +56,12 @@
 
       return `<div class="sch-acts">
           <button class="chip on" data-open-search>开搜索窗 <b>Alt+S</b></button>
-          <button class="chip" data-search-clip title="把剪贴板里的文字填进搜索窗">搜剪贴板</button>
-          <span class="dim">只在名称里找，不读文件内容</span>
+          <button class="chip" data-search-clip title="搜索剪贴板文字">搜剪贴板</button>
         </div>
         ${head}
         <div class="sch-drives">${rows}</div>
         ${recentRows ? `<div class="sch-h">最近改动</div><div class="sch-files">${recentRows}</div>` : ""}
         ${d.building ? `<div class="sch-cur">正在扫：${I.esc(d.current || "…")}</div>` : ""}`;
-    },
-
-    footer: (data) => {
-      if (!data) return "";
-      const skip = (data.skip_list || []).join(" / ");
-      return I.esc(`${data.note || ""}${skip ? `｜跳过：${skip}` : ""}`);
     },
 
     barItem: () => `<span class="bi-ico">${I.icons.search}</span>`,

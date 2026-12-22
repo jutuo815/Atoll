@@ -93,10 +93,8 @@
     return `<button class="sw${on ? " on" : ""}" data-act="${act}" ${extra || ""} aria-pressed="${on ? "true" : "false"}"><i></i></button>`;
   }
 
-  function row(label, desc, control) {
-    return `<div class="set-row"><div class="set-l"><b>${esc(label)}</b>${
-      desc ? `<span>${esc(desc)}</span>` : ""
-    }</div>${control || ""}</div>`;
+  function row(label, _desc, control) {
+    return `<div class="set-row"><div class="set-l"><b>${esc(label)}</b></div>${control || ""}</div>`;
   }
 
   function chip(label, attrs, on) {
@@ -169,9 +167,7 @@
       <div class="pw-title">${esc(t("g.appearance"))}</div>
       <div class="set-card">
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.font"))}</b><span>${esc(
-            t("set.font.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.font"))}</b></div>
           <div class="chips" style="padding-top:4px">
             ${PRESET_FONTS.map((f) => chip(t("set.font." + f), `data-act="font" data-val="${f}"`, font === f)).join("")}
           </div>
@@ -209,7 +205,6 @@
           ])
         )}
       </div>
-      <div class="set-hint">${esc(t("set.live_hint"))}</div>
     </div>`;
   }
 
@@ -248,7 +243,7 @@
         : "";
     return `<div class="set-block"><div class="set-l"><b>${esc(
       t(side === "left" ? "set.bar_left" : "set.bar_right")
-    )}</b><span>${esc(t(side === "left" ? "set.bar_left.desc" : "set.bar_right.desc"))}</span></div>${rows}${add}</div>`;
+    )}</b></div>${rows}${add}</div>`;
   }
 
   function pageDock() {
@@ -273,7 +268,6 @@
         )}
       </div>
       <div class="set-card" style="padding:0 12px">${barSideHtml("left")}${barSideHtml("right")}</div>
-      <div class="set-hint">${esc(t("set.bar_note"))}</div>
     </div>`;
   }
 
@@ -282,15 +276,14 @@
       .filter((c) => c.id !== "prefs" && c.id !== "settings")
       .map((c) => {
         const on = isEnabled(c.id);
-        const th = c.cost && c.cost.threads ? ` · ${c.cost.threads} ${t("set.modules.threads")}` : "";
         return `<div class="set-item">
-          <span class="nm">${esc(c.title || c.id)}<small>${esc(c.id + th)}</small></span>
+          <span class="nm">${esc(c.title || c.id)}</span>
           ${sw("module", on, `data-id="${esc(c.id)}"`)}
         </div>`;
       })
       .join("");
     return `<div class="pw-page">
-      <div class="pw-title">${esc(t("g.modules"))}<small>${esc(t("set.modules.desc"))}</small></div>
+      <div class="pw-title">${esc(t("g.modules"))}</div>
       <div class="set-card">${rows || `<div class="set-empty">—</div>`}</div>
     </div>`;
   }
@@ -315,22 +308,8 @@
     const testCls = testState.busy ? "" : testState.ok === true ? "ok" : testState.ok === false ? "bad" : "";
     const quotaCount = Number(wxQuota.count) || 0;
     const quotaLimit = Number(wxQuota.limit) || 1000;
-    const quotaModeText =
-      wxQuota.mode === "halted"
-        ? isEn()
-          ? "Paused (Open-Meteo fallback)"
-          : "已暂停 · 降级 Open-Meteo"
-        : wxQuota.mode === "saving"
-        ? isEn()
-          ? "Saving mode (now only, 60 min)"
-          : "省流模式 · 仅实况 60 分钟/次"
-        : isEn()
-        ? "Normal"
-        : "正常";
     const quotaRow = `<div class="set-row" id="wxQuotaRow">
-      <div class="set-l"><b>${esc(isEn() ? "QWeather API calls today" : "今日和风 API 调用")}</b><span>${esc(
-        (wxQuota.date || "—") + " · " + quotaModeText + (isEn() ? " · Soft 850 / Pause 980" : " · 850 次省流 / 980 次暂停")
-      )}</span></div>
+      <div class="set-l"><b>${esc(isEn() ? "QWeather calls today" : "今日和风调用")}</b></div>
       <div class="set-val" style="font-variant-numeric:tabular-nums"><b>${quotaCount} / ${quotaLimit}</b></div>
     </div>`;
     const testHtml = testState.busy
@@ -346,9 +325,7 @@
 
       <div class="set-card">
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.place"))}</b><span>${esc(
-            t("set.place.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.place"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="wxPlaceInput" data-change="place-input" placeholder="${esc(
               t("set.place.ph")
@@ -361,9 +338,7 @@
           ${searchErr}
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.latlon"))}</b><span>${esc(
-            t("set.latlon.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.latlon"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in num" id="wxLatInput" data-change="lat-input" value="${esc(
               String(w.lat ?? "")
@@ -388,41 +363,31 @@
         ${quotaRow}
         ${row(t("set.qw_enabled"), t("set.qw_enabled.desc"), sw("qw-enabled", q.enabled !== false))}
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_dev"))}</b><span>${esc(
-            t("set.qw_dev.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_dev"))}</b></div>
           <input class="set-in full" id="qwDev" data-change="qw-dev" value="${esc(q.developer_id || "")}" placeholder="Qxxxxxxxxx" />
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_kid"))}</b><span>${esc(
-            t("set.qw_kid.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_kid"))}</b></div>
           <input class="set-in full" id="qwKid" data-change="qw-kid" value="${esc(q.kid || "")}" placeholder="Pxxxxxxxxx" />
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_sub"))}</b><span>${esc(
-            t("set.qw_sub.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_sub"))}</b></div>
           <input class="set-in full" id="qwSub" data-change="qw-sub" value="${esc(q.sub || "")}" placeholder="Project ID" />
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_host"))}</b><span>${esc(
-            t("set.qw_host.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_host"))}</b></div>
           <input class="set-in full" id="qwHost" data-change="qw-host" value="${esc(
             q.host || ""
           )}" placeholder="${esc(t("set.qw_host_ph"))}" />
         </div>
         <div class="set-row">
-          <div class="set-l"><b>${esc(t("set.qw_key"))}</b><span>${esc(t("set.qw_key.desc"))}</span></div>
+          <div class="set-l"><b>${esc(t("set.qw_key"))}</b></div>
           <div class="set-val"><span class="set-dot ${keyStatus.exists ? "ok" : "bad"}"></span>${
       keyStatus.exists ? esc(t("set.qw_key.found")) : esc(t("set.qw_key.missing"))
     }<br />${esc(keyStatus.path || "")}</div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_test"))}</b><span>${esc(
-            t("set.qw_test.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_test"))}</b></div>
           <div class="chips">
             ${chip(testState.busy ? t("set.qw_test.running") : t("set.qw_test.btn"), `data-act="qw-test" ${
       testState.busy ? "disabled" : ""
@@ -432,7 +397,6 @@
           <div style="flex-basis:100%">${testHtml}</div>
         </div>
       </div>
-      <div class="set-hint">${esc(t("set.qw_note"))}</div>
     </div>`;
   }
 
@@ -449,25 +413,19 @@
       <div class="pw-title">${esc(t("g.hotkeys"))}</div>
       <div class="set-card">
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.clip_hotkey"))}</b><span>${esc(
-            t("set.clip_hotkey.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.clip_hotkey"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="clipHotkey" value="${esc(c.hotkey || "")}" placeholder="Alt+Shift+S" />
           </div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.search_hotkey"))}</b><span>${esc(
-            t("set.search_hotkey.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.search_hotkey"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="searchHotkey" value="${esc(searchs().hotkey || "")}" placeholder="Alt+Space" />
           </div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.stash_hotkey"))}</b><span>${esc(
-            t("set.stash_hotkey.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.stash_hotkey"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="stashHotkey" value="${esc(st.hotkey || "")}" placeholder="Alt+V" />
             <button class="chip" data-act="hotkeys-save">${esc(t("btn.apply_hk"))}</button>
@@ -482,7 +440,7 @@
           { v: "0", label: t("set.stash_auto.off") },
         ]))}
         <div class="set-ctl-row">
-          <div class="set-l"><b>${esc(t("set.stash_max_items"))}</b><span>${esc(t("set.stash_max_items.desc"))}</span></div>
+          <div class="set-l"><b>${esc(t("set.stash_max_items"))}</b></div>
           <div class="set-form">
             <input class="set-in" id="stashMaxItems" type="number" min="10" max="2000" step="10" value="${esc(
               String(st.max_items || 200)
@@ -490,7 +448,7 @@
           </div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l"><b>${esc(t("set.stash_max_days"))}</b><span>${esc(t("set.stash_max_days.desc"))}</span></div>
+          <div class="set-l"><b>${esc(t("set.stash_max_days"))}</b></div>
           <div class="set-form">
             <input class="set-in" id="stashMaxDays" type="number" min="1" max="365" step="1" value="${esc(
               String(st.max_days || 30)
@@ -498,7 +456,7 @@
           </div>
         </div>
         <div class="set-ctl-row" style="align-items:flex-start">
-          <div class="set-l"><b>${esc(t("set.stash_blacklist"))}</b><span>${esc(t("set.stash_blacklist.desc"))}</span></div>
+          <div class="set-l"><b>${esc(t("set.stash_blacklist"))}</b></div>
           <div class="set-form" style="flex-direction:column;align-items:stretch;gap:6px">
             <textarea class="set-in" id="stashBlacklist" rows="4" spellcheck="false" style="resize:vertical">${esc(
               (st.blacklist || []).join("\n")
@@ -526,18 +484,14 @@
           ])
         )}
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_base"))}</b><span>${esc(
-            t("set.gw_base.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_base"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="gwBase" value="${esc(c.gw_base || "")}" placeholder="http://127.0.0.1:3425/v1" />
             <button class="chip" data-act="gw-base-save">${esc(t("btn.save"))}</button>
           </div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_model"))}</b><span>${esc(
-            t("set.gw_model.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_model"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <select class="set-sel" id="gwModel" data-change="gw-model" style="flex:1 1 150px">
               ${!hasGw && c.gw_model ? `<option value="${esc(c.gw_model)}" selected>${esc(c.gw_model)}</option>` : ""}
@@ -546,9 +500,7 @@
           </div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_key"))}</b><span>${esc(
-            t("set.zen_key.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_key"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="zenKey" type="password" autocomplete="off" placeholder="${esc(
               c.zen_key ? t("set.zen_key.saved_ph") : t("set.zen_key.ph")
@@ -557,9 +509,7 @@
           </div>
         </div>
         <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_model"))}</b><span>${esc(
-            t("set.zen_model.desc")
-          )}</span></div>
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_model"))}</b></div>
           <div class="set-form" style="flex-basis:100%">
             <input class="set-in grow" id="zenModel" data-change="zen-model" value="${esc(c.zen_model || "")}" placeholder="gpt-5-mini" />
           </div>
@@ -588,21 +538,20 @@
           <circle cx="738.27" cy="285.73" r="72" />
         </svg>
         <b>Atoll</b>
-        <span>${esc(t("set.about.tagline"))}</span>
       </div>
       <div class="set-card">
         ${row(t("set.about.version"), "", `<span class="set-val">v0.3.0 · Release</span>`)}
         ${row(t("set.about.config"), "", `<span class="set-val">${esc(cfgPath || "—")}</span>`)}
         ${row(
-          "更新源（manifest JSON）",
-          "填静态 manifest 地址后可检查更新并一键下载校验、静默安装；留空则只保留入口",
+          "更新源",
+          "",
           `<div class="set-form" style="flex:1 1 260px"><input class="set-in grow" id="updUrl" data-change="update-url" placeholder="https://…/atoll-update.json" value="${esc(
             ups.manifest_url || ""
           )}" /></div>`
         )}
         ${row(
-          "版本检查与一键更新",
-          "当前 v0.3.0；更新包含 sha256 校验，安装包静默安装后 Atoll 自动退出以完成替换",
+          "更新",
+          "",
           `<div class="set-form"><button class="chip" data-act="update-check" ${updateState.busy ? "disabled" : ""}>${
             updateState.busy ? "检查中…" : "检查更新"
           }</button><button class="chip" data-act="update-apply" ${
@@ -612,14 +561,9 @@
         ${updMsg}${notes}
         ${row(
           "首次启动引导",
-          "重新打开 Onboarding：扫描已装 Agent、选城市与停靠边、一键开自启",
+          "",
           `<button class="chip" data-act="onboarding-open">重新打开引导</button>`
         )}
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.about.preview"))}</b><span>${esc(
-            t("set.about.preview.desc")
-          )}</span></div>
-        </div>
       </div>
     </div>`;
   }

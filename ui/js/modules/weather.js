@@ -119,8 +119,6 @@
         ${dayCells ? `<div class="wx-days-h">未来 7 天</div><div class="wx-days">${dayCells}</div>` : ""}`;
     },
 
-    footer: (data) => (data && data.source ? I.esc(data.source) : ""),
-
     /** 长条上：彩色天气图标 + 温度；6 小时内有雨雪就在温度后面挂一个小标；
      *  橙/红官方预警时主动展示简短提示（最高级别优先） */
     barItem: ({ data }) => {
