@@ -71,6 +71,6 @@
       return I.esc(`${data.note || ""}${skip ? `｜跳过：${skip}` : ""}`);
     },
 
-    barItem: () => I.badge("search", I.icons.search),
+    barItem: () => `<span class="bi-ico">${I.icons.search}</span>`,
   });
 })(window.Atoll);

@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="css/search.css" />
   </head>
   <body>
-    <!-- 可激活的小窗：岛本体收不到键盘，打字只能在这里 -->
+    <!-- 可激活的小窗（Spotlight / Raycast 风格）：岛本体收不到键盘，打字只能在这里 -->
     <div class="s">
       <!-- 顶部栏非输入区可拖动窗口（data-tauri-drag-region） -->
       <div class="s-top" data-tauri-drag-region>
@@ -20,10 +20,12 @@
           type="text"
           spellcheck="false"
           autocomplete="off"
-          placeholder="按文件名搜全盘（只搜名称，不读内容）"
+          placeholder="搜索文件（只搜名称，不读内容）"
         />
         <span class="s-count" id="count" data-tauri-drag-region></span>
-        <button class="s-x" id="close" title="关闭（Esc）">✕</button>
+        <button class="s-x" id="close" title="关闭（Esc）" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
       </div>
 
       <div class="s-list" id="list"></div>

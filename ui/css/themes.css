@@ -1,93 +1,122 @@
 /* ─────────────────────────────────────────────────────────────
-   双主题 token（方案 §4.2 / §10）
-   规则：组件里不许出现颜色字面量，一律走变量。
-   切主题只换 <html data-theme>，不重建窗口、不重载页面。
+   双主题 token · Design System V2（方案 §2.2）
+
+   规则：
+     · 90% 中性灰阶 / 8% 材质微光 / 2% 语义状态色；
+     · 组件里不许出现颜色字面量，一律走变量；
+     · 切主题只换 <html data-theme>，不重建窗口、不重载页面。
+
+   兼容别名（--ink / --card / --line / --amber …）保留给独立窗与
+   少量内联样式使用，值全部映射到 V2 语义 token。
    ───────────────────────────────────────────────────────────── */
 
 [data-theme="ink"] {
-  --ink: #17181c;
+  /* ── 壳层材质（曜黑：对标 Dynamic Island 硬件漆黑）── */
+  --shell-bg: #0e0f12;
+  --shell-elevated: #16181d;
+  --shell-border: rgba(255, 255, 255, 0.1);
+  --shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --divider: rgba(255, 255, 255, 0.06);
+  --hover: rgba(255, 255, 255, 0.06);
+  --active-pill: rgba(255, 255, 255, 0.11);
+  --shadow-shell: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
+
+  /* ── 三级文字灰阶 ── */
+  --t1: #f5f6f8;
+  --t2: #9ba1ae;
+  --t3: #626876;
+
+  /* ── 环礁本体线色 ── */
+  --mk-ring: rgba(240, 244, 250, 0.78);
+
+  /* ── Agent 五态（豆豆色）── */
+  --st-run: #34d399; /* 工作中：翡翠绿 */
+  --st-wait: #fbbf24; /* 等你处理：琥珀金 */
+  --st-err: #f87171; /* 异常报错：朱砂红 */
+  --st-idle: #5eead4; /* 在线待命：品牌薄荷 */
+  --st-off: #525866; /* 未运行：冷灰 */
+
+  /* 语义色 / 交互色（少量） */
+  --on-accent: #14110a;
+  --amber: var(--st-wait);
+  --red: var(--st-err);
+  --green: var(--st-run);
+  --mint: var(--st-idle);
+  --wait-bg: rgba(251, 191, 36, 0.1);
+  --amber-dim: rgba(251, 191, 36, 0.42);
+
+  /* 天气专用（2% 语义色豁免：雨雪/预警需要人眼瞬间捕捉） */
+  --wx-blue: #5aa9f8;
+  --wx-blue-deep: #2f8cf0;
+  --wx-snow: #7fd3f7;
+
+  /* 兼容别名（映射到 V2，不再新增使用） */
+  --ink: var(--shell-bg);
+  --card: var(--shell-elevated);
   --surface: rgba(255, 255, 255, 0.05);
-  --line: rgba(255, 255, 255, 0.08);
-
-  --t1: #f2f3f5;
-  --t2: #9aa0a6;
-  --t3: #5f6368;
-
-  --amber: #ffb020;
-  --red: #ff5a4f;
-  --green: #3dd68c;
-
-  --badge-bg: #2b2e35;
-  --badge-ring: rgba(255, 255, 255, 0.16);
-  --badge-ink: #a9afb7;
-
-  --c-clock: #8ab4f8;
-  --c-wx: #5bc8dd;
-  --c-quota: #a78bfa;
-  --c-search: #f2a0c0;
-  --c-feed: #ff9e64;
-  --c-tray: #d7dce4;
-  --c-clip: #e3e6ea;
-
+  --line: var(--shell-border);
+  --shadow-panel: var(--shadow-shell);
+  --ring-pin: rgba(255, 255, 255, 0.42);
   --bat-line: rgba(255, 255, 255, 0.5);
   --cut-line: rgba(255, 255, 255, 0.58);
 
-  /* Atoll 环标：环的线色 + 环上那颗豆的「闲着」色（品牌薄荷） */
-  --mk-stroke: rgba(232, 238, 246, 0.62);
-  --mint: #7ff0e4;
+  /* 开关旋钮（两个主题都是白瓷感） */
+  --knob: #ffffff;
 
-  --shadow-bar: 0 6px 16px rgba(0, 0, 0, 0.2);
-  --shadow-panel: 0 12px 28px rgba(0, 0, 0, 0.24);
-  --ring-pin: rgba(255, 255, 255, 0.6);
-  /* 悬停底 / 浮层底（行 hover、⋯ 菜单） */
-  --hover: rgba(255, 255, 255, 0.06);
-  --card: #1d1f24;
-  /* 长条上「待处理」词条的底色与描边（要能一眼看出是在等你） */
-  --wait-bg: rgba(255, 176, 32, 0.13);
-  --amber-dim: rgba(255, 176, 32, 0.42);
+  /* 动效曲线 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="porcelain"] {
-  --ink: #ffffff;
-  --surface: #ffffff;
-  --line: rgba(20, 22, 26, 0.1);
+  /* ── 壳层材质（瓷白：温润釉面陶瓷）── */
+  --shell-bg: #fafbfd;
+  --shell-elevated: #f1f3f7;
+  --shell-border: rgba(15, 23, 42, 0.1);
+  --shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --divider: rgba(15, 23, 42, 0.06);
+  --hover: rgba(15, 23, 42, 0.045);
+  --active-pill: rgba(15, 23, 42, 0.08);
+  --shadow-shell: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.07);
 
-  --t1: #15171b;
-  --t2: #5c636e;
-  --t3: #8b929c;
+  /* ── 三级文字灰阶 ── */
+  --t1: #111318;
+  --t2: #5a6170;
+  --t3: #8c93a3;
 
-  /* 白底上原色对比不足，三色统一压深一档 */
-  --amber: #c97c00;
-  --red: #cf342b;
-  --green: #0b9662;
+  /* ── 环礁本体线色 ── */
+  --mk-ring: #1c212b;
 
-  --badge-bg: #e9ebef;
-  --badge-ring: rgba(20, 22, 26, 0.07);
-  --badge-ink: #464c55;
+  /* ── Agent 五态（浅底压深一档，保证可读）── */
+  --st-run: #059669;
+  --st-wait: #d97706;
+  --st-err: #dc2626;
+  --st-idle: #0d9488;
+  --st-off: #9ca3af;
 
-  --c-clock: #2f6bd6;
-  --c-wx: #0f8497;
-  --c-quota: #6a4bd8;
-  --c-search: #c04a88;
-  --c-feed: #b85f1e;
-  --c-tray: #3f454d;
-  --c-clip: #22252a;
+  /* 语义色 / 交互色 */
+  --on-accent: #ffffff;
+  --amber: var(--st-wait);
+  --red: var(--st-err);
+  --green: var(--st-run);
+  --mint: var(--st-idle);
+  --wait-bg: rgba(217, 119, 6, 0.08);
+  --amber-dim: rgba(217, 119, 6, 0.38);
 
-  --bat-line: rgba(20, 22, 26, 0.34);
-  --cut-line: rgba(20, 22, 26, 0.4);
+  /* 天气专用（浅底压深） */
+  --wx-blue: #1f7ae0;
+  --wx-blue-deep: #1460bd;
+  --wx-snow: #2b9fd4;
 
-  /* 白底上环要用原图的近黑，薄荷豆压深一档才看得见 */
-  --mk-stroke: #121820;
-  --mint: #12a99a;
+  /* 兼容别名 */
+  --ink: var(--shell-bg);
+  --card: var(--shell-elevated);
+  --surface: rgba(15, 23, 42, 0.04);
+  --line: var(--shell-border);
+  --shadow-panel: var(--shadow-shell);
+  --ring-pin: rgba(15, 23, 42, 0.42);
+  --bat-line: rgba(15, 23, 42, 0.34);
+  --cut-line: rgba(15, 23, 42, 0.4);
 
-  --shadow-bar: 0 8px 22px rgba(20, 22, 26, 0.16),
-    inset 0 0 0 1px rgba(20, 22, 26, 0.12);
-  --shadow-panel: 0 14px 30px rgba(20, 22, 26, 0.14),
-    inset 0 0 0 1px rgba(20, 22, 26, 0.1);
-  --ring-pin: rgba(20, 22, 26, 0.55);
-  /* 瓷白的悬停底要「压深」而不是提亮 */
-  --hover: rgba(20, 22, 26, 0.055);
-  --card: #ffffff;
-  --wait-bg: rgba(201, 124, 0, 0.1);
-  --amber-dim: rgba(201, 124, 0, 0.38);
+  --knob: #ffffff;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }

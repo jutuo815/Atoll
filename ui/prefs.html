@@ -11,10 +11,15 @@
   <body class="pw">
     <!-- 无边框窗口：这一条既是标题也是拖动把手（data-tauri-drag-region） -->
     <header class="pw-top" data-tauri-drag-region>
-      <span class="pw-dot"></span>
+      <svg class="pw-mark" viewBox="140 140 744 744" aria-hidden="true">
+        <path d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" />
+        <circle cx="738.27" cy="285.73" r="72" />
+      </svg>
       <b data-tauri-drag-region>Atoll 设置</b>
       <span class="pw-hint" data-tauri-drag-region>改完立刻生效</span>
-      <button class="pw-x" id="pwClose" title="关闭（Esc）">✕</button>
+      <button class="pw-x" id="pwClose" title="关闭（Esc）" aria-label="关闭">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
     </header>
 
     <main class="pw-body" id="pwRoot"></main>
@@ -24,7 +29,7 @@
     <script src="js/core/cfg.js"></script>
     <script src="js/core/registry.js"></script>
     <script src="js/core/theme.js"></script>
-    <!-- 模块只为了「注册进 registry」——设置页的芯片要从这里读标题和徽章 -->
+    <!-- 模块只为了「注册进 registry」——设置页的行要从这里读标题、徽章与顺序 -->
     <script src="js/modules/calendar.js"></script>
     <script src="js/modules/agents.js"></script>
     <script src="js/modules/quota.js"></script>

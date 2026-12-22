@@ -1,7 +1,8 @@
 /* 设置窗（独立窗口，托盘右键 → 设置…）
  *
- * 它不是岛的一部分：岛是 WS_EX_NOACTIVATE，永远拿不到键盘焦点；
- * 设置要放输入框、要能滚、要能选中复制，只能是个可激活的普通窗口。
+ * V2：macOS System Settings / Raycast 风格 —— 单列清晰分组卡片，
+ * 每组「label 左对齐 + 控件右对齐」的行式布局；主题/位置/隐私/翻译通道用
+ * 原生感 Segmented Control，模块开关用 Toggle Switch。
  * 视觉沿用同一套 token，所以两个窗口看起来是同一个软件。
  */
 
@@ -15,64 +16,93 @@ body {
 }
 
 body.pw {
-  /* 窗口本身是 transparent + decorations(false)，圆角和描边都靠这一层画 */
-  padding: 6px;
+  /* 窗口本身是 transparent + decorations(false)，圆角、描边、投影都靠这一层画 */
+  padding: 8px;
   box-sizing: border-box;
-  font: 13px/1.5 "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  display: flex;
+  flex-direction: column;
+  font: 13px/1.5 "Segoe UI Variable Text", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
   color: var(--t1);
   user-select: none;
+  cursor: default;
 }
 
-/* 外壳：卡片 */
+/* 外壳：与岛同一套材质（壳层底色 + 1px 描边 + 顶部高光 + 柔和投影） */
 body.pw::before {
   content: "";
   position: absolute;
-  inset: 6px;
-  border-radius: 14px;
-  background: var(--ink);
-  box-shadow: var(--shadow-panel);
+  inset: 8px;
+  border-radius: 16px;
+  background: var(--shell-bg);
+  border: 1px solid var(--shell-border);
+  box-shadow: var(--shell-highlight), var(--shadow-shell);
   z-index: -1;
 }
 
 .pw-top {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 8px 0 12px;
+  height: 44px;
+  padding: 0 10px 0 16px;
   box-sizing: border-box;
 }
 
-.pw-top b {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--t1);
+.pw-mark {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  overflow: visible;
 }
 
-.pw-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--green);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 22%, transparent);
+.pw-mark path {
+  fill: none;
+  stroke: var(--mk-ring);
+  stroke-width: 92;
+  stroke-linecap: round;
+}
+
+.pw-mark circle {
+  fill: var(--t2);
+}
+
+.pw-top b {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--t1);
 }
 
 .pw-hint {
   margin-left: auto;
   color: var(--t3);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .pw-x {
   width: 26px;
   height: 26px;
-  margin-left: 6px;
+  margin-left: 4px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 7px;
   background: transparent;
   color: var(--t2);
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.pw-x svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 
 .pw-x:hover {
@@ -82,12 +112,14 @@ body.pw::before {
 
 /* 内容区：自己滚，窗口高度拖到多小都能看全 */
 .pw-body {
-  position: absolute;
-  inset: 46px 6px 6px;
-  overflow: auto;
-  padding: 0 14px 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 16px 18px;
   box-sizing: border-box;
-  border-radius: 0 0 12px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--t3) 40%, transparent) transparent;
 }
 
 .pw-body::-webkit-scrollbar {
@@ -95,38 +127,344 @@ body.pw::before {
 }
 
 .pw-body::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background: color-mix(in srgb, var(--t3) 35%, transparent);
   border-radius: 4px;
 }
 
-.pw-body .set-blk:first-child {
-  margin-top: 2px;
+/* ── 分组卡片 ─────────────────────────────────────────── */
+.set-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 4px;
 }
 
-/* 设置页在窗口里不需要「面板高度取最大值」那套约束，给个上限让它自然铺开 */
-.pw-body .set-blk {
-  max-width: none;
-}
-
-/* 小标题字号在设置窗里显式兜住，避免继承 body 字号跑偏（P0-5） */
-.pw-body .set-h2 {
-  margin: 12px 0 7px;
-  font-size: 12.5px;
+.set-gh {
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--t2);
+  color: var(--t3);
+  letter-spacing: 0.02em;
+  padding: 0 4px 6px;
+}
+
+.set-card {
+  background: var(--shell-elevated);
+  border-radius: 12px;
+  padding: 2px 12px;
+}
+
+.set-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 44px;
+  padding: 7px 0;
 }
 
-.pw-body .set-h2 .dim {
-  font-size: 11px;
+.set-row + .set-row {
+  border-top: 1px solid var(--divider);
+}
+
+.set-l {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--t1);
+}
+
+.set-l b {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 说明文字折到第二行，保持「label 左对齐」两行式清爽排布（.badge 也是 span，要排除） */
+.set-l > span:not(.badge) {
+  flex-basis: 100%;
+  font-size: 11.5px;
   font-weight: 400;
+  color: var(--t3);
+  line-height: 1.45;
+}
+
+.set-l .badge {
+  width: 17px;
+  height: 17px;
+  color: var(--t2);
+}
+
+.set-l .badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+.set-fixed {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--t3);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--hover);
+}
+
+.set-val {
+  flex: 0 1 auto;
+  max-width: 62%;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--t3);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* ── Segmented Control ────────────────────────────────── */
+.seg-ctl {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--t3) 16%, transparent);
+}
+
+.seg-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.seg-btn:hover {
+  color: var(--t1);
+}
+
+.seg-btn.on {
+  background: color-mix(in srgb, var(--t1) 13%, transparent);
+  color: var(--t1);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+/* ── Toggle Switch ────────────────────────────────────── */
+.sw {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t3) 38%, transparent);
+  cursor: pointer;
+  transition: background 180ms var(--ease);
+}
+
+.sw i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--knob);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 180ms var(--ease);
+}
+
+.sw.on {
+  background: var(--st-run);
+}
+
+.sw.on i {
+  transform: translateX(16px);
+}
+
+/* ── 区块（多行表单/芯片）──────────────────────────────── */
+.set-block {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+}
+
+.set-block-in {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.set-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.set-line b {
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.set-line span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t2);
+}
+
+.set-sub .dim {
+  font-weight: 400;
+  font-size: 11.5px;
   color: var(--t3);
 }
 
-.pw-body .set-in {
+.set-sub-row .chip {
+  margin-left: auto;
+}
+
+/* ── 输入框与表单 ─────────────────────────────────────── */
+.set-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.set-in {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--shell-border);
+  background: var(--shell-bg);
+  color: var(--t1);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.set-in::placeholder {
+  color: var(--t3);
+}
+
+.set-in:focus {
+  border-color: color-mix(in srgb, var(--t1) 34%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--t1) 7%, transparent);
+}
+
+.set-form .set-in {
+  flex: 1 1 90px;
+  min-width: 0;
+}
+
+.set-form .set-in.grow {
+  flex: 1 1 170px;
+}
+
+.set-form .set-in.num {
+  flex: 0 0 68px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-row > .set-in {
+  flex: none;
+  width: 152px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 设置窗里的芯片：统一中性微光按钮 ─────────────────── */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pw-body .chip {
+  background: color-mix(in srgb, var(--t1) 7%, transparent);
+  color: var(--t1);
+  font-size: 12px;
+}
+
+.pw-body .chip:hover {
+  background: color-mix(in srgb, var(--t1) 12%, transparent);
+}
+
+.pw-body .chip.on {
+  background: var(--active-pill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t1) 14%, transparent);
+  font-weight: 600;
+}
+
+.pw-body .chip.plain {
+  flex: none;
+}
+
+.pw-body .chip.mini {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.pw-body .chip.danger {
+  color: var(--st-err);
+}
+
+.pw-body .chip.danger:hover {
+  background: color-mix(in srgb, var(--st-err) 12%, transparent);
+}
+
+.pw-body .chip .badge {
+  width: 15px;
+  height: 15px;
+}
+
+.pw-body .chip .badge svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pw-body .dim {
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.pw-body .chips .dim {
+  flex-basis: 100%;
+}
+
+/* 路由组/列表里如果混进 dim 说明，给点行距 */
+.pw-body [data-tr-routes] .dim {
+  flex-basis: 100%;
+  margin-top: 2px;
 }

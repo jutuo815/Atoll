@@ -155,6 +155,18 @@
       I.toast(`地点改成 ${place}`);
       return render();
     }
+    if (act === "bar-pos") {
+      // V2 长条布局：每个模块三选一（左 / 右 / 不在长条）；同一项永远只会在一边
+      const cur = cfg.bar || { left: [], right: [] };
+      const nextBar = {
+        left: (cur.left || []).filter((x) => x !== d.id),
+        right: (cur.right || []).filter((x) => x !== d.id),
+      };
+      if (d.val === "left") nextBar.left.push(d.id);
+      else if (d.val === "right") nextBar.right.push(d.id);
+      await savePatch({ bar: nextBar });
+      return render();
+    }
     if (act === "left" || act === "right") {
       // 左右互斥：加到一边就从另一边移走，避免同一模块同时挂两侧
       const cur = cfg.bar || { left: [], right: [] };

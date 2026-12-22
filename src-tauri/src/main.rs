@@ -32,10 +32,45 @@ struct SnapshotBundle {
     catalog: Vec<CatalogItem>,
 }
 
-/// 把长条放到 (x, y)（逻辑像素，屏幕绝对坐标），并夹在显示器范围内。
+/// 贴顶吸附距离（逻辑像素）：窗口顶边落在显示器顶边这个范围内就吸成贴顶态
+/// （对应前端 data-docked="1"：顶角收平、顶部不留阴影安全边距）。
+const DOCK_SNAP: f64 = 12.0;
+
+/// 离 (x, y) 最近的显示器矩形（逻辑像素）：x, y, w, h
+fn nearest_monitor(window: &tauri::WebviewWindow, x: f64, y: f64) -> Option<(f64, f64, f64, f64)> {
+    let monitors = window.available_monitors().ok()?;
+    let mut best: Option<(f64, (f64, f64, f64, f64))> = None;
+    for monitor in monitors {
+        let scale = monitor.scale_factor();
+        let msize = monitor.size().to_logical::<f64>(scale);
+        let mpos = monitor.position().to_logical::<f64>(scale);
+        let rect = (mpos.x, mpos.y, msize.width, msize.height);
+        let dx = if x < rect.0 {
+            rect.0 - x
+        } else if x > rect.0 + rect.2 {
+            x - (rect.0 + rect.2)
+        } else {
+            0.0
+        };
+        let dy = if y < rect.1 {
+            rect.1 - y
+        } else if y > rect.1 + rect.3 {
+            y - (rect.1 + rect.3)
+        } else {
+            0.0
+        };
+        let dist = dx * dx + dy * dy;
+        if best.as_ref().map_or(true, |(d, _)| dist < *d) {
+            best = Some((dist, rect));
+        }
+    }
+    best.map(|(_, r)| r)
+}
+
+/// 把窗口放到 (x, y)（逻辑像素，屏幕绝对坐标），夹在显示器范围内，并吸附贴顶。
 ///
-/// 这里统一做夹取：拖拽时前端只管把鼠标位移换算成坐标，边界由这一处管，
-/// 不会出现两个地方各算一遍、结果不一致。
+/// 注意坐标是**窗口外框**（含前端 12px/16px 的透明阴影安全留白）：
+/// 窗口水平居中即外壳居中；贴顶时窗口 y = 显示器顶边，外壳顶边与屏幕顶边齐平。
 fn place(window: &tauri::WebviewWindow, x: f64, y: f64) -> Result<(f64, f64), String> {
     let size = window
         .inner_size()
@@ -43,40 +78,17 @@ fn place(window: &tauri::WebviewWindow, x: f64, y: f64) -> Result<(f64, f64), St
         .to_logical::<f64>(window.scale_factor().map_err(|e| e.to_string())?);
 
     let (mut nx, mut ny) = (x, y);
-    // 遍历全部显示器，取离目标位置最近的那块来夹取（副屏/多屏时不会用错显示器边界）
-    if let Ok(monitors) = window.available_monitors() {
-        let mut best: Option<(f64, (f64, f64, f64, f64))> = None;
-        for monitor in monitors {
-            let scale = monitor.scale_factor();
-            let msize = monitor.size().to_logical::<f64>(scale);
-            let mpos = monitor.position().to_logical::<f64>(scale);
-            let rect = (mpos.x, mpos.y, msize.width, msize.height);
-            let dx = if x < rect.0 {
-                rect.0 - x
-            } else if x > rect.0 + rect.2 {
-                x - (rect.0 + rect.2)
-            } else {
-                0.0
-            };
-            let dy = if y < rect.1 {
-                rect.1 - y
-            } else if y > rect.1 + rect.3 {
-                y - (rect.1 + rect.3)
-            } else {
-                0.0
-            };
-            let dist = dx * dx + dy * dy;
-            if best.as_ref().map_or(true, |(d, _)| dist < *d) {
-                best = Some((dist, rect));
-            }
-        }
-        if let Some((_, (mx, my, mw, mh))) = best {
-            let min_x = mx;
-            let max_x = mx + mw - size.width;
-            let min_y = my;
-            let max_y = my + mh - size.height;
-            nx = nx.clamp(min_x, max_x.max(min_x));
-            ny = ny.clamp(min_y, max_y.max(min_y));
+    // 取离目标位置最近的那块显示器来夹取（副屏/多屏时不会用错显示器边界）
+    if let Some((mx, my, mw, mh)) = nearest_monitor(window, x, y) {
+        let min_x = mx;
+        let max_x = mx + mw - size.width;
+        let min_y = my;
+        let max_y = my + mh - size.height;
+        nx = nx.clamp(min_x, max_x.max(min_x));
+        ny = ny.clamp(min_y, max_y.max(min_y));
+        // 贴顶吸附：顶边靠近显示器顶边就对齐上去（拖离超过阈值才恢复悬浮）
+        if ny <= my + DOCK_SNAP {
+            ny = my;
         }
     }
 
@@ -132,10 +144,10 @@ fn move_atoll_to(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(f64, f
     place(&window, x, y)
 }
 
-/// 岛当前在哪（逻辑像素，屏幕绝对坐标）+ 当前尺寸。
-/// 拖拽要用它当原点：拖拽只发「位移」，不猜窗口坐标。
+/// 岛当前在哪（逻辑像素，屏幕绝对坐标）+ 当前尺寸 + 是否贴顶（1/0）。
+/// 拖拽要用它当原点；前端也要靠第 5 项切换 data-docked（贴顶/悬浮圆角与阴影留白）。
 #[tauri::command]
-fn atoll_rect(window: tauri::WebviewWindow) -> Result<(f64, f64, f64, f64), String> {
+fn atoll_rect(window: tauri::WebviewWindow) -> Result<(f64, f64, f64, f64, f64), String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let pos = window
         .outer_position()
@@ -145,7 +157,27 @@ fn atoll_rect(window: tauri::WebviewWindow) -> Result<(f64, f64, f64, f64), Stri
         .inner_size()
         .map_err(|e| e.to_string())?
         .to_logical::<f64>(scale);
-    Ok((pos.x, pos.y, size.width, size.height))
+    // 贴顶判定：窗口顶边和所在显示器顶边齐平（窗口本身已含阴影安全留白；
+    // 贴顶时前端的顶部留白为 0，外壳顶边就是屏幕顶边）
+    let docked = window
+        .available_monitors()
+        .map(|ms| {
+            let cx = pos.x + size.width / 2.0;
+            ms.iter().any(|m| {
+                let s = m.scale_factor();
+                let mp = m.position().to_logical::<f64>(s);
+                let msz = m.size().to_logical::<f64>(s);
+                cx >= mp.x && cx <= mp.x + msz.width && (pos.y - mp.y).abs() <= 0.75
+            })
+        })
+        .unwrap_or(false);
+    Ok((
+        pos.x,
+        pos.y,
+        size.width,
+        size.height,
+        if docked { 1.0 } else { 0.0 },
+    ))
 }
 
 #[tauri::command]

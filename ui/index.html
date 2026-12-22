@@ -7,22 +7,30 @@
     <link rel="stylesheet" href="css/app.css" />
   </head>
   <body>
-    <div id="atoll" class="atoll" data-mode="quiet" data-pinned="0">
-      <!-- 长条：Agent 固定最左 → 左侧自定义条目 → 弹簧 → 右侧自定义条目 → 收起 -->
-      <header class="bar" id="bar">
-        <span class="seg lead" id="bar-lead"></span>
-        <span class="seg left" id="bar-left"></span>
-        <span class="spring"></span>
-        <span class="seg right" id="bar-right"></span>
-        <button class="collapse" id="collapse" data-no-drag title="收起">⌃</button>
-      </header>
+    <div id="atoll" class="atoll" data-mode="quiet" data-docked="1" data-pinned="0">
+      <!-- 统一外壳：长条 + 向下延展的抽屉共用一层材质（方案 §4） -->
+      <div class="shell">
+        <!-- 长条：Agent 固定最左 → 左侧自定义条目 → 弹簧 → 右侧自定义条目 → 收起 -->
+        <header class="bar" id="bar">
+          <span class="seg lead" id="bar-lead"></span>
+          <span class="seg left" id="bar-left"></span>
+          <span class="spring"></span>
+          <span class="seg right" id="bar-right"></span>
+          <button class="collapse" id="collapse" data-no-drag title="收起" aria-label="收起">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 14.5 12 9l5.5 5.5" /></svg>
+          </button>
+        </header>
 
-      <section class="panel" id="panel" hidden>
-        <button class="edge l" id="prev" data-no-drag title="上一个模块">‹</button>
-        <div class="pbody" id="pbody"></div>
-        <button class="edge r" id="next" data-no-drag title="下一个模块">›</button>
-        <div class="dots" id="dots"></div>
-      </section>
+        <div class="drawer" id="drawer" aria-hidden="true">
+          <div class="drawer-inner" id="drawer-inner">
+            <div class="divider"></div>
+            <section class="panel" id="panel">
+              <div class="pbody" id="pbody"></div>
+              <div class="dots" id="dots"></div>
+            </section>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 框架层：顺序不能乱（ns → 图标 → 配置 → 注册表 → 仓 → 时钟 → 外壳 → 主题） -->

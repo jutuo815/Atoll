@@ -1,19 +1,24 @@
-/* 图标与徽章：全岛统一 20×20 圆形徽章
+/* 图标与徽章（Design System V2）
  *
- * 徽章规则（方案 §9.2 / §17）：
- *   · Agent 徽章外圈就是 Atoll 品牌 mark 本体（一圈留缺口的环 + 一颗豆），几何直接照抄资产里的
- *     `atoll_assets/svg/atoll_logo.svg`（viewBox 裁到图形外接框 140..884，环 r=320、线宽 104、
- *     豆在右上 45°、r=66——比原图 54 大一点点，因为它在 20px 下要当状态灯用）；
- *   · **豆 = 状态**：在跑 → 绿且顺时针绕着环转；等你 → 琥珀闪；出错 → 红闪；闲着 → 薄荷常亮；
- *     没开 → 变淡慢闪。环本身不转（缺口位置固定），转的是豆。
- *   · 例外只有一个：截图是虚线取景框。
+ * 规则（方案 §3）：
+ *   · Agent 徽章外圈就是 Atoll 品牌 mark 本体（一圈留缺口的环 + 一颗豆）：
+ *     几何沿用 `atoll_logo.svg`（viewBox 140..884），环 r=320、线宽 92、豆在右上 45°、r=72；
+ *   · **零缝隙贴合**：徽章不再有灰底盘，内部图标包在 `.agb-core` 里（74% 直径、
+ *     正圆裁剪），与环内弧 0px 贴合；
+ *   · **豆 = 状态灯，环 = 状态仪表**：
+ *       在跑   → 整个环礁（环 + 豆）顺时针匀速旋转，豆常亮；内部图标静止；
+ *       等你   → 环静止，豆琥珀脉冲；
+ *       出错   → 环静止，豆朱红快闪；
+ *       闲着   → 环静止，豆薄荷轻柔呼吸；
+ *       没开启 → 整体压低，豆冷灰极缓微闪。
+ *   · 模块图标统一回归中性单色（tint 参数保留签名但不再上七彩糖果色）。
  */
 (function (I) {
-  /** Atoll 环标：环 + 豆。豆放在 <g class="mk-orbit"> 里，CSS 一转就是「豆在环上绕圈」 */
-  const MARK = `<svg class="mk" viewBox="140 140 744 744" aria-hidden="true"><path class="mk-ring" d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke-width="104" stroke-linecap="round"/><g class="mk-orbit"><circle class="mk-bean" cx="738.27" cy="285.73" r="66"/></g></svg>`;
+  /** Atoll 环标：环 + 豆。工作时旋转整个 svg（不再需要 .mk-orbit 包装） */
+  const MARK = `<svg class="mk" viewBox="140 140 744 744" aria-hidden="true"><path class="mk-ring" d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke-width="92" stroke-linecap="round"/><circle class="mk-bean" cx="738.27" cy="285.73" r="72"/></svg>`;
 
   const ICON = {
-    clock: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line class="hh" x1="12" y1="12" x2="12" y2="8"/><line class="mm" x1="12" y1="12" x2="12" y2="6.4"/></svg>`,
+    clock: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>`,
     sun: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`,
     cloud: `<svg viewBox="0 0 24 24"><path d="M7 18h10a3.5 3.5 0 0 0 .2-7 5.5 5.5 0 0 0-10.5 1.3A3.1 3.1 0 0 0 7 18z"/></svg>`,
     rain: `<svg viewBox="0 0 24 24"><path d="M7 15h10a3.5 3.5 0 0 0 .2-7 5.5 5.5 0 0 0-10.5 1.3A3.1 3.1 0 0 0 7 15z"/><path d="M9 18.5 8 21M13 18.5 12 21M17 18.5 16 21"/></svg>`,
@@ -23,7 +28,7 @@
     search: `<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
     feed: `<svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>`,
     tray: `<svg viewBox="0 0 24 24"><path d="M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/></svg>`,
-    clip: `<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg>`,
+    clip: `<svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9h6v6H9z"/></svg>`,
     user: `<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>`,
     /** 「我自己」：豆包的头像；外面的环和豆由徽章自己套（见 MARK / app.css 的 .mk 系列） */
     me: `<img class="av" src="assets/doubao-avatar.png" alt="">`,
@@ -33,29 +38,27 @@
     dot: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>`,
   };
 
-  /** 徽章：灰底方块 + 上色图标。tint 是 token 名（clock/wx/quota/…） */
+  /** 通用徽章：中性单色图标（tint 仅保留签名兼容旧调用，不再映射糖果色） */
   const badge = (tint, icon, extra = "") =>
-    `<span class="badge${tint ? ` c-${tint}` : ""}${extra ? ` ${extra}` : ""}">${icon}</span>`;
+    `<span class="badge${extra ? ` ${extra}` : ""}">${icon}</span>`;
 
-  /** Agent 徽章：Atoll 环标在外，应用自己的图标在内；**环上的豆 = 状态灯** */
+  /** Agent 徽章：Atoll 环标在外，应用自己的图标零缝隙嵌在内圈（.agb-core） */
   const agentBadge = (row) => {
     const state = (row && row.state) || "";
     const off = row && row.running === false ? " off" : "";
     if (row && row.self) {
-      // 「我自己」：头像在环里，没有状态外圈——状态只由那颗豆表达（避免两套语言）
-      return `<span class="badge agent self has-icon ${state}${off}">${MARK}${ICON.me}</span>`;
+      return `<span class="badge agent self has-icon ${state}${off}"><span class="agb-core">${ICON.me}</span>${MARK}</span>`;
     }
-    const inner = row.icon
+    const inner = row && row.icon
       ? `<img src="${row.icon}" alt="">`
-      : I.esc(row.letter || (row.app || "?").slice(0, 1).toUpperCase());
-    const cls = `agent ${state}${off}${row.icon ? " has-icon" : ""}`;
-    return `<span class="badge ${cls}">${MARK}${inner}</span>`;
+      : `<span class="ch">${I.esc((row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?")}</span>`;
+    const cls = `badge agent ${state}${off}${row && row.icon ? " has-icon" : ""}`;
+    return `<span class="${cls}"><span class="agb-core">${inner}</span>${MARK}</span>`;
   };
 
-  /* ── 天气专用：**彩色**图标（不用 currentColor，跟着天气自己上色）───────────
+  /* ── 天气专用：**彩色**图标（2% 语义色豁免：天气本身需要人眼瞬间捕捉）────────
    * 云是灰蓝渐变感、雨滴是蓝色、雪是青蓝、雷是琥珀、雾是浅灰蓝。
-   * 雨的滴数 = 雨量档：1 小 / 2 中 / 3 大 / 4 暴（见 weather.rs 的 rain_level）。
-   * 这些图形只用于天气（长条 + 面板），徽章仍走单色线条，两套不混。 */
+   * 雨的滴数 = 雨量档：1 小 / 2 中 / 3 大 / 4 暴（见 weather.rs 的 rain_level）。 */
   const CLOUD_BODY = `<path d="M7.4 16.4h9.2a3.3 3.3 0 0 0 .2-6.6 5.2 5.2 0 0 0-9.9 1.3 2.9 2.9 0 0 0 .5 5.3z" fill="#AFC4DE" stroke="#7E97B8" stroke-width=".9"/>`;
   const CLOUD_SHADE = `<path d="M8.6 16.4h7.9a3.3 3.3 0 0 0 1.9-.6 3.3 3.3 0 0 1-1.8.6H8.6z" fill="#8FA7C4" stroke="none"/>`;
 

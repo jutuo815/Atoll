@@ -138,11 +138,11 @@
               <div class="sh-tr">${trHtml}</div>
             </div>
             <div class="sh-acts">
+              <button class="sh-act" data-shot-open="${I.esc(s.name)}" title="用系统看图程序打开">打开</button>
               <button class="sh-act" data-shot-copy="${I.esc(s.name)}" title="再复制一次到剪贴板">复制</button>
               <button class="sh-act tr" data-shot-tr="${I.esc(s.name)}" title="${
                 d.can_translate ? `译成${I.esc(d.to || "中文")}（${I.esc(d.channel || "Magpie 网关")}）` : "这条通道还没配 key"
               }">译</button>
-              <button class="sh-act" data-shot-open="${I.esc(s.name)}" title="用系统看图程序打开">打开</button>
               <button class="sh-act del" data-shot-del="${I.esc(s.name)}" title="删除这张截图">删除</button>
             </div>
           </div>`;
@@ -246,6 +246,6 @@
       });
     },
 
-    barItem: () => I.badge("clip", I.icons.clip),
+    barItem: () => `<span class="bi-ico clip-ico">${I.icons.clip}</span>`,
   });
 })(window.Atoll);

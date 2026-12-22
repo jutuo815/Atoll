@@ -41,7 +41,7 @@
           return `<div class="clip-row${i === 0 ? " fresh" : ""}${it.copyable ? "" : " nocopy"}"${
             it.copyable ? ` data-clip="${it.seq}" data-tip="点一下复制回剪贴板"` : ""
           }>
-            <span class="clip-kind k-${I.esc(it.kind)}">${I.esc(kind)}</span>
+            <span class="clip-kind">${I.esc(kind)}</span>
             <span class="clip-txt">${I.esc(it.preview || "(空)")}</span>
             <span class="clip-meta">${I.esc(meta)}</span>
             ${tag}
@@ -53,6 +53,6 @@
 
     footer: (data) => I.esc((data && data.note) || ""),
 
-    barItem: () => I.badge("tray", I.icons.tray),
+    barItem: () => `<span class="bi-ico">${I.icons.tray}</span>`,
   });
 })(window.Atoll);

@@ -25,7 +25,7 @@
   function errorCard(snap) {
     const why = snap.error ? I.esc(snap.error) : "没有可用的数据源";
     return `<div class="state err">
-      ${I.badge("warn", I.icons.warn)}
+      ${I.badge("", I.icons.warn, "bad")}
       <div class="state-txt">
         <b>取不到数据</b>
         <span>${why}</span>

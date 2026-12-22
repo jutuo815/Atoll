@@ -2,16 +2,16 @@
  *
  * 数据契约见 agents.rs。五条硬规则写在这里，别在别处再判断一遍：
  *   · 行内容只来自进程与窗口（没在运行 / 窗口标题 / 在跑但没窗口），不推断任务状态；
- *   · 长条最左：**几个 Agent 几个条状徽章，挨着排**，徽章里只放应用自己的图标；
+ *   · 长条最左：**几个 Agent 几个零缝隙环礁徽章，挨着排**，徽章里只放应用自己的图标；
  *   · 徽章后面跟**一条状态消息**，几秒往上翻一次（上下翻页），文字颜色跟着这条的状态走；
- *   · 待处理的那条不翻页（常驻），徽章外圈琥珀、消息琥珀加粗——「这条在喊你」；
+ *   · 待处理的那条不翻页（常驻），徽章豆变琥珀、消息琥珀加粗 + 左侧圆点——「这条在喊你」；
  *   · 消息槽宽度固定、徽章宽度固定：翻页/换字都不改岛宽，避免一长一短地闪。
  */
 (function (I) {
   const TONE = {
-    wait: { cls: "wait", color: "var(--amber)" },
-    err: { cls: "err", color: "var(--red)" },
-    run: { cls: "run", color: "var(--green)" },
+    wait: { cls: "wait", color: "var(--st-wait)" },
+    err: { cls: "err", color: "var(--st-err)" },
+    run: { cls: "run", color: "var(--st-run)" },
     "": { cls: "", color: "var(--t2)" },
   };
 
@@ -30,14 +30,14 @@
     return `${r.app} · ${r.activity || "在跑"}`;
   }
 
-  /** 徽章里只放图标；抽不到图标退首字母。外圈环标由 badge 统一套（I.mark） */
+  /** 徽章内层：应用图标包进 .agb-core（74% 正圆裁剪，零缝隙贴环）；外圈环标由 badge 统一套（I.mark） */
   function icoOnly(r) {
     const inner = r.self
       ? I.icons.me
       : r.icon
       ? `<img src="${r.icon}" alt="">`
       : `<span class="ch">${I.esc(r.letter || (r.app || "?").slice(0, 1).toUpperCase())}</span>`;
-    return I.mark + inner;
+    return `<span class="agb-core">${inner}</span>${I.mark}`;
   }
 
   /** 翻页：旧的往上走、新的从下面进来（180ms，别拖） */
@@ -70,7 +70,7 @@
         .map((r) => {
           const off = r.running === false ? " off" : "";
           const wait = r.needs_action ? " wait" : "";
-          // 行尾：待处理给按钮，处理完给一句话，其余留空
+          // 行尾：待处理给主按钮，处理完给一句话，其余留空
           const tail = r.needs_action
             ? `<button class="go" data-go="${I.esc(r.app)}" data-need="${I.esc(
                 r.need_id
@@ -86,9 +86,9 @@
           ${I.agentBadge(r)}
           <span class="name">${I.esc(r.app)}</span>
           <span class="st">${I.esc(r.activity)}</span>
-          ${tail}
           <span class="grow"></span>
           ${when}
+          ${tail}
           ${
             r.self
               ? ""
@@ -106,19 +106,21 @@
     footer: (data) =>
       `只报读得到的（进程与窗口），不猜「正在思考」` + (data.source ? ` · ${I.esc(data.source)}` : ""),
 
-    /** 长条最左：一排条状徽章（挨着）+ 一条会上下翻页的状态消息 */
+    /** 长条最左：一排零缝隙环礁徽章（挨着）+ 一条会上下翻页的状态消息 */
     barItem: ({ data }) => {
       const rows = (data && data.rows) || [];
       if (!rows.length) {
-        return `${I.badge("", I.icons.user)}<span class="txt">没有 Agent</span>`;
+        return `<span class="agbs"><span class="agb"><span class="agb-core"><span class="ch">·</span></span>${
+          I.mark
+        }</span></span><span class="txt">没有 Agent</span>`;
       }
 
       const pills = rows
         .map((r) => {
           const t = TONE[toneOf(r)];
-          return `<span class="agb${r.self ? " self" : ""}${t.cls ? " " + t.cls : ""}${r.running === false ? " off" : ""}" data-agent="${I.esc(
-            r.app
-          )}" title="${I.esc(msgOf(r))}">${icoOnly(r)}</span>`;
+          return `<span class="agb${r.self ? " self" : ""}${t.cls ? " " + t.cls : ""}${
+            r.running === false ? " off" : ""
+          }" data-agent="${I.esc(r.app)}" title="${I.esc(msgOf(r))}">${icoOnly(r)}</span>`;
         })
         .join("");
 
