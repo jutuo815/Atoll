@@ -565,6 +565,197 @@ pub fn codex_oauth_row(token: &str, account_id: Option<&str>) -> Option<Value> {
     })
 }
 
+// ── Antigravity 官方 CLI（`agy usage --json`，3 分钟缓存）────────────────────
+
+/// 解析 `agy usage --json` 输出，还原「Gemini Models / Claude and GPT models」分组的 5h / Weekly 剩余百分比与倒计时
+pub fn parse_agy_usage(v: &Value, now_ms: i64) -> Option<Value> {
+    let groups_arr = v
+        .pointer("/command/data/groups")
+        .or_else(|| v.pointer("/data/groups"))
+        .or_else(|| v.get("groups"))
+        .and_then(|x| x.as_array())?;
+
+    let mut out_groups = Vec::new();
+    let mut flat_windows = Vec::new();
+    let mut worst: Option<(f64, String)> = None;
+
+    for g in groups_arr {
+        let gname = g
+            .get("title")
+            .or_else(|| g.get("label"))
+            .or_else(|| g.get("name"))
+            .or_else(|| g.get("id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("Models")
+            .trim()
+            .to_string();
+        let buckets = g
+            .get("buckets")
+            .or_else(|| g.get("limits"))
+            .and_then(|x| x.as_array());
+        let Some(buckets) = buckets else { continue };
+
+        let mut wins = Vec::new();
+        for b in buckets {
+            let frac = b
+                .get("remaining_fraction")
+                .or_else(|| b.get("remainingFraction"))
+                .and_then(|x| x.as_f64())
+                .or_else(|| {
+                    b.get("remaining_percent")
+                        .and_then(|x| x.as_f64())
+                        .map(|p| p / 100.0)
+                });
+            let Some(frac) = frac else { continue };
+            let pct_f = (frac * 100.0).clamp(0.0, 100.0);
+            let pct = pct_f.round() as i64;
+
+            let raw_id = b
+                .get("label")
+                .or_else(|| b.get("id"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let low = raw_id.to_ascii_lowercase();
+            let (label, span_ms) = if low.contains("week") || low.contains("7d") {
+                ("周", 7 * 86_400_000i64)
+            } else if low.contains("5h") || low.contains("five") || low.contains("hour") {
+                ("5h", 5 * 3_600_000i64)
+            } else if !raw_id.is_empty() {
+                (raw_id, 5 * 3_600_000i64)
+            } else {
+                ("额度", 5 * 3_600_000i64)
+            };
+
+            let resets_raw = b
+                .get("reset_time")
+                .or_else(|| b.get("resetTime"))
+                .or_else(|| b.get("resets_at"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            // 1970-01-01 表示尚未消耗的 100% 初始桶，不显示倒计时
+            let has_reset = !resets_raw.is_empty() && !resets_raw.starts_with("1970-01-01");
+            let reset = if has_reset {
+                format_countdown(resets_raw, now_ms)
+            } else {
+                String::new()
+            };
+
+            let (time_pct, pace) = if has_reset {
+                if let Some(target) = parse_rfc3339_ms(resets_raw) {
+                    let rem_ms = (target - now_ms).clamp(0, span_ms);
+                    let elapsed_ms = (span_ms - rem_ms).max(0);
+                    let time_ratio = elapsed_ms as f64 / span_ms as f64;
+                    let util = 1.0 - frac.clamp(0.0, 1.0);
+                    let tp = (time_ratio * 100.0).round() as i64;
+                    let p = if util - time_ratio > 0.15 && pct < 85 {
+                        "fast"
+                    } else {
+                        "ok"
+                    };
+                    (Some(tp), p)
+                } else {
+                    (None, "ok")
+                }
+            } else {
+                (None, "ok")
+            };
+
+            if worst.as_ref().map(|(w, _)| pct_f < *w).unwrap_or(true) {
+                worst = Some((pct_f, reset.clone()));
+            }
+            let w_obj = json!({
+                "label": label,
+                "pct": pct,
+                "level": level_of(pct_f),
+                "reset": reset,
+                "time_pct": time_pct,
+                "pace": pace,
+                "eta": "",
+            });
+            flat_windows.push(w_obj.clone());
+            wins.push(w_obj);
+        }
+
+        if !wins.is_empty() {
+            out_groups.push(json!({
+                "name": gname,
+                "windows": wins,
+            }));
+        }
+    }
+
+    let (best_pct, best_reset) = worst?;
+    let mut row = percent_row(best_pct.round() as i64, best_reset, "", "agy CLI");
+    row["groups"] = json!(out_groups);
+    row["windows"] = json!(flat_windows);
+    Some(row)
+}
+
+fn find_agy_binary() -> Option<std::path::PathBuf> {
+    // 1) PATH 里的 agy / agy.exe / agy.cmd
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["agy.exe", "agy.cmd", "agy"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    // 2) 常见安装路径兜底
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        for rel in [
+            ".local\\bin\\agy.exe",
+            ".local\\bin\\agy.cmd",
+            "AppData\\Roaming\\npm\\agy.cmd",
+        ] {
+            let p = std::path::PathBuf::from(&home).join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// 静默调用官方 `agy usage --json`（带 3 分钟缓存，Windows 下 CREATE_NO_WINDOW 不弹黑框）
+pub fn antigravity_cli_row() -> Option<Value> {
+    let bin = find_agy_binary()?;
+    cached_remote("cli:antigravity", || {
+        let mut cmd = if bin
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+            .unwrap_or(false)
+        {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", &bin.to_string_lossy(), "usage", "--json"]);
+            c
+        } else {
+            let mut c = std::process::Command::new(&bin);
+            c.args(["usage", "--json"]);
+            c
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let out = cmd.output().map_err(|e| format!("执行 agy 失败：{e}"))?;
+        if !out.status.success() {
+            return Err("agy usage 返回非零状态".into());
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // 兼容前后可能夹带的日志行，截取第一个 '{' 开始的 JSON
+        let start = stdout.find('{').ok_or_else(|| "agy 输出不含 JSON".to_string())?;
+        let v: Value =
+            serde_json::from_str(&stdout[start..]).map_err(|e| format!("JSON 解析失败：{e}"))?;
+        let now = crate::engine::clock::unix_ms();
+        parse_agy_usage(&v, now).ok_or_else(|| "agy usage 字段为空".to_string())
+    })
+}
+
 /// 从 `~/.claude/.credentials.json` 健壮取 OAuth accessToken（结构可能嵌套）。
 pub fn parse_claude_credentials(text: &str) -> Option<(String, Option<String>)> {
     let v: Value = serde_json::from_str(text).ok()?;
@@ -612,4 +803,47 @@ pub fn deepseek_row_for_test(v: &Value) -> Option<Value> {
 #[cfg(test)]
 pub fn siliconflow_row_for_test(v: &Value) -> Option<Value> {
     siliconflow_row(v)
+}
+
+#[cfg(test)]
+mod agy_tests {
+    use super::*;
+
+    #[test]
+    fn parses_agy_usage_groups_and_buckets() {
+        let now = parse_rfc3339_ms("2026-12-23T00:00:00Z").unwrap();
+        let sample = json!({
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "title": "Gemini Models",
+                            "buckets": [
+                                { "id": "weekly_limit", "remaining_fraction": 0.58, "reset_time": "2026-12-27T16:00:00Z" },
+                                { "id": "5h_limit", "remaining_fraction": 0.67, "reset_time": "2026-12-23T01:23:00Z" }
+                            ]
+                        },
+                        {
+                            "title": "Claude and GPT models",
+                            "buckets": [
+                                { "id": "weekly_limit", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z" },
+                                { "id": "5h_limit", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z" }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let row = parse_agy_usage(&sample, now).expect("应解析成功");
+        assert_eq!(row["kind"], "percent");
+        assert_eq!(row["pct"], 58);
+        let groups = row["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["name"], "Gemini Models");
+        assert_eq!(groups[0]["windows"][0]["pct"], 58);
+        assert_eq!(groups[0]["windows"][0]["reset"], "4d 16h");
+        assert_eq!(groups[0]["windows"][1]["pct"], 67);
+        assert_eq!(groups[0]["windows"][1]["reset"], "1h 23m");
+        assert_eq!(groups[1]["windows"][0]["reset"], "");
+    }
 }

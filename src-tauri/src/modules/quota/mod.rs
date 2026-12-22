@@ -103,14 +103,6 @@ fn local_brief(st: &local::LocalStats) -> String {
     parts.join(" · ")
 }
 
-fn antigravity_items(st: &local::LocalStats) -> Vec<Value> {
-    vec![
-        stat_item("今日对话", format!("{}", st.today_msgs)),
-        stat_item("活跃轮次", format!("{}", st.today_rounds)),
-        stat_item("本周会话", format!("{}", st.week_sessions)),
-    ]
-}
-
 fn cursor_items(st: &local::LocalStats) -> Vec<Value> {
     vec![
         stat_item("今日活跃", format!("{}", st.today_msgs)),
@@ -278,19 +270,12 @@ fn cursor_row() -> Value {
 }
 
 fn antigravity_row(app: &str) -> Value {
-    let home = local::home_dir();
-    match local::antigravity_stats(&home) {
-        Some(st) => {
-            let all_zero = st.today_msgs == 0 && st.today_rounds == 0;
-            json!({
-                "app": app, "name": app, "kind": "stats",
-                "pct": 0, "level": "", "reset": "",
-                "note": local_note(all_zero),
-                "items": antigravity_items(&st), "source": "本地用量",
-            })
-        }
-        None => none_row(app, "暂无本地用量数据"),
+    // 优先走官方 `agy usage --json`（精准展示 Gemini Models / Claude & GPT 的周额度与 5h 额度）
+    if let Some(r) = remote::antigravity_cli_row() {
+        return fill_app(r, app);
     }
+    // 未装 agy CLI 时诚实提示，绝不拿「几个对话」冒充额度
+    none_row(app, "需安装并登录官方 agy CLI 以读取 5h / 周额度")
 }
 
 fn adapter_quota_row(app: &str) -> Option<Value> {

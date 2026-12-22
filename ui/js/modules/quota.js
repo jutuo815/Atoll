@@ -15,13 +15,52 @@
     return "";
   }
 
-  /** 双窗口（5h + 7d）或单窗口 percent 卡片 */
+  function renderWinBar(w) {
+    const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
+    const lvl = levelOf(pct, w.level);
+    const marker =
+      typeof w.time_pct === "number" && w.time_pct > 2 && w.time_pct < 98
+        ? `<em class="q-pace-mark" style="left:${Math.max(2, Math.min(98, 100 - w.time_pct))}%" title="时间基准线"></em>`
+        : "";
+    const reset = w.reset
+      ? `<span class="q-reset" title="重置倒计时">${I.esc(w.reset)}</span>`
+      : "";
+    return `<div class="q-win-row">
+      <span class="q-win-lbl">${I.esc(w.label || "")}</span>
+      <span class="qbar ${lvl}"><i style="width:${pct}%"></i>${marker}</span>
+      <span class="pct ${lvl}">${pct}%</span>
+      ${reset}
+    </div>`;
+  }
+
+  /** 分组双窗口（如 Antigravity 的 Gemini / Claude & GPT）、双窗口（5h + 7d）或单窗口 percent 卡片 */
   function percentRow(r) {
+    const groups = Array.isArray(r.groups) && r.groups.length ? r.groups : null;
     const wins = Array.isArray(r.windows) && r.windows.length ? r.windows : null;
     const src = r.source ? `<span class="q-src">${I.esc(r.source)}</span>` : "";
     const localLine = r.local_summary
       ? `<div class="q-local-line">${I.esc(r.local_summary)}</div>`
       : "";
+
+    if (groups) {
+      const blocks = groups
+        .map((g) => {
+          const bars = (g.windows || []).map(renderWinBar).join("");
+          return `<div class="q-grp">
+            <div class="q-grp-name">${I.esc(g.name || "")}</div>
+            <div class="q-win-list">${bars}</div>
+          </div>`;
+        })
+        .join("");
+      return `<div class="q-row q-dual">
+        <div class="q-stats-head">
+          <span class="q-name">${I.esc(r.name || "")}</span>
+          ${src}
+        </div>
+        <div class="q-grp-list">${blocks}</div>
+        ${localLine}
+      </div>`;
+    }
 
     if (wins) {
       const fastWin = wins.find((w) => w.pace === "fast");
@@ -30,26 +69,7 @@
             fastWin.eta || "消耗偏快"
           )}</span>`
         : "";
-      const bars = wins
-        .map((w) => {
-          const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
-          const lvl = levelOf(pct, w.level);
-          // 剩余百分比条上，时间基准线落在 (100 - time_pct)% 处：剩余条在基准线左侧 = 超速
-          const marker =
-            typeof w.time_pct === "number" && w.time_pct > 2 && w.time_pct < 98
-              ? `<em class="q-pace-mark" style="left:${Math.max(2, Math.min(98, 100 - w.time_pct))}%" title="时间基准线"></em>`
-              : "";
-          const reset = w.reset
-            ? `<span class="q-reset" title="重置倒计时">${I.esc(w.reset)}</span>`
-            : "";
-          return `<div class="q-win-row">
-            <span class="q-win-lbl">${I.esc(w.label || "")}</span>
-            <span class="qbar ${lvl}"><i style="width:${pct}%"></i>${marker}</span>
-            <span class="pct ${lvl}">${pct}%</span>
-            ${reset}
-          </div>`;
-        })
-        .join("");
+      const bars = wins.map(renderWinBar).join("");
 
       return `<div class="q-row q-dual">
         <div class="q-stats-head">
