@@ -448,31 +448,41 @@ fn methods_for(app: &str) -> Value {
     }
 }
 
-/// 设置页只列本机已安装（存在本地数据）或当前上岛的 Agent。
-pub fn providers_value() -> Value {
+/// 设置页「额度」只同步用户已添加（我的 Agent）或当前在岛上的 Agent（开箱为空，不提前堆砌）。
+pub fn providers_value(added_cfg: &[String]) -> Value {
     let active = crate::modules::agents::active_agents();
-    let known = [
-        "OpenCode",
-        "Claude Code",
-        "Codex",
-        "Cursor",
-        "Antigravity",
-        "Gemini",
-        "豆包",
-        "Muse",
-    ];
-    let mut agents_out = Vec::new();
-    for app in known {
-        let is_active = active.iter().any(|a| a == app);
-        if !is_active && !local::installed(app) {
-            continue;
+    let user_adapters = crate::modules::agent_adapters::load_all();
+
+    let mut pool: Vec<String> = Vec::new();
+    let mut push_unique = |name: &str| {
+        if !name.trim().is_empty() && !pool.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+            pool.push(name.to_string());
         }
+    };
+    for a in &active {
+        push_unique(a);
+    }
+    for a in added_cfg {
+        push_unique(a);
+    }
+    for av in &user_adapters {
+        push_unique(&av.spec.app);
+    }
+
+    let mut agents_out = Vec::new();
+    for app in pool {
+        let is_active = active.iter().any(|a| a.eq_ignore_ascii_case(&app));
+        let note = match app.as_str() {
+            "Antigravity" | "Gemini" => "通过官方 agy CLI 自动读取 5h / 周额度",
+            "豆包" | "Muse" => "桌面端不计额（可在 adapters/*.json 自定义 quota 规则）",
+            _ => "",
+        };
         agents_out.push(json!({
             "app": app,
             "installed": true,
             "active": is_active,
-            "note": "",
-            "methods": methods_for(app),
+            "note": note,
+            "methods": methods_for(&app),
         }));
     }
     json!({ "agents": agents_out })
@@ -601,7 +611,7 @@ mod tests {
     #[test]
     fn providers_list_only_known_active_or_installed() {
         // 不访问本机真实目录：installed 全为 false 时，未上岛 Agent 不应出现
-        let v = providers_value();
+        let v = providers_value(&[]);
         for agent in v["agents"].as_array().unwrap() {
             let app = agent["app"].as_str().unwrap();
             assert!(

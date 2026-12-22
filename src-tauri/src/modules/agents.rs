@@ -411,9 +411,10 @@ impl Module for Agents {
 
     fn fetch(&self) -> Result<Value, String> {
         let icons = crate::engine::icon::cached_map();
-        let (hidden, order, sound_notify, sound_min_secs, inline_approval) = {
+        let (added, hidden, order, sound_notify, sound_min_secs, inline_approval) = {
             let c = self.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
             (
+                c.agents.added.clone(),
                 c.agents.hidden.clone(),
                 c.agents.order.clone(),
                 c.agents.sound_notify,
@@ -422,8 +423,12 @@ impl Module for Agents {
             )
         };
 
+        // 开箱零 Agent：只扫描用户显式添加进 agents.added 的内置 Agent（且未被隐藏）
         let mut srcs = crate::engine::icon::known();
-        srcs.retain(|s| !hidden.iter().any(|h| h == s.app));
+        srcs.retain(|s| {
+            added.iter().any(|a| a.eq_ignore_ascii_case(s.app))
+                && !hidden.iter().any(|h| h.eq_ignore_ascii_case(s.app))
+        });
         srcs.sort_by_key(|s| {
             order
                 .iter()

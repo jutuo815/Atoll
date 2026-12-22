@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Default, Clone, Debug)]
+#[allow(dead_code)]
 pub struct LocalStats {
     pub today_tokens: u64,
     pub month_tokens: u64,
@@ -359,6 +360,7 @@ pub fn jsonl_stats(base: &Path, dirs: &[&str]) -> Option<LocalStats> {
 
 // ── Antigravity / Gemini：本地会话目录 ──────────────────────────────────────
 
+#[allow(dead_code)]
 pub fn antigravity_stats(base: &Path) -> Option<LocalStats> {
     let root = base.join(".gemini/antigravity");
     if !root.is_dir() {
@@ -422,6 +424,7 @@ pub fn cursor_stats() -> Option<LocalStats> {
 
 // ── 安装探测（设置页只列本机已装 / 上岛的 Agent）───────────────────────────
 
+#[allow(dead_code)]
 pub fn installed(app: &str) -> bool {
     let home = home_dir();
     let appdata = std::env::var("APPDATA").ok().map(PathBuf::from);

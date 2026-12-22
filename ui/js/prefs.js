@@ -522,7 +522,13 @@
       : "";
     const cards = agents.length
       ? agents.map((a) => providerCard(a)).join("")
-      : `<div class="set-empty">${esc(loading ? "" : t("set.quota.empty"))}</div>`;
+      : loading
+      ? ""
+      : `<div class="set-card"><div class="set-row" style="flex-direction:column;align-items:flex-start;gap:8px;padding:10px 0">
+          <b>还没有已接入的 Agent</b>
+          <span style="font-size:12px;color:var(--t3)">开箱默认不预置任何 Agent。在「Agent 接入」添加后，岛上与这里会自动同步显示对应 Agent 的额度、积分或用量。</span>
+          <button class="chip on" data-act="goto-agents-page">前往添加 Agent</button>
+        </div></div>`;
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.quota"))}</div>
       <div class="set-hint">${esc(t("set.quota.desc"))}</div>
@@ -1279,16 +1285,23 @@
       agentAdapters.advOpen = !agentAdapters.advOpen;
       return renderPage();
     }
+    if (name === "goto-agents-page") {
+      page = "agents";
+      await loadAgentHooks();
+      return render();
+    }
     if (name === "agent-add-discovered") {
       const msg = await I.invoke("agent_add_discovered", { id: d.id });
       toast(String(msg || "已添加"));
       await loadAgentHooks();
+      await loadQuotaProviders();
       return renderPage();
     }
     if (name === "agent-managed-remove") {
       const msg = await I.invoke("agent_remove", { id: d.id || "", app: d.app || "" });
       toast(String(msg || "已移除"));
       await loadAgentHooks();
+      await loadQuotaProviders();
       return renderPage();
     }
     if (name === "agent-managed-edit") {

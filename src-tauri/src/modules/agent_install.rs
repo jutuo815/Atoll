@@ -655,13 +655,15 @@ pub fn send_test_signal(app_name: &str) -> String {
     format!("已向岛发送 {app} 测试信号（20 秒自动过期）")
 }
 
-/// 统一管理状态：已添加清单（整整齐齐，全部可删）+ 本机已安装但未添加的发现清单
-pub fn manage_state(hidden: &[String]) -> AgentManageState {
+/// 统一管理状态：开箱默认 0 个已添加；只把用户显式添加（added_cfg 或 adapters/*.json）放入 added，
+/// 其余本机检测到的放入 discovered 供一键添加。
+pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState {
     let base = hooks_status();
     let user_adapters = agent_adapters::load_all();
     let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
     let is_hidden = |app: &str| hidden.iter().any(|h| h.eq_ignore_ascii_case(app));
+    let is_added = |app: &str| added_cfg.iter().any(|a| a.eq_ignore_ascii_case(app));
 
     let mut added: Vec<ManagedAgent> = Vec::new();
     let mut discovered: Vec<DiscoveredAgent> = Vec::new();
@@ -711,14 +713,13 @@ pub fn manage_state(hidden: &[String]) -> AgentManageState {
         });
     }
 
-    // 2. Coding Agents（已装 Hook 或开箱即用探针且未被隐藏 → 进 added；本机装了但未接/已隐藏 → 进 discovered）
+    // 2. Coding Agents：只有用户显式 added 的才进 added；本机检测到但未添加的进 discovered
     for it in base.items {
         let low = it.app.to_ascii_lowercase();
         if seen_apps.contains(&low) {
             continue;
         }
-        let hidden_now = is_hidden(&it.app);
-        let active_added = !hidden_now && (it.hook_installed || (!it.can_install && it.installed));
+        let active_added = !is_hidden(&it.app) && is_added(&it.app);
         if active_added {
             seen_apps.push(low);
             let (kind, mode_label) = if it.mode == "http_hook" {

@@ -750,11 +750,15 @@ fn agent_adapter_save(
     let msg = crate::modules::agent_adapters::save_adapter(spec)?;
     {
         let mut c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        if !c.agents.added.iter().any(|a| a.eq_ignore_ascii_case(&app_name)) {
+            c.agents.added.push(app_name.clone());
+        }
         c.agents.hidden.retain(|h| !h.eq_ignore_ascii_case(&app_name));
         let _ = c.save();
     }
     let _ = app_handle.emit("atoll://cfg-changed", ());
     state.registry.refresh("agents");
+    state.registry.refresh("quota");
     Ok(msg)
 }
 
@@ -782,12 +786,12 @@ fn agent_integration_prompt() -> String {
 
 #[tauri::command]
 fn agent_manage_state(state: State<'_, AtollState>) -> crate::modules::agent_install::AgentManageState {
-    let hidden = state
+    let (added, hidden) = state
         .cfg
         .lock()
-        .map(|c| c.agents.hidden.clone())
+        .map(|c| (c.agents.added.clone(), c.agents.hidden.clone()))
         .unwrap_or_default();
-    crate::modules::agent_install::manage_state(&hidden)
+    crate::modules::agent_install::manage_state(&added, &hidden)
 }
 
 #[tauri::command]
@@ -799,11 +803,15 @@ fn agent_add_discovered(
     let (app_name, msg) = crate::modules::agent_install::add_discovered(&id)?;
     {
         let mut c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        if !c.agents.added.iter().any(|a| a.eq_ignore_ascii_case(&app_name)) {
+            c.agents.added.push(app_name.clone());
+        }
         c.agents.hidden.retain(|h| !h.eq_ignore_ascii_case(&app_name));
         let _ = c.save();
     }
     let _ = app_handle.emit("atoll://cfg-changed", ());
     state.registry.refresh("agents");
+    state.registry.refresh("quota");
     Ok(msg)
 }
 
@@ -817,6 +825,7 @@ fn agent_remove(
     let msg = crate::modules::agent_install::remove_agent(&id, &app)?;
     {
         let mut c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        c.agents.added.retain(|a| !a.eq_ignore_ascii_case(&app));
         if !c.agents.hidden.iter().any(|h| h.eq_ignore_ascii_case(&app)) {
             c.agents.hidden.push(app);
         }
@@ -824,6 +833,7 @@ fn agent_remove(
     }
     let _ = app_handle.emit("atoll://cfg-changed", ());
     state.registry.refresh("agents");
+    state.registry.refresh("quota");
     Ok(msg)
 }
 
@@ -1263,8 +1273,13 @@ fn weather_refresh(state: State<'_, AtollState>) -> Result<String, String> {
 
 /// 设置页：列出本机已装 / 上岛的 Agent 及其可接入方式（Key / 登录）
 #[tauri::command]
-fn quota_providers(_state: State<'_, AtollState>) -> serde_json::Value {
-    crate::modules::quota::providers_value()
+fn quota_providers(state: State<'_, AtollState>) -> serde_json::Value {
+    let added = state
+        .cfg
+        .lock()
+        .map(|c| c.agents.added.clone())
+        .unwrap_or_default();
+    crate::modules::quota::providers_value(&added)
 }
 
 /// 保存 / 删除 API Key（provider 仅 openrouter / deepseek / siliconflow；空串删除）

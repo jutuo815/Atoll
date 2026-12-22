@@ -185,6 +185,8 @@ impl Default for QWeatherCfg {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentsCfg {
+    /// 用户显式添加的 Agent 名单（开箱默认为空，真正从头开始、能加能删）
+    pub added: Vec<String>,
     /// 被隐藏的应用名（本次不显示，数据照常刷新）
     pub hidden: Vec<String>,
     /// 自定义顺序（应用名）；不在表里的排在后面，保持默认相对顺序
@@ -202,6 +204,7 @@ pub struct AgentsCfg {
 impl Default for AgentsCfg {
     fn default() -> Self {
         Self {
+            added: Vec::new(),
             hidden: Vec::new(),
             order: Vec::new(),
             inline_approval: false,
