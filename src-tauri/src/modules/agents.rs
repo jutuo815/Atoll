@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 
 use crate::engine::headline::Arbiter;
 use crate::engine::module::{Cost, Module};
-use crate::modules::agent_probes::{self, ProbeSession, WriteWatch};
+use crate::modules::agent_adapters;
+use crate::modules::agent_probes::{self, ProbeSession};
+#[cfg(test)]
+use crate::modules::agent_probes::WriteWatch;
 use crate::modules::agent_store::{self, SessionRecord};
 use crate::modules::CfgHandle;
 
@@ -443,15 +446,25 @@ impl Module for Agents {
             mem_by_app.entry(rec.app.clone()).or_default().push(rec);
         }
 
-        // Layer 1 本地被动探针
+        // Layer 1 本地被动探针 + 声明式适配器（%APPDATA%\atoll\adapters\*.json）
         let probe_map = agent_probes::collect_all();
+        let all_adapters = agent_adapters::load_all();
 
-        // Layer 2 进程与窗口快照
+        // Layer 2 进程与窗口快照（含内置 + 用户自定义适配器进程）
         let mut keys: Vec<String> = Vec::new();
         for s in &srcs {
             for k in s.process_keys() {
                 if !keys.contains(&k) {
                     keys.push(k);
+                }
+            }
+        }
+        for av in &all_adapters {
+            if av.spec.enabled {
+                for k in av.spec.process_keys() {
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
                 }
             }
         }
@@ -556,8 +569,8 @@ impl Module for Agents {
             let need = needs.iter().find(|(app, _)| app == s.app);
             let mut need_id = String::new();
             let mut need_text = String::new();
-            let needs_action;
-            let is_acked;
+            let mut needs_action;
+            let mut is_acked;
             let mut row_state = String::new();
             let mut when = String::new();
             let mut started_at: Option<i64> = None;
@@ -640,6 +653,31 @@ impl Module for Agents {
                 }
             }
 
+            // 声明式适配器兜底（豆包 / Muse 等闭源 GUI：UIA 按钮 + Watch 写入）
+            if effective_up && row_state.is_empty() && !needs_action {
+                if let Some(av) = all_adapters
+                    .iter()
+                    .find(|a| a.spec.enabled && a.spec.app.eq_ignore_ascii_case(s.app))
+                {
+                    if let Some(hit) = agent_adapters::probe_adapter(&av.spec, now_ms) {
+                        if hit.state == "wait" {
+                            let nid = format!("uia:{}:{}", s.app, hit.activity);
+                            if !acked.contains(&nid) {
+                                row_state = "wait".into();
+                                need_id = nid;
+                                need_text = hit.activity.clone();
+                                activity = hit.activity;
+                                needs_action = true;
+                                is_acked = false;
+                            }
+                        } else if hit.state == "run" {
+                            row_state = "run".into();
+                            activity = hit.activity;
+                        }
+                    }
+                }
+            }
+
             if needs_action {
                 waiting += 1;
             }
@@ -671,6 +709,96 @@ impl Module for Agents {
                 "session_count": session_items.len(),
                 "sessions": session_items,
                 "icon": icons.get(s.app).cloned().map(Value::String).unwrap_or(Value::Null),
+            }));
+        }
+
+        // 用户通过 %APPDATA%\atoll\adapters\*.json 新增的自定义 Agent
+        for av in &all_adapters {
+            let spec = &av.spec;
+            if !spec.enabled
+                || known_names.iter().any(|n| n.eq_ignore_ascii_case(&spec.app))
+                || hidden.iter().any(|h| h.eq_ignore_ascii_case(&spec.app))
+            {
+                continue;
+            }
+            let pkeys = spec.process_keys();
+            let mut merged = crate::engine::activate::Probe::default();
+            for k in &pkeys {
+                if let Some(p) = probes.get(k) {
+                    merged.running |= p.running;
+                    if merged.window.is_none()
+                        || p.window.as_ref().map(|w| w.chars().count()).unwrap_or(0)
+                            > merged.window.as_ref().map(|w| w.chars().count()).unwrap_or(0)
+                    {
+                        merged.window = p.window.clone();
+                    }
+                }
+            }
+            let is_up = if spec.desktop {
+                desktop_is_up(merged.running, merged.window.as_deref())
+            } else {
+                merged.running
+            };
+            if !is_up {
+                continue;
+            }
+            known_names.insert(spec.app.clone());
+            running += 1;
+            active_session_total += 1;
+            shown_apps.push(spec.app.clone());
+
+            let mut row_state = String::new();
+            let mut activity = merged
+                .window
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| clip(&t, 34))
+                .unwrap_or_else(|| "在线 · 待命".into());
+            let mut need_id = String::new();
+            let mut need_text = String::new();
+            let mut needs_action = false;
+            if let Some(hit) = agent_adapters::probe_adapter(spec, now_ms) {
+                if hit.state == "wait" {
+                    let nid = format!("uia:{}:{}", spec.app, hit.activity);
+                    if !acked.contains(&nid) {
+                        row_state = "wait".into();
+                        need_id = nid;
+                        need_text = hit.activity.clone();
+                        activity = hit.activity;
+                        needs_action = true;
+                        waiting += 1;
+                    }
+                } else if hit.state == "run" {
+                    row_state = "run".into();
+                    activity = hit.activity;
+                }
+            }
+
+            rows.push(json!({
+                "app": spec.app,
+                "letter": spec.display_letter(),
+                "state": row_state,
+                "activity": activity,
+                "when": "",
+                "running": true,
+                "online": true,
+                "window": merged.window.map(Value::String).unwrap_or(Value::Null),
+                "need_id": need_id,
+                "need_text": need_text,
+                "needs_action": needs_action,
+                "acked": false,
+                "elapsed_ms": Value::Null,
+                "started_at": Value::Null,
+                "project": Value::Null,
+                "branch": Value::Null,
+                "subagent_count": 0,
+                "approval_id": Value::Null,
+                "tool_name": Value::Null,
+                "tool_preview": Value::Null,
+                "danger": false,
+                "session_count": 1,
+                "sessions": [],
+                "icon": icons.get(&spec.app).cloned().map(Value::String).unwrap_or(Value::Null),
             }));
         }
 

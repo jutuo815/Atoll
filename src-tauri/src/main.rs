@@ -631,6 +631,14 @@ fn agent_process_keys(app: &str) -> Vec<String> {
         keys.extend(s.process_keys());
     }
     if keys.is_empty() {
+        if let Some(av) = modules::agent_adapters::load_all()
+            .into_iter()
+            .find(|a| a.spec.app.eq_ignore_ascii_case(app))
+        {
+            keys.extend(av.spec.process_keys());
+        }
+    }
+    if keys.is_empty() {
         keys.push(app.trim().to_ascii_lowercase());
     }
     keys
@@ -725,6 +733,43 @@ fn agent_hook_test(state: State<'_, AtollState>, app: Option<String>) -> Result<
     let msg = crate::modules::agent_install::send_test_signal(app.as_deref().unwrap_or("Claude Code"));
     state.registry.refresh("agents");
     Ok(msg)
+}
+
+#[tauri::command]
+fn agent_adapters_list() -> Vec<crate::modules::agent_adapters::AdapterView> {
+    crate::modules::agent_adapters::load_all()
+}
+
+#[tauri::command]
+fn agent_adapter_save(
+    state: State<'_, AtollState>,
+    spec: crate::modules::agent_adapters::AgentAdapterSpec,
+) -> Result<String, String> {
+    let msg = crate::modules::agent_adapters::save_adapter(spec)?;
+    state.registry.refresh("agents");
+    Ok(msg)
+}
+
+#[tauri::command]
+fn agent_adapter_delete(state: State<'_, AtollState>, app: String) -> Result<String, String> {
+    let msg = crate::modules::agent_adapters::delete_adapter(&app)?;
+    state.registry.refresh("agents");
+    Ok(msg)
+}
+
+#[tauri::command]
+fn agent_adapter_test(spec: crate::modules::agent_adapters::AgentAdapterSpec) -> String {
+    crate::modules::agent_adapters::test_adapter(&spec)
+}
+
+#[tauri::command]
+fn agent_running_apps() -> Vec<crate::modules::agent_adapters::RunningAppOption> {
+    crate::modules::agent_adapters::list_running_apps()
+}
+
+#[tauri::command]
+fn agent_integration_prompt() -> String {
+    crate::modules::agent_adapters::integration_prompt()
 }
 
 #[tauri::command]
@@ -1808,6 +1853,12 @@ fn main() {
             agent_hook_install,
             agent_hook_uninstall,
             agent_hook_test,
+            agent_adapters_list,
+            agent_adapter_save,
+            agent_adapter_delete,
+            agent_adapter_test,
+            agent_running_apps,
+            agent_integration_prompt,
             peek_app,
             ack_agent,
             stash_copy,

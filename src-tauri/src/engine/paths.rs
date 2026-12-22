@@ -72,6 +72,11 @@ pub fn signals_dir() -> PathBuf {
     data_dir().join("signals")
 }
 
+/// 声明式 Agent 适配器目录：`%APPDATA%\atoll\adapters\*.json`（热加载、零代码适配任意新 Agent）
+pub fn adapters_dir() -> PathBuf {
+    data_dir().join("adapters")
+}
+
 /// 和风天气 Ed25519 私钥（只留本机；绝不发给前端）
 pub fn qweather_key_file() -> PathBuf {
     data_dir().join("qweather-ed25519-private.pem")
