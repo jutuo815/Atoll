@@ -56,8 +56,9 @@ pub fn shots_dir() -> PathBuf {
     data_dir().join("shots")
 }
 
-pub fn quota_file() -> PathBuf {
-    data_dir().join("quota.json")
+/// 额度模块的账号文件：API Key 与可选的登录会话 cookie（不放 config.json）
+pub fn quota_accounts_file() -> PathBuf {
+    data_dir().join("quota-accounts.json")
 }
 
 /// 剪贴板中转站：自己的 SQLite + 文件副本（原文件删了中转站还在）
@@ -122,7 +123,7 @@ mod tests {
             holiday_dir(),
             index_dir(),
             shots_dir(),
-            quota_file(),
+            quota_accounts_file(),
             stash_dir(),
             signals_dir(),
             qweather_key_file(),
@@ -136,7 +137,7 @@ mod tests {
     #[test]
     fn file_names_are_stable() {
         // 这几个名字被文档和用户手改的文件引用，改名要连文档一起改
-        assert!(quota_file().ends_with("quota.json"));
+        assert!(quota_accounts_file().ends_with("quota-accounts.json"));
         assert!(config_file().ends_with("config.json"));
         assert!(log_file().ends_with("atoll-debug.log"));
         assert!(weather_cache_file().ends_with("weather-cache.json"));

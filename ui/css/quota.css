@@ -1,0 +1,189 @@
+/* ── 额度面板 + 设置页额度接入（V3.4）──────────────────────────
+ * 面板侧复用 app.css 既有的 .q-row / .q-name / .qbar / .pct / .q-note；
+ * 本文件只新增 stats / none / 重置 / 来源标签，以及设置页的接入卡片。
+ * 变量沿用 themes.css：--t1/--t2/--t3/--line/--divider/--hover/--st-wait/--st-err/--st-idle。
+ */
+
+/* ── 面板：stats 行（本地用量，不画假进度条）── */
+.q-row.q-stats {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  height: auto;
+  padding: 8px 0;
+}
+
+.q-stats-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.q-stats-head .q-name {
+  flex: 1 1 auto;
+  width: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.q-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+
+.q-stat-k {
+  font-size: 10.5px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-stat-v {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-src {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--t2);
+  background: var(--hover);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+/* ── 面板：none 行（不计额 / 暂无本地数据，灰色弱化）── */
+.q-row.q-none {
+  gap: 10px;
+  opacity: 0.72;
+}
+
+.q-row.q-none .q-name {
+  color: var(--t2);
+}
+
+.q-row.q-none .q-note {
+  color: var(--t3);
+}
+
+/* ── 面板：重置短文本（percent 行）── */
+.q-reset {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  color: var(--t3);
+  background: var(--hover);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── 设置页：额度接入卡片 ─────────────────────────────────── */
+.q-provider {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.q-provider + .q-provider {
+  margin-top: 10px;
+}
+
+.q-provider-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.q-provider-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--t1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-tag {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--t2);
+  background: var(--hover);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.q-tag.ok {
+  color: var(--st-idle);
+  border-color: color-mix(in srgb, var(--st-idle) 32%, transparent);
+  background: color-mix(in srgb, var(--st-idle) 10%, transparent);
+}
+
+.q-method {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+
+.q-method:first-of-type {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.q-method-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--t1);
+}
+
+.q-method-head b {
+  font-weight: 600;
+}
+
+.q-method .set-sub {
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.q-method .set-form {
+  gap: 8px;
+}
+
+.q-method .chips {
+  flex-wrap: wrap;
+  gap: 6px;
+}

@@ -122,16 +122,42 @@
       error: null,
       updated_at: nowMs,
       data: {
-        stub: true,
-        file: "quota.json",
         rows: [
-          { name: "Gemini 组", pct: 32, note: "58.3 / 3.85k · 12/31 重置", level: "" },
-          { name: "Claude 组", pct: 8, note: "8% · 3 小时后重置", level: "bad" },
-          { name: "Flow 积分", pct: 64, note: "1,050 · 12/26 重置", level: "" },
-          { name: "Copilot", pct: 22, note: "22% · 明天 09:00 重置", level: "warn" },
-          { name: "Colab 单位", pct: 48, note: "192 · 核查于 12/20", level: "off" },
+          {
+            app: "OpenCode",
+            name: "OpenCode",
+            kind: "stats",
+            note: "今日本地用量",
+            source: "本地会话",
+            items: [
+              { label: "今日 Token", value: "12.3 万" },
+              { label: "今日费用", value: "$0.42" },
+            ],
+          },
+          {
+            app: "Antigravity",
+            name: "Antigravity",
+            kind: "stats",
+            note: "近 7 天会话 18 轮",
+            source: "本地会话",
+            items: [
+              { label: "今日对话", value: "6 轮" },
+              { label: "本周会话", value: "18 个" },
+            ],
+          },
+          { app: "豆包", name: "豆包", kind: "none", note: "不计额" },
+          {
+            app: "Claude Code",
+            name: "Claude Code",
+            kind: "percent",
+            pct: 72,
+            level: "",
+            reset: "12/24",
+            note: "5h 窗口剩余",
+          },
         ],
-        source: "未接数据源（预览）",
+        active: ["OpenCode", "Antigravity", "豆包", "Claude Code"],
+        note: "",
       },
     },
     {
@@ -384,6 +410,44 @@
             current: "gpt-5-mini",
             note: "",
           };
+        if (cmd === "quota_providers")
+          return {
+            agents: [
+              {
+                app: "OpenCode",
+                name: "OpenCode",
+                installed: true,
+                active: true,
+                note: "本地 SQLite 用量统计",
+                methods: [
+                  {
+                    id: "openrouter",
+                    label: "OpenRouter API Key",
+                    type: "key",
+                    configured: false,
+                    placeholder: "sk-or-…",
+                    hint: "填一次 Key 即可查官方余额（可选）",
+                  },
+                  { id: "deepseek", label: "DeepSeek API Key", type: "key", configured: true, hint: "" },
+                ],
+              },
+              {
+                app: "Claude Code",
+                name: "Claude Code",
+                installed: true,
+                active: true,
+                note: "支持官网账号连接查询 5h / 7d 剩余额度",
+                methods: [
+                  { id: "claude", label: "Claude 账号", type: "login", configured: false, hint: "在官方窗口登录一次，只读保存会话态" },
+                ],
+              },
+              { app: "豆包", name: "豆包", installed: true, active: true, note: "不计额", methods: [] },
+            ],
+          };
+        if (cmd === "quota_set_key") return { ok: true };
+        if (cmd === "quota_connect") return { ok: true, provider: (args && args.app) || "" };
+        if (cmd === "quota_finish_connect") return { ok: true };
+        if (cmd === "quota_disconnect") return { ok: true };
         if (cmd === "dbg_log") {
           console.log(args && args.msg);
           return null;

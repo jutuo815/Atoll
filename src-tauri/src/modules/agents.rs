@@ -93,9 +93,14 @@ struct Signal {
     need_id: String,
     /// 单次任务耗时（毫秒）：来自上报的 duration_ms / started_at
     elapsed_ms: Option<u64>,
+    /// 信号文件距今多少秒（未过期才解析出来；留岛判断还要求它在短 TTL 内）
+    age_secs: u64,
 }
 
 const SIGNAL_TTL_DEFAULT: u64 = 300;
+/// 进程已退出时，只有 wait / err 这类「真需要用户注意」的信号才允许短暂留岛；
+/// 最多保留这么久（即使信号文件自己声明了更长的 ttl）。
+const SIGNAL_RETAIN_SECS: u64 = 300;
 
 fn parse_signal(app_hint: &str, v: &Value, age_secs: u64) -> Option<Signal> {
     let app = v
@@ -201,6 +206,7 @@ fn parse_signal(app_hint: &str, v: &Value, age_secs: u64) -> Option<Signal> {
         text,
         need_id,
         elapsed_ms,
+        age_secs,
     })
 }
 
@@ -282,9 +288,75 @@ pub fn clear_active_agents() {
     }
 }
 
-/// 上岛条件：进程在跑，或存在未过期且非 idle 的信号。
+/// 上岛条件：
+///   · 进程在跑（桌面型必须主进程在跑或有可见窗口）；
+///   · 或者存在**真正需要用户注意**的未过期信号（wait / err），且在短 TTL 内。
+///
+/// `done` / `idle` 信号绝不能把已经退出的程序强行留在岛上；`run` 信号也要求进程在跑
+/// （离线进程既不旋转也不占位）。
 fn should_show(is_up: bool, sig: Option<&Signal>) -> bool {
-    is_up || matches!(sig, Some(s) if s.state != "idle")
+    if is_up {
+        return true;
+    }
+    matches!(
+        sig,
+        Some(s) if matches!(s.state.as_str(), "wait" | "err") && s.age_secs <= SIGNAL_RETAIN_SECS
+    )
+}
+
+/// 桌面型 Agent 的上岛判定：主进程在跑，或者有可见窗口（例如终端里的 opencode）。
+/// 纯后台 crashpad / helper / connector / CLI 服务既不算主进程也匹配不到窗口。
+fn desktop_is_up(main_up: bool, window: Option<&str>) -> bool {
+    main_up || window.is_some()
+}
+
+/// 会话文件写入检测窗口：只有 8 秒内真的发生过写入，才算「正在干活」。
+const WRITE_WINDOW_MS: i64 = 8_000;
+
+/// 本地会话/数据库文件的「真实写入」跟踪器。
+///
+/// 每一轮用文件的 (size, mtime_ms) 签名对比上一轮：
+///   · 只有签名**变化**（真的写入了）才刷新 `last_change_ms`；
+///   · 首次看到的文件以它自己的 mtime 为准（8 秒内刚写过的才算，几分钟前聊过天的不算）；
+///   · 距离最后一次写入超过 8 秒没有任何新变化 → 立刻回落为待命（idle）。
+///
+/// 这是「8 秒内 mtime/size 是否递增」的事实判断，不是用 CPU 占用去猜。
+#[derive(Clone, Debug, Default)]
+struct WriteWatch {
+    last_sig: Option<FileSig>,
+    last_change_ms: Option<i64>,
+}
+
+impl WriteWatch {
+    /// 观察一次签名；返回此刻是否仍在 8 秒写入窗口内。
+    fn observe(&mut self, sig: FileSig, mtime_ms: i64, now_ms: i64) -> bool {
+        let changed = match self.last_sig {
+            Some(prev) => prev != sig,
+            None => true,
+        };
+        self.last_sig = Some(sig);
+        if changed {
+            // mtime 是写入的真实时间；极端情况下 mtime 比当前钟快就夹到 now
+            self.last_change_ms = Some(mtime_ms.min(now_ms));
+        }
+        self.is_fresh(now_ms)
+    }
+
+    /// 不改变状态地看当前是否仍处于 8 秒写入窗口内
+    fn is_fresh(&self, now_ms: i64) -> bool {
+        self.last_change_ms
+            .map(|t| now_ms >= t && now_ms - t <= WRITE_WINDOW_MS)
+            .unwrap_or(false)
+    }
+}
+
+/// 只认事实的「正在干活」判定：
+///   · 主动信号 `state == "run"` 且进程在跑；
+///   · 或本地会话在 8 秒内真实写入且进程在跑（`adapter_run`）。
+///
+/// 高 CPU 占用、常驻后台、几分钟前聊过天都不是工作信号，一律回落为待命。
+fn is_busy(is_up: bool, sig_run: bool, adapter_run: bool) -> bool {
+    is_up && (sig_run || adapter_run)
 }
 
 #[derive(Clone, Debug)]
@@ -325,10 +397,23 @@ fn human_ago(ms: i64) -> String {
 }
 
 type OcKey = (FileSig, FileSig, FileSig);
-type OcCache = std::sync::OnceLock<Mutex<Option<(OcKey, Option<AdapterInfo>)>>>;
+
+#[derive(Clone, Debug)]
+struct OcBase {
+    title: String,
+    tb: i64,
+    ti: i64,
+    outcome: String,
+    /// 最近一条消息的 time_updated / time_created（毫秒时间戳）
+    last_write_ms: i64,
+    last_t: i64,
+}
 
 /// OpenCode：只读打开 `~/.local/share/opencode/opencode.db`（WAL 库），看最近一个会话。
-/// db / -wal / -shm 的 size+mtime 没变时直接复用上次结果，避免每轮全表查询。
+/// db / -wal / -shm 的 size+mtime 没变时直接复用上次查询，避免每轮全表扫描。
+///
+/// 「正在跑」只认事实：最近一条消息或 DB/WAL 的写入时间在 **8 秒内**。
+/// 旧的 `time_busy > time_idle` 会被历史会话拖住 6 小时，早已废除。
 fn opencode_info() -> Option<AdapterInfo> {
     let home = std::env::var("USERPROFILE").ok()?;
     let db = std::path::PathBuf::from(home)
@@ -344,23 +429,74 @@ fn opencode_info() -> Option<AdapterInfo> {
         file_sig(&db.with_file_name("opencode.db-wal")),
         file_sig(&db.with_file_name("opencode.db-shm")),
     );
+    type OcCache = std::sync::OnceLock<Mutex<Option<(OcKey, OcBase)>>>;
     static CACHE: OcCache = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut base = None;
     if let Ok(g) = cache.lock() {
-        if let Some((k, info)) = g.as_ref() {
+        if let Some((k, b)) = g.as_ref() {
             if *k == key {
-                return info.clone();
+                base = Some(b.clone());
             }
         }
     }
-    let info = opencode_query(&db);
-    if let Ok(mut g) = cache.lock() {
-        *g = Some((key, info.clone()));
+    let base = match base {
+        Some(b) => b,
+        None => {
+            let b = opencode_query(&db)?;
+            if let Ok(mut g) = cache.lock() {
+                *g = Some((key, b.clone()));
+            }
+            b
+        }
+    };
+
+    let now = crate::engine::clock::unix_ms();
+    // 最新写入时间：库内最近一条消息的时间，或 DB / WAL 文件 mtime（取最大）
+    let db_ms = key.0 .1 as i64;
+    let wal_ms = key.1 .1 as i64;
+    let last_write = base.last_write_ms.max(db_ms).max(wal_ms);
+    let write_recent = last_write > 0 && now >= last_write && now - last_write <= WRITE_WINDOW_MS;
+
+    if write_recent {
+        return Some(AdapterInfo {
+            state: Some("run"),
+            activity: if base.title.is_empty() {
+                "正在跑".into()
+            } else {
+                clip(&base.title, 30)
+            },
+            when: human_ago(last_write),
+        });
     }
-    info
+    if base.outcome == "succeeded" && base.ti > 0 && now.saturating_sub(base.ti) < 15 * 60_000 {
+        return Some(AdapterInfo {
+            state: None,
+            activity: if base.title.is_empty() {
+                "做完了".into()
+            } else {
+                format!("做完了 · {}", clip(&base.title, 26))
+            },
+            when: human_ago(base.ti),
+        });
+    }
+    // 不在跑也不算「刚做完」：能读到的只有最近活动时间
+    if base.ti > 0 || base.tb > 0 {
+        let last_t = base.ti.max(base.tb).max(base.last_t);
+        return Some(AdapterInfo {
+            state: None,
+            activity: if base.title.is_empty() {
+                "OpenCode".into()
+            } else {
+                clip(&base.title, 30)
+            },
+            when: format!("最近活动 {}", human_ago(last_t)),
+        });
+    }
+    None
 }
 
-fn opencode_query(db: &std::path::Path) -> Option<AdapterInfo> {
+fn opencode_query(db: &std::path::Path) -> Option<OcBase> {
     let conn = rusqlite::Connection::open_with_flags(
         db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -375,117 +511,160 @@ fn opencode_query(db: &std::path::Path) -> Option<AdapterInfo> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .ok()?;
-    // 最近一条消息的类型与时间（'assistant' = 还在产出；'idle' = 收尾）
-    let last: Option<(String, i64)> = conn
+    // 最近一条消息的类型与写入时间（time_updated 在流式产出期间会持续刷新）
+    let last: Option<(String, i64, i64)> = conn
         .query_row(
-            "SELECT COALESCE(type,''), COALESCE(time_created,0) FROM session_message
-             WHERE session_id = ?1 ORDER BY time_created DESC LIMIT 1",
+            "SELECT COALESCE(type,''), COALESCE(time_created,0), COALESCE(time_updated,0) FROM session_message
+             WHERE session_id = ?1 ORDER BY COALESCE(time_updated, time_created) DESC LIMIT 1",
             rusqlite::params![id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok();
-    let now = crate::engine::clock::unix_ms();
-    let title = title.trim().trim_end_matches([' ', '-']).to_string();
-    let busy_now = tb > ti && now.saturating_sub(tb.max(1)) < 6 * 3_600_000;
-    if busy_now {
-        let last_t = last.as_ref().map(|x| x.1).unwrap_or(tb).max(tb);
-        return Some(AdapterInfo {
-            state: Some("run"),
-            activity: if title.is_empty() { "正在跑".into() } else { clip(&title, 30) },
-            when: human_ago(last_t),
-        });
-    }
-    if outcome == "succeeded" && ti > 0 && now.saturating_sub(ti) < 15 * 60_000 {
-        return Some(AdapterInfo {
-            state: None,
-            activity: if title.is_empty() {
-                "做完了".into()
-            } else {
-                format!("做完了 · {}", clip(&title, 26))
-            },
-            when: human_ago(ti),
-        });
-    }
-    // 不在跑也不算「刚做完」：能读到的只有最近活动时间
-    if ti > 0 || tb > 0 {
-        let last_t = ti.max(tb).max(last.as_ref().map(|x| x.1).unwrap_or(0));
-        return Some(AdapterInfo {
-            state: None,
-            activity: if title.is_empty() { "OpenCode".into() } else { clip(&title, 30) },
-            when: format!("最近活动 {}", human_ago(last_t)),
-        });
-    }
-    None
+    let (last_write_ms, last_t) = last
+        .as_ref()
+        .map(|x| (x.1.max(x.2), x.1.max(x.2)))
+        .unwrap_or((0, 0));
+    Some(OcBase {
+        title: title.trim().trim_end_matches([' ', '-']).to_string(),
+        tb,
+        ti,
+        outcome,
+        last_write_ms,
+        last_t,
+    })
 }
 
-/// Antigravity：看 `~/.gemini/antigravity/conversations/*.db` 的最新修改时间 + annotations 里的标题。
-/// 缓存键包含最新会话文件与 annotations 的 size+mtime；未变化时不再重复读 pbtxt。
-fn antigravity_info() -> Option<AdapterInfo> {
-    let home = std::env::var("USERPROFILE").ok()?;
-    let base = std::path::PathBuf::from(home).join(".gemini").join("antigravity");
+/// 扫描 Antigravity 的工作写入源，返回
+/// `(最新会话 id, 最新会话 mtime 毫秒, 合并后的 (总字节数, 最新 mtime 毫秒), 合并最新 mtime 毫秒)`。
+///
+/// 写入源：`conversations/*.db` 与 `brain/<id>/.system_generated/logs/transcript.jsonl`。
+/// 签名里同时包含总大小和最新 mtime，任何一处真实写入（mtime 或大小递增）都会改变签名。
+fn antigravity_scan(base: &std::path::Path) -> Option<(String, i64, FileSig, i64)> {
     let conv = base.join("conversations");
     let rd = std::fs::read_dir(&conv).ok()?;
-    let mut latest: Option<(String, std::time::SystemTime)> = None;
+    let mut latest: Option<(String, i64)> = None;
+    let mut sum_len: u64 = 0;
+    let mut max_mtime: i64 = 0;
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("db") {
             continue;
         }
-        let Ok(md) = e.metadata() else { continue };
-        let Ok(mt) = md.modified() else { continue };
-        let id = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        if latest.as_ref().map(|(_, t)| mt > *t).unwrap_or(true) {
-            latest = Some((id, mt));
+        let (len, mtime) = file_sig(&p);
+        if len == 0 && mtime == 0 {
+            continue;
+        }
+        sum_len = sum_len.wrapping_add(len);
+        max_mtime = max_mtime.max(mtime as i64);
+        let id = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if latest.as_ref().map(|(_, t)| mtime as i64 > *t).unwrap_or(true) {
+            latest = Some((id, mtime as i64));
         }
     }
-    let (id, mt) = latest?;
-    let ms = mt
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let (id, latest_ms) = latest?;
+    if let Ok(brain) = std::fs::read_dir(base.join("brain")) {
+        for b in brain.flatten() {
+            let t = b
+                .path()
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            let (len, mtime) = file_sig(&t);
+            if len == 0 && mtime == 0 {
+                continue;
+            }
+            sum_len = sum_len.wrapping_add(len);
+            max_mtime = max_mtime.max(mtime as i64);
+        }
+    }
+    Some((id, latest_ms, (sum_len, max_mtime as u64), max_mtime))
+}
+
+/// Antigravity：看 `~/.gemini/antigravity/conversations/*.db` 与 `brain/.../transcript.jsonl`。
+///
+/// 「正在跑」只认事实：这些文件的 (size, mtime) 签名相对上一轮**真的递增**，且距离最后写入
+/// 不超过 8 秒。几分钟前聊过天不会一直算 run；停写超过 8 秒立刻回落为待命。
+fn antigravity_info() -> Option<AdapterInfo> {
+    let home = std::env::var("USERPROFILE").ok()?;
+    let base = std::path::PathBuf::from(home).join(".gemini").join("antigravity");
+    let (id, latest_ms, sig, mtime_ms) = antigravity_scan(&base)?;
+    let now = crate::engine::clock::unix_ms();
+
+    static WATCH: std::sync::OnceLock<Mutex<WriteWatch>> = std::sync::OnceLock::new();
+    let writing = WATCH
+        .get_or_init(|| Mutex::new(WriteWatch::default()))
+        .lock()
+        .map(|mut w| w.observe(sig, mtime_ms, now))
+        .unwrap_or(false);
+
     let ann = base.join("annotations").join(format!("{id}.pbtxt"));
     type AgKey = (String, i64, FileSig);
-    type AgCache = std::sync::OnceLock<Mutex<Option<(AgKey, AdapterInfo)>>>;
-    let key: AgKey = (id.clone(), ms, file_sig(&ann));
+    type AgCache = std::sync::OnceLock<Mutex<Option<(AgKey, String)>>>;
+    let key: AgKey = (id.clone(), latest_ms, file_sig(&ann));
     static CACHE: AgCache = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut title: Option<String> = None;
     if let Ok(g) = cache.lock() {
-        if let Some((k, info)) = g.as_ref() {
+        if let Some((k, t)) = g.as_ref() {
             if *k == key {
-                return Some(info.clone());
+                title = Some(t.clone());
             }
         }
     }
-    let mut title = String::new();
-    if let Ok(txt) = std::fs::read_to_string(&ann) {
-        if let Some(pos) = txt.find("title:\"") {
-            let rest = &txt[pos + 7..];
-            let mut out = String::new();
-            let mut esc = false;
-            for c in rest.chars() {
-                if esc {
-                    out.push(c);
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == '"' {
-                    break;
-                } else {
-                    out.push(c);
+    let title = match title {
+        Some(t) => t,
+        None => {
+            let mut t = String::new();
+            if let Ok(txt) = std::fs::read_to_string(&ann) {
+                if let Some(pos) = txt.find("title:\"") {
+                    let rest = &txt[pos + 7..];
+                    let mut out = String::new();
+                    let mut esc = false;
+                    for c in rest.chars() {
+                        if esc {
+                            out.push(c);
+                            esc = false;
+                        } else if c == '\\' {
+                            esc = true;
+                        } else if c == '"' {
+                            break;
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                    t = out.trim().to_string();
                 }
             }
-            title = out.trim().to_string();
+            if let Ok(mut g) = cache.lock() {
+                *g = Some((key, t.clone()));
+            }
+            t
         }
-    }
-    let info = AdapterInfo {
-        state: None,
-        activity: if title.is_empty() { "Antigravity".into() } else { clip(&title, 30) },
-        when: format!("最近活动 {}", human_ago(ms)),
     };
-    if let Ok(mut g) = cache.lock() {
-        *g = Some((key, info.clone()));
+
+    if writing {
+        return Some(AdapterInfo {
+            state: Some("run"),
+            activity: if title.is_empty() {
+                "正在跑".into()
+            } else {
+                clip(&title, 30)
+            },
+            when: "刚刚".into(),
+        });
     }
-    Some(info)
+    Some(AdapterInfo {
+        state: None,
+        activity: if title.is_empty() {
+            "Antigravity".into()
+        } else {
+            clip(&title, 30)
+        },
+        when: format!("最近活动 {}", human_ago(latest_ms)),
+    })
 }
 
 impl Module for Agents {
@@ -532,7 +711,7 @@ impl Module for Agents {
             .clone();
 
         // 只看读得到的事实：进程在不在、有没有窗口、窗口标题是什么。
-        // 一轮快照把所有应用一起采（进程表/窗口表各只扫一遍，CPU 基线不 sleep）。
+        // 一轮快照把所有应用一起采（进程表/窗口表各只扫一遍，不做 CPU 采样）。
         let mut keys: Vec<String> = Vec::new();
         for s in &srcs {
             for k in s.process_keys() {
@@ -555,7 +734,6 @@ impl Module for Agents {
                 for key in s.process_keys() {
                     if let Some(p) = probes.get(&key) {
                         merged.running |= p.running;
-                        merged.busy_pct = merged.busy_pct.max(p.busy_pct);
                         if merged.window.is_none()
                             || p.window.as_ref().map(|w| w.chars().count()).unwrap_or(0)
                                 > merged.window.as_ref().map(|w| w.chars().count()).unwrap_or(0)
@@ -566,13 +744,27 @@ impl Module for Agents {
                 }
                 merged
             };
-            let is_up = probe.running;
-            // 只保留正在运行或有未过期活跃信号的 Agent；离线灰行不上岛
+            // 桌面型 Agent（OpenCode / Antigravity / 豆包 / Cursor / Gemini / Muse）：
+            // 只认主进程在跑，或有可见窗口（如终端里打开的 opencode）；纯后台 CLI 服务 / helper 不算。
+            let is_up = if s.desktop {
+                let main_up = s
+                    .main_keys()
+                    .iter()
+                    .any(|k| probes.get(k).map(|p| p.running).unwrap_or(false));
+                desktop_is_up(main_up, probe.window.as_deref())
+            } else {
+                probe.running
+            };
+            // 只保留正在运行、或存在需要用户注意的未过期信号（wait/err）的 Agent；
+            // done / idle 信号不会把已退出的程序留在岛上。
             let sig = signals.iter().find(|sg| sg.app == s.app);
             if !should_show(is_up, sig) {
                 continue;
             }
-            let sig_active = sig.map(|x| x.state != "idle").unwrap_or(false);
+            let sig_run = sig.map(|x| x.state == "run").unwrap_or(false);
+            let sig_err = sig.map(|x| x.state == "err").unwrap_or(false);
+            // 离线时还能算「在线」的只有 wait / err 这类需要人看一眼的信号
+            let sig_active = matches!(sig.map(|x| x.state.as_str()), Some("wait") | Some("err"));
             if is_up {
                 running += 1;
             }
@@ -600,9 +792,10 @@ impl Module for Agents {
             let is_acked = !need_id.is_empty() && acked.contains(&need_id);
             let needs_action = !need_id.is_empty() && !is_acked;
 
-            // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::probe_apps），或信号说 run
-            let sig_run = sig.map(|x| x.state == "run").unwrap_or(false);
-            let sig_err = sig.map(|x| x.state == "err").unwrap_or(false);
+            // 「真在干活」只认事实：
+            //   · 主动信号桥接上报 state == run，且进程在跑、信号未过期；
+            //   · 或本地会话数据源在 8 秒内有真实写入（OpenCode DB / Antigravity 会话文件）。
+            // CPU 占用不再参与判定——Electron 应用空闲挂机也会吃 CPU。
 
             // 外部信号优先；没有信号时用本地真实数据源（OpenCode 库 / Antigravity 会话）
             let adapter = match s.app {
@@ -623,9 +816,8 @@ impl Module for Agents {
                     }
                 }
             }
-            let busy = adapter_state == Some("run")
-                || sig_run
-                || (is_up && probe.busy_pct >= crate::engine::activate::BUSY_PCT);
+            let adapter_run = adapter_state == Some("run");
+            let busy = is_busy(is_up, sig_run, adapter_run);
 
             if needs_action {
                 activity = need_text.clone();
@@ -772,7 +964,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filter_keeps_running_or_active_signal_only() {
+    fn filter_keeps_running_or_attention_signal_only() {
         assert!(should_show(true, None), "进程在跑要上岛");
         assert!(!should_show(false, None), "没进程没信号不上岛");
         let mut sig = Signal {
@@ -781,15 +973,76 @@ mod tests {
             text: "等你确认".into(),
             need_id: "sig:1".into(),
             elapsed_ms: None,
+            age_secs: 1,
         };
         assert!(should_show(false, Some(&sig)), "wait 信号上岛");
         sig.state = "run".into();
-        assert!(should_show(false, Some(&sig)), "run 信号上岛");
+        assert!(!should_show(false, Some(&sig)), "run 信号不能把离线进程留在岛上");
         sig.state = "err".into();
         assert!(should_show(false, Some(&sig)), "err 信号上岛");
         sig.state = "idle".into();
         assert!(!should_show(false, Some(&sig)), "idle 不算活跃信号");
+        sig.state = "done".into();
+        assert!(!should_show(false, Some(&sig)), "done 绝不强留已退出的程序");
         assert!(should_show(true, Some(&sig)), "进程在跑仍要上岛");
+        // wait / err 只有「短 TTL 内」才允许离线留岛
+        sig.state = "wait".into();
+        sig.age_secs = SIGNAL_RETAIN_SECS;
+        assert!(should_show(false, Some(&sig)));
+        sig.age_secs = SIGNAL_RETAIN_SECS + 1;
+        assert!(!should_show(false, Some(&sig)), "超过短 TTL 的旧 wait 不许强留");
+    }
+
+    #[test]
+    fn antigravity_write_watch_runs_only_while_writes_are_fresh() {
+        let m = |x: i64| x as u64;
+        // 几分钟前写过、现在早已停写：首次观察也不能判 run
+        let mut old = WriteWatch::default();
+        let t = 1_800_000_000_000i64;
+        assert!(
+            !old.observe((1000, m(t - 180_000)), t - 180_000, t),
+            "3 分钟前的旧文件不算在写"
+        );
+
+        // mtime/size 刚递增 → run；保持 8 秒；停写超过 8 秒自动回落 idle
+        let mut w = WriteWatch::default();
+        assert!(w.observe((1000, m(t)), t, t), "8 秒内刚写入 → run");
+        assert!(w.observe((1000, m(t)), t, t + 7_999), "未到 8 秒仍算在写");
+        assert!(
+            !w.observe((1000, m(t)), t, t + 8_001),
+            "停写超过 8 秒自动回落"
+        );
+        // 再次真实写入（size 递增、mtime 递增）→ 重新进入 run
+        assert!(w.observe((1400, m(t + 9_000)), t + 9_000, t + 9_000));
+
+        // 仅在上一轮签名的 mtime/size 递增时刷新写入时间
+        let mut w2 = WriteWatch::default();
+        assert!(w2.observe((10, m(t)), t, t));
+        assert!(
+            !w2.observe((10, m(t)), t, t + 20_000),
+            "签名没变 → 不刷新"
+        );
+        assert!(
+            w2.observe((11, m(t + 20_000)), t + 20_000, t + 20_000),
+            "size 递增 → 新写入"
+        );
+    }
+
+    #[test]
+    fn high_cpu_without_signal_or_write_is_idle() {
+        // CPU 占用不再是判忙输入：进程在跑（哪怕 CPU 100%）、没有 run 信号、
+        // 本地会话也没有 8 秒内写入 → 必须 idle（待命），不是 run。
+        assert!(!is_busy(true, false, false));
+        assert!(is_busy(true, false, true), "本地会话 8 秒内真实写入 → run");
+        assert!(is_busy(true, true, false), "信号 run 且进程在跑 → run");
+        assert!(!is_busy(false, true, true), "进程没跑，再强的信号/写入也不转");
+    }
+
+    #[test]
+    fn desktop_up_requires_main_process_or_visible_window() {
+        assert!(desktop_is_up(true, None));
+        assert!(desktop_is_up(false, Some("opencode")));
+        assert!(!desktop_is_up(false, None), "只有后台 CLI 服务在跑不算上岛");
     }
 
     #[test]

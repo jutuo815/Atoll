@@ -19,7 +19,7 @@
   function toneOf(r) {
     if (r.needs_action) return "wait";
     if (r.state === "err") return "err";
-    if (r.state === "run") return "run"; // Rust 端按 CPU + 滞回判定的「真在跑」
+    if (r.state === "run") return "run";
     return "";
   }
 
@@ -53,11 +53,18 @@
     if (r.state === "err") {
       return `${r.app} ${r.activity || "出错了"}`;
     }
-    // 本地数据源（OpenCode / Antigravity / 信号）给的「做完了 · xxx」「最近活动 x 分钟前」
-    const a = String(r.activity || "");
-    if (a.startsWith("做完了") || a.startsWith("最近活动") || a.startsWith("用时")) return `${r.app} ${a}`;
     if (!r.online && !r.running) return `${r.app} 没在运行`;
-    return `${r.app} · ${r.activity || "在跑"}`;
+    // 在线但没有真实工作信号：稳态显示待命，环礁静止、豆薄荷绿
+    return `${r.app} · 在线 · 待命`;
+  }
+
+  /** 面板 .st 文案：名字列已有 app，这里只放状态半句 */
+  function stText(r) {
+    if (r.needs_action) return r.activity || r.need_text || "等你处理";
+    if (r.state === "run") return r.activity || "正在跑";
+    if (r.state === "err") return r.activity || "出错了";
+    if (!r.online && !r.running) return "没在运行";
+    return "在线 · 待命";
   }
 
   function rowsOf(data) {
@@ -90,7 +97,7 @@
         )}" data-state="${I.esc(r.state || "")}" title="${I.esc(rowTitle(r))}">
           ${I.agentBadge(r)}
           <span class="name">${I.esc(r.app)}</span>
-          <span class="st">${I.esc(r.activity || "")}</span>
+          <span class="st">${I.esc(stText(r))}</span>
           <span class="grow"></span>
           ${when}
           ${tailHtml(r)}
@@ -114,11 +121,20 @@
     if (badge) {
       const wantBadge = badgeClass(r);
       if (badge.className !== wantBadge) badge.className = wantBadge;
+      // 复用旋转层：只切 .agb-ring 的 src 到对应状态豆色图，节点不销毁、动画不重启
+      const ring = badge.querySelector(":scope > .agb-ring");
+      if (ring) {
+        const src = I.agentRingSrc(toneOf(r), isOff(r));
+        if (ring.dataset.ring !== src) {
+          ring.dataset.ring = src;
+          ring.src = src;
+        }
+      }
     }
     const name = node.querySelector(":scope > .name");
     if (name && name.textContent !== r.app) name.textContent = r.app;
     const st = node.querySelector(":scope > .st");
-    if (st && st.textContent !== (r.activity || "")) st.textContent = r.activity || "";
+    if (st && st.textContent !== stText(r)) st.textContent = stText(r);
     const more = node.querySelector(":scope > .row-more");
     let tm = node.querySelector(":scope > .tm");
     if (r.when) {
@@ -253,7 +269,7 @@
     if (dot.title !== title) dot.title = title;
   }
 
-  /** 长条刷新：按 data-agent 复用 .agb 节点与正在旋转的 <svg>，只改属性/文字 */
+  /** 长条刷新：按 data-agent 复用 .agb 节点与正在旋转的 .agb-ring <img>，只改属性/文字/ring src */
   function syncBar(bi, data) {
     const rows = rowsOf(data);
     const agbs = bi.querySelector(":scope > .agbs");
@@ -321,6 +337,15 @@
         box.appendChild(badge);
       } else {
         setClassIfChanged(badge, `agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}`);
+        // 复用旋转层：只切 .agb-ring 的 src 到对应状态豆色图，<img> 不销毁、匀速动画不重启
+        const ring = badge.querySelector(":scope > .agb-ring");
+        if (ring) {
+          const src = I.agentRingSrc(toneOf(r), isOff(r));
+          if (ring.dataset.ring !== src) {
+            ring.dataset.ring = src;
+            ring.src = src;
+          }
+        }
       }
       const title = msgOf(r);
       if (badge.title !== title) badge.title = title;

@@ -16,10 +16,13 @@ use std::path::{Path, PathBuf};
 pub struct Source {
     pub app: &'static str,
     pub letter: &'static str,
-    /// 进程名（小写、不带 .exe）前缀；应用在跑就能定位到真实 exe
+    /// 进程名（小写、不带 .exe 前缀）；应用在跑就能定位到真实 exe
     pub process: Option<&'static str>,
     /// 额外进程名（Electron 子进程 / CLI 启动器等），匹配时与 process 一并尝试
     pub aliases: &'static [&'static str],
+    /// 桌面型应用：上网判定只认主进程（`process`）或可见窗口，图标也只从主程序提取，
+    /// 绝不因为常驻后台的 CLI / helper 进程而上岛或把徽章换成别的图标
+    pub desktop: bool,
     /// 没在跑时的已知安装位置
     pub exe: Option<String>,
     /// 商店包目录（含 Assets），exe 定位不到时的兜底
@@ -41,6 +44,24 @@ impl Source {
         }
         out
     }
+
+    /// 主进程名（仅 `process`，不含别名）。桌面型应用「算不算在跑」以它为准。
+    pub fn main_keys(&self) -> Vec<String> {
+        self.process
+            .into_iter()
+            .map(|k| k.trim().trim_end_matches(".exe").to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect()
+    }
+
+    /// 提取徽章图标时允许查看的进程名：桌面型只看主程序，CLI 型可以看别名
+    pub fn icon_keys(&self) -> Vec<String> {
+        if self.desktop {
+            self.main_keys()
+        } else {
+            self.process_keys()
+        }
+    }
 }
 
 /// 已知应用表。加新 Agent 就在这儿加一行；全都找不到也不算错，退字母。
@@ -54,14 +75,18 @@ pub fn known() -> Vec<Source> {
             letter: "A",
             process: Some("antigravity"),
             aliases: &[],
+            desktop: true,
             exe: Some(format!("{la}\\Programs\\antigravity\\Antigravity.exe")),
             package_dir: None,
         },
         Source {
             app: "OpenCode",
             letter: "O",
+            // 主进程锁定 opencode-desktop；"opencode" 只作为「有可见窗口的终端进程」别名。
+            // 绝不包含 opencode-cli：它是桌面端退出后仍常驻的 serve --service 后台服务。
             process: Some("opencode-desktop"),
-            aliases: &["opencode", "opencode-cli"],
+            aliases: &["opencode"],
+            desktop: true,
             exe: Some(format!(
                 "{la}\\Programs\\ai.opencode.desktop\\opencode-desktop.exe"
             )),
@@ -72,6 +97,7 @@ pub fn known() -> Vec<Source> {
             letter: "G",
             process: Some("gemini"),
             aliases: &["gemini-cli"],
+            desktop: true,
             exe: None,
             package_dir: Some(format!("{pf}\\WindowsApps\\Google.Gemini")),
         },
@@ -80,6 +106,7 @@ pub fn known() -> Vec<Source> {
             letter: "M",
             process: Some("muse"),
             aliases: &[],
+            desktop: true,
             exe: None,
             package_dir: Some(format!("{pf}\\WindowsApps\\Facebook.Muse_8xx8rvfyw5nnt")),
         },
@@ -88,6 +115,7 @@ pub fn known() -> Vec<Source> {
             letter: "豆",
             process: Some("doubao"),
             aliases: &[],
+            desktop: true,
             exe: Some(format!("{la}\\Doubao\\Application\\app\\Doubao.exe")),
             package_dir: None,
         },
@@ -97,6 +125,7 @@ pub fn known() -> Vec<Source> {
             letter: "C",
             process: Some("claude"),
             aliases: &["claude-code"],
+            desktop: false,
             exe: Some(format!("{la}\\AnthropicClaude\\claude.exe")),
             package_dir: None,
         },
@@ -105,6 +134,7 @@ pub fn known() -> Vec<Source> {
             letter: "R",
             process: Some("cursor"),
             aliases: &[],
+            desktop: true,
             exe: Some(format!("{la}\\Programs\\cursor\\Cursor.exe")),
             package_dir: None,
         },
@@ -113,6 +143,7 @@ pub fn known() -> Vec<Source> {
             letter: "X",
             process: Some("codex"),
             aliases: &["codex-cli"],
+            desktop: false,
             exe: Some(format!("{la}\\Programs\\codex\\Codex.exe")),
             package_dir: None,
         },
@@ -144,8 +175,8 @@ fn data_url_of(png_bytes: &[u8]) -> String {
 
 /// 取某个应用的图标 data URL；取不到就 None（前端退字母）
 pub fn icon_data_url(src: &Source) -> Option<String> {
-    // 1. 正在跑的进程：真实 exe 路径（兼容 Electron 子进程 / CLI 别名）
-    for key in src.process_keys() {
+    // 1. 正在跑的进程：真实 exe 路径（桌面型只看主程序，绝不被 CLI / helper 换图）
+    for key in src.icon_keys() {
         let Some(exe) = exe_of_running(&key) else {
             continue;
         };
@@ -298,7 +329,7 @@ fn exe_of_running(key: &str) -> Option<PathBuf> {
         let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
         let stem = name.trim_end_matches(".exe");
 
-        if stem == key || stem.starts_with(&key) {
+        if crate::engine::activate::stem_matches(stem, &key) {
             if let Ok(h) = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -675,15 +706,34 @@ mod tests {
     }
 
     #[test]
-    fn multi_process_aliases_cover_cli_and_desktop() {
+    fn opencode_excludes_background_cli_from_online_and_icon_sources() {
         let all = known();
         let oc = all.iter().find(|s| s.app == "OpenCode").unwrap();
         let keys = oc.process_keys();
         assert!(keys.contains(&"opencode-desktop".to_string()));
-        assert!(keys.contains(&"opencode-cli".to_string()));
-        assert!(keys.contains(&"opencode".to_string()));
+        assert!(keys.contains(&"opencode".to_string()), "有可见窗口的 opencode 终端仍可作为别名");
+        assert!(!keys.contains(&"opencode-cli".to_string()), "后台 serve --service 不能作为上岛依据");
+        // 桌面型：主进程只有 opencode-desktop，图标只从它（或安装路径 exe）抽，绝不回退 CLI
+        assert_eq!(oc.main_keys(), vec!["opencode-desktop".to_string()]);
+        assert_eq!(oc.icon_keys(), vec!["opencode-desktop".to_string()]);
+        assert!(oc.desktop);
+
+        // "opencode" 别名按分隔符匹配也不会命中 opencode-cli
+        assert!(!crate::engine::activate::stem_matches("opencode-cli.exe", "opencode"));
+        assert!(crate::engine::activate::stem_matches("opencode-desktop.exe", "opencode-desktop"));
+
         let claude = all.iter().find(|s| s.app == "Claude Code").unwrap();
         assert!(claude.process_keys().iter().any(|k| k == "claude-code"));
+        assert!(!claude.desktop, "CLI 型 Agent 多种进程名都算");
+    }
+
+    #[test]
+    fn desktop_agents_lock_icon_source_to_main_process() {
+        for s in known().iter().filter(|s| s.desktop) {
+            let mains = s.main_keys();
+            assert_eq!(mains.len(), 1, "{} 必须有且只有一个主进程名", s.app);
+            assert_eq!(s.icon_keys(), mains, "{} 的图标来源只能看主进程", s.app);
+        }
     }
 
     #[test]

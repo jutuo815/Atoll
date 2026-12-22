@@ -1087,6 +1087,55 @@ fn weather_refresh(state: State<'_, AtollState>) -> Result<String, String> {
     Ok("已触发天气刷新（缓存未过期不会重复请求）".into())
 }
 
+// ── 额度引擎（§4）─────────────────────────────────────────────────────────────
+
+/// 设置页：列出本机已装 / 上岛的 Agent 及其可接入方式（Key / 登录）
+#[tauri::command]
+fn quota_providers(_state: State<'_, AtollState>) -> serde_json::Value {
+    crate::modules::quota::providers_value()
+}
+
+/// 保存 / 删除 API Key（provider 仅 openrouter / deepseek / siliconflow；空串删除）
+#[tauri::command]
+fn quota_set_key(
+    state: State<'_, AtollState>,
+    provider: String,
+    key: String,
+) -> Result<serde_json::Value, String> {
+    crate::modules::quota::set_key_command(&provider, &key)?;
+    state.registry.refresh("quota");
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 打开官方登录窗（Claude / ChatGPT / Cursor），收割 cookie 前由用户在页内登录
+#[tauri::command]
+fn quota_connect(handle: tauri::AppHandle, app: String) -> Result<serde_json::Value, String> {
+    crate::modules::quota::connect(&handle, &app)
+}
+
+/// 收割登录窗 cookie 落盘、关窗、刷新额度
+#[tauri::command]
+fn quota_finish_connect(
+    handle: tauri::AppHandle,
+    state: State<'_, AtollState>,
+    app: String,
+) -> Result<serde_json::Value, String> {
+    crate::modules::quota::finish_connect(&handle, &app)?;
+    state.registry.refresh("quota");
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 断开某个 provider：清 Key 或清登录会话
+#[tauri::command]
+fn quota_disconnect(
+    state: State<'_, AtollState>,
+    provider: String,
+) -> Result<serde_json::Value, String> {
+    crate::modules::quota::disconnect(&provider)?;
+    state.registry.refresh("quota");
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 /// 和风天气：GeoAPI 城市搜索
 #[tauri::command]
 async fn qweather_search(
@@ -1521,7 +1570,6 @@ fn onboarding_scan() -> Vec<serde_json::Value> {
                 for key in s.process_keys() {
                     if let Some(p) = probes.get(&key) {
                         merged.running |= p.running;
-                        merged.busy_pct = merged.busy_pct.max(p.busy_pct);
                         if merged.window.is_none() {
                             merged.window = p.window.clone();
                         }
@@ -1735,6 +1783,11 @@ fn main() {
             qweather_search,
             weather_quota,
             weather_refresh,
+            quota_providers,
+            quota_set_key,
+            quota_connect,
+            quota_finish_connect,
+            quota_disconnect,
             onboarding_open,
             onboarding_close,
             onboarding_scan,

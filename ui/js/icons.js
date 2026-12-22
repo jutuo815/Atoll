@@ -1,38 +1,110 @@
-/* 图标与徽章（Design System V3）
+/* 图标与徽章（Design System V3.4）
  *
  * 规则：
  *   · Agent 徽章外圈就是 Atoll 品牌 mark 本体（一圈留缺口的环 + 一颗豆）：
  *     几何严格沿用 `atoll_logo.svg`（viewBox 140 140 744 744），环 r=320、线宽 76、豆在右上 45°、r=56；
- *   · **零缝隙贴合**：内部图标包在 `.agb-core` 里（74% 直径、正圆裁剪）；
- *   · **豆 = 状态灯，环 = 状态仪表**：
- *       在跑   → 整个环礁（环 + 豆）顺时针匀速旋转，豆常亮；内部图标静止；
- *       等你   → 环静止，豆琥珀脉冲；
- *       出错   → 环静止，豆朱红快闪；
- *       闲着   → 环静止，豆薄荷轻柔呼吸；
- *       没开启 → 整体压低，豆冷灰极缓微闪。
+ *   · **双层分离架构**：
+ *       底层（静止）：中心应用 Logo / 字母，`.agb-core` 正圆裁切（直径 72%，落在环内缘以内，绝不溢出）；
+ *       顶层（旋转）：外圈环礁（环 + 豆）由 Canvas 离屏预渲染成 256×256 高清透明 PNG DataURL，
+ *         按「主题环色 + 状态豆色」组合缓存；`<img class="agb-ring">` 叠在底层之上，CSS 动画旋转该 <img>，
+ *         256px 缩放到 24/26px，独立合成层 + GPU 高质量下采样，零毛边零闪烁；
+ *   · **豆 = 状态灯，环 = 状态仪表**：豆色在预渲染图里固化
+ *     （run 翡翠绿 / wait 琥珀 / err 朱红 / idle 薄荷 / off 冷灰）；
+ *       在跑 → 环礁顺时针匀速旋转，豆常亮；其余状态环静止；
  *   · 模块图标统一回归中性单色。
  *   · **天气图标（V3 高清资产）**：ui/assets/weather/*.png（透明底 256px，Lanczos 下采样到 17px），
  *     不再用手绘 SVG；雨量档位：rain1 小 / rain2 中 / rain3·rain4 大·暴（共用暴雨图）。
  */
 (function (I) {
-  /** 徽章为单个 SVG，严格沿用官方 atoll_logo.svg 原始坐标（viewBox 140..884）：
-   *   内部应用 Logo 裁到 r=272，环内缘 320-76/2=282，留 10 单位过渡，绝不溢出；
-   *   外圈环礁包在 <g class="mk-spin"> 里围绕 (512,512) 旋转；
-   *   SVG 内文字绝不使用 fill="currentColor"，统一走 .agb-ch 的 CSS 填充。 */
-  let badgeUid = 0;
-  const MARK_SPIN = `<g class="mk-spin"><path class="mk-ring" d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke-width="76" stroke-linecap="round"/><circle class="mk-bean" cx="738.27" cy="285.73" r="56"/></g>`;
+  /* ── 环礁超采样预渲染 ──────────────────────────────────────────
+   * 256×256 离屏 Canvas，100% 沿用官方坐标（viewBox 140..884）：
+   *   ctx.scale(256/744, 256/744); ctx.translate(-140,-140)；
+   *   环 path `M 812.70 402.55 A 320 320 0 1 1 621.45 211.30`（r=320, stroke-width=76,
+   *   linecap=round, 不填充, stroke=环色）；豆 circle(738.27, 285.73, r=56, fill=豆色)。
+   * 颜色实时取自 themes.css 变量；getComputedStyle 取不到（脚本先于样式加载等）时回退 ink 主题兜底常量，
+   * 绝不让 img src 变成坏图。缓存 key =「环色|豆色」，主题切换后颜色变化自动生成新图，无需监听主题事件。 */
+  const RING_FALLBACK = "rgba(240, 244, 250, 0.78)"; // ink --mk-ring
+  const BEAN_VAR = {
+    run: "--st-run",
+    wait: "--st-wait",
+    err: "--st-err",
+    idle: "--st-idle",
+    off: "--st-off",
+  };
+  const BEAN_FALLBACK = {
+    run: "#34d399",
+    wait: "#fbbf24",
+    err: "#f87171",
+    idle: "#5eead4",
+    off: "#525866",
+  };
+  const RING_PATH = "M 812.70 402.55 A 320 320 0 1 1 621.45 211.30";
 
-  /** 单个徽章 SVG（不含外层 span）：row = { app, letter, icon } */
+  const cssVar = (name, fallback) => {
+    try {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(name);
+      const t = v && v.trim();
+      return t || fallback;
+    } catch (e) {
+      return fallback;
+    }
+  };
+
+  const ringCache = new Map();
+
+  function drawRing(ringColor, beanColor) {
+    const S = 256;
+    const canvas = document.createElement("canvas");
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(S / 744, S / 744);
+    ctx.translate(-140, -140);
+    // 环（不填充，round 线帽）
+    const ringPath = new Path2D(RING_PATH);
+    ctx.lineWidth = 76;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = ringColor;
+    ctx.stroke(ringPath);
+    // 豆（状态色）
+    ctx.beginPath();
+    ctx.arc(738.27, 285.73, 56, 0, Math.PI * 2);
+    ctx.fillStyle = beanColor;
+    ctx.fill();
+    return canvas.toDataURL("image/png");
+  }
+
+  /** 返回某状态下的环礁高清 PNG DataURL（按「环色|豆色」缓存）。
+   *  state: run / wait / err / ""（在线待命）/ off；off 强制冷灰豆色。 */
+  function agentRingSrc(state, off) {
+    const beanKey = off ? "off" : BEAN_VAR[state] ? state : "idle";
+    const ring = cssVar("--mk-ring", RING_FALLBACK);
+    const bean = cssVar(BEAN_VAR[beanKey], BEAN_FALLBACK[beanKey]);
+    const key = ring + "|" + bean;
+    let url = ringCache.get(key);
+    if (!url) {
+      url = drawRing(ring, bean);
+      if (ringCache.size >= 64) ringCache.clear(); // 防膨胀
+      ringCache.set(key, url);
+    }
+    return url;
+  }
+
+  /** 单个徽章内层（不含外层 span）：row = { app, letter, icon, state, needs_action, online, running } */
   const agentSvg = (row) => {
-    const cid = `agb-c${++badgeUid}`;
     const icon = row && row.icon;
     const letter = I.esc(
       (row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?"
     );
-    const inner = icon
-      ? `<image href="${icon}" x="240" y="240" width="544" height="544" preserveAspectRatio="xMidYMid slice" clip-path="url(#${cid})"/>`
-      : `<text class="agb-ch" x="512" y="518" font-size="280" text-anchor="middle" dominant-baseline="central">${letter}</text>`;
-    return `<svg class="agb-svg" viewBox="140 140 744 744" shape-rendering="geometricPrecision" aria-hidden="true"><defs><clipPath id="${cid}"><circle cx="512" cy="512" r="272"/></clipPath></defs>${inner}${MARK_SPIN}</svg>`;
+    const core = icon
+      ? `<img class="agb-ico" src="${icon}" alt="" draggable="false">`
+      : `<span class="agb-ch">${letter}</span>`;
+    let tone = (row && row.state) || "";
+    if (row && row.needs_action) tone = "wait";
+    const off =
+      row && (row.online === false || (row.online === undefined && row.running === false));
+    const src = agentRingSrc(tone, off);
+    return `<span class="agb-core">${core}</span><img class="agb-ring" src="${src}" alt="" draggable="false">`;
   };
 
   const ICON = {
@@ -88,4 +160,5 @@
   I.badge = badge;
   I.agentBadge = agentBadge;
   I.agentSvg = agentSvg;
+  I.agentRingSrc = agentRingSrc;
 })(window.Atoll);

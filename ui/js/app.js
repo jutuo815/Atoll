@@ -523,6 +523,9 @@
   bar.addEventListener("lostpointercapture", endDrag);
 
   /* ── 面板 / 抽屉 ──────────────────────────────────────── */
+  /** 上次打开额度页顺手刷新的时间戳（节流用） */
+  let quotaKickAt = 0;
+
   function paintDots() {
     dots.innerHTML = S.mods
       .map(
@@ -566,6 +569,11 @@
     }
     pbody.innerHTML = I.frame.card(spec);
     pbody.dataset.rendered = spec.id;
+    // 打开额度页时立刻拉一次最新快照，不让用户等 30s 轮询；5s 内只踢一次，避免快照回流死循环
+    if (spec.id === "quota" && Date.now() - quotaKickAt > 5000) {
+      quotaKickAt = Date.now();
+      I.store.refresh("quota");
+    }
     paintDots();
     paintActive();
     if (S.hoverAgent && spec.id === "agents") setAgentHighlight(S.hoverAgent);

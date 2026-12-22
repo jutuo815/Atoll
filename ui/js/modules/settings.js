@@ -310,7 +310,6 @@
         </section>`;
 
       /* ── 10. 数据源 ── */
-      const q = (I.store.get("quota") || {}).data || {};
       const gData = `
         <section class="set-group">
           <div class="set-gh">数据源</div>
@@ -328,10 +327,8 @@
               }</span>
             </div>
             <div class="set-row">
-              <div class="set-l"><b>额度文件</b></div>
-              <span class="set-val">${I.esc((q && q.file) || "quota.json")} · ${
-                q && q.rows ? q.rows.length : 0
-              } 条</span>
+              <div class="set-l"><b>额度数据源</b></div>
+              <span class="set-val">本机 Agent 本地数据 + 可选 API Key / 账号连接</span>
             </div>
             <div class="set-row">
               <div class="set-l"><b>配置</b></div>

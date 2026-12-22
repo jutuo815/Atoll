@@ -17,6 +17,7 @@
     { id: "dock", key: "g.dock" },
     { id: "modules", key: "g.modules" },
     { id: "weather", key: "g.weather" },
+    { id: "quota", key: "g.quota" },
     { id: "hotkeys", key: "g.hotkeys" },
     { id: "about", key: "g.about" },
   ];
@@ -29,6 +30,7 @@
   let searchState = { q: "", items: [], busy: false, err: "" };
   let testState = { busy: false, ok: null, text: "" };
   let wxQuota = { date: "", count: 0, limit: 1000, soft_limit: 850, hard_limit: 980, mode: "normal" };
+  let quotaProviders = { loading: false, error: "", agents: [] };
   let updateState = { busy: false, text: "", ok: null, res: null };
   let lastSaveAt = 0;
 
@@ -38,6 +40,20 @@
     } catch (e) {
       I.log(`读取天气调用计数失败：${e}`);
     }
+  }
+
+  /** 额度接入清单：只含本机已安装或已上岛的 Agent（后端 quota_providers） */
+  async function loadQuotaProviders() {
+    quotaProviders.loading = true;
+    quotaProviders.error = "";
+    try {
+      const r = await I.invoke("quota_providers");
+      quotaProviders.agents = Array.isArray(r && r.agents) ? r.agents : [];
+    } catch (e) {
+      quotaProviders.agents = [];
+      quotaProviders.error = String(e && e.message ? e.message : e);
+    }
+    quotaProviders.loading = false;
   }
 
   const cfg = () => I.cfg.get();
@@ -400,6 +416,85 @@
     </div>`;
   }
 
+  /* ── 额度（Layer 2：按需连接账号 / 填 API Key）── */
+  function methodHtml(a, m) {
+    const app = esc(a.app || "");
+    const id = esc(m.id || "");
+    const label = esc(m.label || m.id || "");
+    const placeholder = m.placeholder ? esc(m.placeholder) : "";
+    const hint = m.hint ? esc(m.hint) : "";
+    const configured = !!m.configured;
+
+    if (m.type === "key") {
+      const ph = configured ? esc(t("set.quota.saved")) : placeholder || hint || label;
+      return `<div class="q-method">
+        <div class="q-method-head"><b>${label}</b>${
+          configured
+            ? `<span class="q-tag ok">${esc(t("set.quota.configured"))}</span>`
+            : `<span class="q-tag">${esc(t("set.quota.unconfigured"))}</span>`
+        }</div>
+        <div class="set-form">
+          <input class="set-in grow" id="qk-${id}" type="password" autocomplete="off" placeholder="${ph}" />
+          <button class="chip" data-act="quota-key-save" data-provider="${id}" data-app="${app}">${esc(t("btn.save"))}</button>
+          ${configured ? `<button class="chip plain" data-act="quota-key-clear" data-provider="${id}" data-app="${app}">${esc(t("set.quota.clear"))}</button>` : ""}
+        </div>
+        ${hint && !configured ? `<div class="set-sub">${hint}</div>` : ""}
+      </div>`;
+    }
+
+    // type === "login"：连接 / 完成连接 / 断开连接；登录窗弹出后完成连接按钮仍留在设置窗上可点
+    return `<div class="q-method">
+      <div class="q-method-head"><b>${label}</b>${
+        configured
+          ? `<span class="q-tag ok">${esc(t("set.quota.connected"))}</span>`
+          : `<span class="q-tag">${esc(t("set.quota.disconnected"))}</span>`
+      }</div>
+      <div class="chips">
+        <button class="chip" data-act="quota-connect" data-app="${app}">${esc(t("set.quota.connect"))}</button>
+        <button class="chip plain" data-act="quota-finish" data-app="${app}">${esc(t("set.quota.finish"))}</button>
+        ${configured ? `<button class="chip danger" data-act="quota-disconnect" data-provider="${id}">${esc(t("set.quota.disconnect"))}</button>` : ""}
+      </div>
+      ${hint ? `<div class="set-sub">${hint}</div>` : ""}
+    </div>`;
+  }
+
+  function providerCard(a) {
+    const app = esc(a.app || "");
+    const name = esc(a.name || a.app || "");
+    const tags = [
+      a.active ? `<span class="q-tag ok">${esc(t("set.quota.on_island"))}</span>` : "",
+      a.installed ? `<span class="q-tag">${esc(t("set.quota.installed"))}</span>` : "",
+    ].join("");
+    const methods = Array.isArray(a.methods) ? a.methods : [];
+    const methodsHtml = methods.length
+      ? methods.map((m) => methodHtml(a, m)).join("")
+      : `<div class="set-sub">${esc(a.note || t("set.quota.local_note"))}</div>`;
+    const noteHtml = a.note && methods.length ? `<div class="set-sub">${esc(a.note)}</div>` : "";
+    return `<div class="set-card q-provider">
+      <div class="q-provider-head"><span class="q-provider-name">${name}</span>${tags}</div>
+      ${noteHtml}
+      ${methodsHtml}
+    </div>`;
+  }
+
+  function pageQuota() {
+    const agents = quotaProviders.agents || [];
+    const loading = quotaProviders.loading
+      ? `<div class="set-out"><span class="k">…</span><span>${esc(t("set.quota.loading"))}</span></div>`
+      : "";
+    const err = quotaProviders.error
+      ? `<div class="set-out bad"><span class="k">!</span><span>${esc(quotaProviders.error)}</span></div>`
+      : "";
+    const cards = agents.length
+      ? agents.map((a) => providerCard(a)).join("")
+      : `<div class="set-empty">${esc(loading ? "" : t("set.quota.empty"))}</div>`;
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.quota"))}</div>
+      <div class="set-hint">${esc(t("set.quota.desc"))}</div>
+      ${loading}${err}${cards}
+    </div>`;
+  }
+
   function pageHotkeys() {
     const c = clips();
     const st = { ...DEF_STASH, ...stashc() };
@@ -584,6 +679,7 @@
     else if (page === "dock") html = pageDock();
     else if (page === "modules") html = pageModules();
     else if (page === "weather") html = pageWeather();
+    else if (page === "quota") html = pageQuota();
     else if (page === "hotkeys") html = pageHotkeys();
     else html = pageAbout();
     root.innerHTML = html;
@@ -633,6 +729,13 @@
   const isEn = () => (I.i18n && I.i18n.lang() === "en") || document.documentElement.lang === "en";
   const toast = (m) => (I.toast ? I.toast(m) : I.log(m));
   const savedMsg = () => (isEn() ? "Saved" : "已保存");
+
+  /** 额度接入变更后：刷新额度模块快照 + 重拉清单 + 重渲染 */
+  async function quotaSync() {
+    I.invoke("refresh_module", { id: "quota" }).catch(() => {});
+    await loadQuotaProviders();
+    renderPage();
+  }
 
   /* ── 点按钮：改配置 ───────────────────────────────────── */
   async function act(name, d) {
@@ -912,6 +1015,35 @@
       toast(isEn() ? "Zen key saved" : "Zen Key 已保存");
       return renderPage();
     }
+
+    /* ── 额度接入：API Key 保存 / 清除、账号连接 / 完成连接 / 断开 ── */
+    if (name === "quota-key-save") {
+      const key = readVal(`qk-${d.provider}`);
+      if (!key) return toast(t("set.quota.key_empty"));
+      await I.invoke("quota_set_key", { provider: d.provider, key });
+      toast(t("set.quota.key_saved"));
+      return quotaSync();
+    }
+    if (name === "quota-key-clear") {
+      await I.invoke("quota_set_key", { provider: d.provider, key: "" });
+      toast(t("set.quota.key_cleared"));
+      return quotaSync();
+    }
+    if (name === "quota-connect") {
+      await I.invoke("quota_connect", { app: d.app });
+      toast(t("set.quota.opened"));
+      return quotaSync();
+    }
+    if (name === "quota-finish") {
+      await I.invoke("quota_finish_connect", { app: d.app });
+      toast(t("set.quota.connected_done"));
+      return quotaSync();
+    }
+    if (name === "quota-disconnect") {
+      await I.invoke("quota_disconnect", { provider: d.provider });
+      toast(t("set.quota.disconnected"));
+      return quotaSync();
+    }
   }
 
   /** 输入框 / 下拉：change 时落盘（文本输入回车触发 change，失焦也触发） */
@@ -991,6 +1123,7 @@
       keyStatus = (await I.invoke("qweather_key_status")) || keyStatus;
     } catch (_) {}
     await loadWxQuota();
+    await loadQuotaProviders();
     try {
       catalog = (await I.invoke("module_catalog")) || [];
     } catch (_) {}
@@ -1018,6 +1151,7 @@
         renderNav();
         renderPage();
         if (page === "weather") loadWxQuota().then(renderPage);
+        if (page === "quota") loadQuotaProviders().then(renderPage);
         return;
       }
       const btn = e.target.closest("[data-act]");

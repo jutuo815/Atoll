@@ -404,8 +404,10 @@ body {
   color: var(--st-err);
 }
 
-/* ── Agent 环礁徽章（单 SVG · clipPath 裁 Logo + g.mk-spin 旋环礁）──
- * 尺寸偶数：面板 24×24、长条 26×26；全部是 2 的倍数，1x/1.5x/2x 不产生半像素毛边。 */
+/* ── Agent 环礁徽章（双层分离：中心 Logo 静止层 + 外圈环礁超采样旋转层）──
+ * 尺寸偶数：面板 24×24、长条 26×26；全部是 2 的倍数，1x/1.5x/2x 不产生半像素毛边。
+ * 外圈环礁为 256×256 离屏 Canvas 预渲染透明 PNG（见 icons.js），缩放到显示尺寸由 GPU
+ * 高质量下采样，旋转走独立合成层，零毛边零闪烁。 */
 .badge.agent,
 .agb {
   width: 24px;
@@ -417,7 +419,6 @@ body {
   justify-content: center;
   background: transparent;
   box-shadow: none;
-  --st: var(--st-idle);
   cursor: default;
 }
 
@@ -432,24 +433,51 @@ body {
   transform: scale(1.06);
 }
 
-/* 单个 svg 撑满外框；内部图标文字用 CSS 变量填充，绝不用 currentColor */
-.agb-svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
+/* 底层（静止）：中心 Logo / 字母，正圆裁切，直径 72%，落在环内缘以内绝不溢出 */
+.agb-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 72%;
+  height: 72%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
 }
 
+.agb-ico {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .agb-ch {
-  fill: var(--t2);
-  font-size: 280px;
+  color: var(--t2);
+  font-size: 44%;
+  line-height: 1;
   font-weight: 700;
   font-family: inherit;
   user-select: none;
 }
 
-/* 环礁层单独在 g.mk-spin 里，围绕官方圆心 512,512 旋转 */
+/* 顶层（旋转）：256px 高清环礁 <img>，独立合成层匀速旋转 */
+.agb-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  will-change: transform;
+  transform-origin: 50% 50%;
+  backface-visibility: hidden;
+}
+
 .seg.lead:empty {
   display: none;
 }
@@ -459,28 +487,6 @@ body {
   font-size: 12.5px;
   color: var(--t3);
   text-align: center;
-}
-
-.mk-spin {
-  transform-box: view-box;
-  transform-origin: 512px 512px;
-  transform: rotate(0deg);
-  transition: none;
-  will-change: transform;
-}
-
-.mk-ring {
-  stroke: var(--mk-ring);
-  stroke-width: 76;
-  stroke-linecap: round;
-  fill: none;
-  transition: stroke 200ms ease;
-}
-
-.mk-bean {
-  fill: var(--st);
-  stroke: none;
-  animation: atoll-bean-blink 2.6s ease-in-out infinite;
 }
 
 /* 模块健康微状态：独立于 Agent 行的 6px 小点（有模块取不到数据才出现） */
@@ -496,54 +502,16 @@ body {
   cursor: pointer;
 }
 
-/* 状态色映射（5 态） */
-.agb.run,
-.badge.agent.run {
-  --st: var(--st-run);
-}
-.agb.wait,
-.badge.agent.wait {
-  --st: var(--st-wait);
-}
-.agb.err,
-.badge.agent.err {
-  --st: var(--st-err);
-}
+/* 未运行：整体压低（豆色已固化在预渲染图里，不再做 CSS 脉冲/外晕） */
 .agb.off,
 .badge.agent.off {
-  --st: var(--st-off);
   opacity: 0.45;
 }
 
-/* 工作中：只有 g.mk-spin（环 + 豆）顺时针匀速旋转，豆常亮；内部图标静止 */
-.agb.run .mk-spin,
-.badge.agent.run .mk-spin {
+/* 工作中：只有顶层 .agb-ring（环 + 豆）顺时针匀速旋转，豆常亮；中心 Logo 静止 */
+.agb.run .agb-ring,
+.badge.agent.run .agb-ring {
   animation: atoll-ring-spin 2.4s linear infinite;
-}
-
-.agb.run .mk-bean,
-.badge.agent.run .mk-bean {
-  animation: none;
-  opacity: 1;
-}
-
-/* 等你确认：环静止，豆琥珀脉冲 + 柔和外晕 */
-.agb.wait .mk-bean,
-.badge.agent.wait .mk-bean {
-  animation: atoll-bean-blink 1.1s ease-in-out infinite;
-  filter: drop-shadow(0 0 2.5px var(--st-wait));
-}
-
-/* 出错：环静止，豆警示快闪 */
-.agb.err .mk-bean,
-.badge.agent.err .mk-bean {
-  animation: atoll-bean-blink 0.9s ease-in-out infinite;
-}
-
-/* 未运行：极缓微闪 */
-.agb.off .mk-bean,
-.badge.agent.off .mk-bean {
-  animation: atoll-bean-blink 3.6s ease-in-out infinite;
 }
 
 @keyframes atoll-ring-spin {
@@ -552,16 +520,6 @@ body {
   }
   100% {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes atoll-bean-blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.18;
   }
 }
 

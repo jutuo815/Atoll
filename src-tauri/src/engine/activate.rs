@@ -17,34 +17,57 @@ pub(crate) fn title_matches(title: &str, key: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case(&needle))
 }
 
-/// CPU 判忙的滞回：连续 2 轮超阈值才进入 run；进入后至少再保持 1 个冷却周期才退回待命。
-#[derive(Clone, Debug, Default)]
-pub struct Hysteresis {
-    hot_streak: u8,
-    active: bool,
-    cool_left: u8,
+/// 纯后台辅助进程：不能作为「这个 Agent 正在运行」的依据。
+///
+/// Electron / Chromium 架构的桌面应用会常驻 crashpad、connector、launcher、helper、
+/// updater、daemon 等子进程；OpenCode 桌面端退出后 `opencode-cli.exe serve --service`
+/// 也会继续留在后台。它们都不是用户正在用的那个主程序。
+pub fn is_helper_process(name: &str) -> bool {
+    let s = name.trim().to_ascii_lowercase();
+    let s = s.trim_end_matches(".exe");
+    if s.is_empty() {
+        return false;
+    }
+    const WORDS: [&str; 8] = [
+        "crashpad",
+        "crashpadhandler",
+        "connector",
+        "launcher",
+        "helper",
+        "updater",
+        "daemon",
+        "service",
+    ];
+    if WORDS.iter().any(|w| s.contains(w)) {
+        return true;
+    }
+    // 同名主程序的 CLI / 服务变体：opencode-cli、foo-service、bar-daemon …
+    // （key 本身恰好以这些后缀结尾时由 `stem_matches` 的 `stem == key` 放行）
+    s.ends_with("-cli") || s.ends_with("_cli") || s.ends_with("-daemon") || s.ends_with("-service")
 }
 
-impl Hysteresis {
-    pub fn observe(&mut self, pct: f32, threshold: f32) -> bool {
-        if pct >= threshold {
-            self.hot_streak = self.hot_streak.saturating_add(1).min(2);
-            if self.hot_streak >= 2 {
-                self.active = true;
-                self.cool_left = 1;
-            }
-        } else {
-            self.hot_streak = 0;
-            if self.active {
-                if self.cool_left > 0 {
-                    self.cool_left -= 1;
-                } else {
-                    self.active = false;
-                }
-            }
-        }
-        self.active
+/// 进程名（stem，小写、不带 .exe）是否匹配某个 key。
+/// 规则：整名相等；或 key 后紧跟分隔符（`-` `_` `.` 空格）的前缀；
+/// 纯后台辅助进程（`is_helper_process`）一律不匹配。
+pub fn stem_matches(stem: &str, key: &str) -> bool {
+    let stem = stem.trim().to_ascii_lowercase();
+    let stem = stem.trim_end_matches(".exe");
+    let key = key.trim().to_ascii_lowercase();
+    let key = key.trim_end_matches(".exe");
+    if key.is_empty() || stem.is_empty() {
+        return false;
     }
+    if stem == key {
+        return true;
+    }
+    if is_helper_process(stem) {
+        return false;
+    }
+    stem.strip_prefix(key)
+        .map(|rest| {
+            rest.starts_with('-') || rest.starts_with('_') || rest.starts_with('.') || rest.starts_with(' ')
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(windows)]
@@ -90,15 +113,11 @@ mod win {
         out
     }
 
-    /// 在一份进程快照里找匹配的 pid（进程名整等于 key 或以 key 开头）
+    /// 在一份进程快照里找匹配的 pid（整名相等，或 key + 分隔符前缀；排除辅助进程）
     pub fn matching_pids(procs: &[(u32, String)], key: &str) -> Vec<u32> {
-        let key = key.to_ascii_lowercase();
         procs
             .iter()
-            .filter(|(_, name)| {
-                let stem = name.trim_end_matches(".exe");
-                stem == key || stem.starts_with(&key)
-            })
+            .filter(|(_, name)| super::stem_matches(name, key))
             .map(|(pid, _)| *pid)
             .collect()
     }
@@ -273,19 +292,20 @@ mod win {
 }
 
 /// 一次探测的结论（给 Agent 状态行用）
+///
+/// 只有事实：进程在不在、有没有可见窗口。「它是不是在干活」不再用 CPU 占用去猜——
+/// Electron / Chromium 架构的应用空闲挂机也会吃掉 5%–15% 单核 CPU，根本不是工作信号。
 #[derive(Clone, Debug, Default)]
 pub struct Probe {
     pub running: bool,
     pub window: Option<String>,
-    pub busy_pct: f32,
 }
 
-/// 一轮快照同时探测多个应用：进程表/窗口表各只扫一遍，CPU 采样则读上一次的基线。
-/// 不再在 fetch 里 sleep，也不为每个应用重扫进程表。
+/// 一轮快照同时探测多个应用：进程表/窗口表各只扫一遍，不做 CPU 采样。
 pub fn probe_apps(keys: &[String]) -> std::collections::HashMap<String, Probe> {
     #[cfg(windows)]
     {
-        cpu::probe_apps(keys)
+        probe_win::probe_apps(keys)
     }
     #[cfg(not(windows))]
     {
@@ -318,125 +338,16 @@ pub fn peek_app(app: &str) -> Result<String, String> {
     }
 }
 
-// ── 「它是不是真在干活」 ────────────────────────────────────────────────
-// 岛上的豆要区分「开着但闲着」（薄荷、呼吸闪）和「正在干活」（绿色、绕环转）。
-// 进程在不在不足以说明这件事，能读到的唯一硬事实是 **CPU 时间**：
-// 把该应用所有进程的 kernel+user 时间累加，隔一段时间再采一次，差值除以间隔就是占用率。
-// 超过阈值就当它在干活。这不是猜——是两次采样的算术结果，误差只会来自采样间隔。
+// ── 一轮进程 / 窗口快照（只采事实，不做 CPU 采样）────────────────────────
 #[cfg(windows)]
-mod cpu {
+mod probe_win {
     use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
 
-    use windows::Win32::Foundation::{CloseHandle, FILETIME};
-    use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use super::{win, Probe};
 
-    use super::{win, Hysteresis, Probe};
-
-    struct Sample {
-        ticks: u64,
-        at: Instant,
-        pct: f32,
-        h: Hysteresis,
-    }
-
-    fn table() -> &'static Mutex<HashMap<String, Sample>> {
-        static T: OnceLock<Mutex<HashMap<String, Sample>>> = OnceLock::new();
-        T.get_or_init(|| Mutex::new(HashMap::new()))
-    }
-
-    fn to_u64(f: FILETIME) -> u64 {
-        ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
-    }
-
-    /// 单个进程累计消耗的 CPU 时间（单位 100ns）；打不开就 0
-    fn proc_ticks(pid: u32) -> u64 {
-        unsafe {
-            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return 0;
-            };
-            let (mut c, mut e, mut k, mut u) = (
-                FILETIME::default(),
-                FILETIME::default(),
-                FILETIME::default(),
-                FILETIME::default(),
-            );
-            let sum = if GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok() {
-                to_u64(k) + to_u64(u)
-            } else {
-                0
-            };
-            let _ = CloseHandle(h);
-            sum
-        }
-    }
-
-    /// 占用率（%）。100ns 计数 / 1e7 = 秒；单核打满 = 100，多核会超过 100。
-    pub fn pct(delta_ticks: u64, secs: f64) -> f32 {
-        if secs <= 0.0 {
-            return 0.0;
-        }
-        (delta_ticks as f64 / (secs * 1e7) * 100.0) as f32
-    }
-
-    /// 用「本次 ticks − 上次 ticks」除以实际间隔更新该应用的占用率。
-    /// 规则：
-    ///   · 首次没有基线 → 0，并记下基线；
-    ///   · 距上次不足 0.5s → 复用上次结果（不刷新基线，免得把间隔切碎）；
-    ///   · 距上次超过 60s → 间隔太长平均没意义，重新当基线返回 0；
-    ///   · 其余按实际间隔算。
-    fn update(key: &str, ticks: u64, now: Instant) -> f32 {
-        let mut g = table().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(prev) = g.get(key).map(|s| (s.ticks, s.at, s.h.clone(), s.pct)) else {
-            g.insert(
-                key.to_string(),
-                Sample {
-                    ticks,
-                    at: now,
-                    pct: 0.0,
-                    h: Hysteresis::default(),
-                },
-            );
-            return 0.0;
-        };
-        let (pt, pat, mut h, ppct) = prev;
-        let secs = now.duration_since(pat).as_secs_f64();
-        if secs < 0.5 {
-            return ppct;
-        }
-        let raw = if secs > 60.0 {
-            0.0
-        } else {
-            pct(ticks.saturating_sub(pt), secs)
-        };
-        let active = h.observe(raw, super::BUSY_PCT);
-        let eff = if active { raw.max(super::BUSY_PCT) } else { 0.0 };
-        let sample = Sample {
-            ticks,
-            at: now,
-            pct: eff,
-            h,
-        };
-        let out = sample.pct;
-        g.insert(key.to_string(), sample);
-        out
-    }
-
-    /// 应用退出时清掉基线，避免重启后沿用上一轮的 run 滞回
-    fn reset(key: &str) {
-        table()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
-    }
-
-    /// 一轮快照：进程表扫一次、窗口表扫一次、每个匹配 pi d只 OpenProcess 一次。
+    /// 一轮快照：进程表扫一次、窗口表扫一次。
     pub fn probe_apps(keys: &[String]) -> HashMap<String, Probe> {
         let procs = win::proc_list();
-        // key → 匹配到的 pid
         let mut by_key: Vec<(String, Vec<u32>)> = Vec::with_capacity(keys.len());
         let mut all_pids: Vec<u32> = Vec::new();
         for k in keys {
@@ -449,7 +360,6 @@ mod cpu {
             by_key.push((k.clone(), pids));
         }
         let wins = win::windows_of(&all_pids);
-        let now = Instant::now();
 
         let mut out = HashMap::new();
         for (key, pids) in by_key {
@@ -459,52 +369,15 @@ mod cpu {
                 .filter_map(|p| wins.get(p).map(|(_, t)| t.clone()))
                 .max_by_key(|t| t.chars().count());
             // Gemini 可能只开在浏览器标签里：进程不存在时按浏览器标题找
-            let title_hit = if key == "gemini" && window.is_none() {
-                win::find_browser_title(&procs, "gemini").map(|(_, t)| t)
-            } else {
-                None
-            };
-            if window.is_none() {
-                window = title_hit;
+            if key == "gemini" && window.is_none() {
+                window = win::find_browser_title(&procs, "gemini").map(|(_, t)| t);
             }
             let running = !pids.is_empty() || window.is_some();
-            let ticks: u64 = pids.iter().map(|p| proc_ticks(*p)).sum();
-            let p = if running {
-                update(&key, ticks, now)
-            } else {
-                reset(&key);
-                0.0
-            };
-            out.insert(
-                key,
-                Probe {
-                    running,
-                    window,
-                    busy_pct: p,
-                },
-            );
+            out.insert(key, Probe { running, window });
         }
         out
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::pct;
-
-        #[test]
-        fn pct_math() {
-            // 1 秒内用掉 1 秒 CPU（1e7 个 100ns）就是 100%
-            assert!((pct(10_000_000, 1.0) - 100.0).abs() < 0.01);
-            // 隔 2.5s（Agent 卡的刷新周期）用掉 0.25s CPU → 10%
-            assert!((pct(2_500_000, 2.5) - 10.0).abs() < 0.01);
-            // 没有间隔就没有占用率，不能除零
-            assert_eq!(pct(123, 0.0), 0.0);
-        }
-    }
 }
-
-/// 低于这个占用率就当它闲着（光挂着窗口、渲染静止界面也会有零点几个百分点）
-pub const BUSY_PCT: f32 = 5.0;
 
 #[cfg(test)]
 mod tests {
@@ -525,13 +398,28 @@ mod tests {
     }
 
     #[test]
-    fn cpu_hysteresis_needs_two_hot_rounds_and_holds_one_cooling_round() {
-        let mut h = Hysteresis::default();
-        assert!(!h.observe(20.0, 5.0), "首轮超阈值只记连续");
-        assert!(h.observe(20.0, 5.0), "连续 2 轮才进入 run");
-        assert!(h.observe(1.0, 5.0), "进入后至少保持 1 个冷却周期");
-        assert!(!h.observe(1.0, 5.0), "冷却结束才退回待命");
-        assert!(!h.observe(20.0, 5.0), "退出后还要重新连续 2 轮");
+    fn helper_processes_never_count_as_the_agent() {
+        // OpenCode 桌面端退出后常驻的 CLI 服务、Chromium 辅助进程、启动器 / 连接器
+        assert!(is_helper_process("opencode-cli"));
+        assert!(is_helper_process("chrome_crashpad_handler"));
+        assert!(is_helper_process("CrashpadHandler"));
+        assert!(is_helper_process("antigravity-connector"));
+        assert!(is_helper_process("AntigravityLauncher"));
+        assert!(is_helper_process("doubao-helper"));
+        assert!(is_helper_process("muse-updater"));
+        assert!(is_helper_process("opencode-daemon"));
+        assert!(!is_helper_process("opencode-desktop"));
+        assert!(!is_helper_process("claude"));
+        assert!(!is_helper_process("doubao"));
+
+        // 整名相等或 key + 分隔符前缀才算匹配；opencode-cli 不能借 "opencode" 别名上岛
+        assert!(stem_matches("opencode-desktop.exe", "opencode-desktop"));
+        assert!(stem_matches("opencode", "opencode"));
+        assert!(!stem_matches("opencode-cli.exe", "opencode"));
+        assert!(!stem_matches("opencode-cli.exe", "opencode-desktop"));
+        assert!(stem_matches("claude-code.exe", "claude"));
+        assert!(stem_matches("codex-cli.exe", "codex-cli"), "key 本身就是 -cli 时整名放行");
+        assert!(!stem_matches("claudex", "claude"));
     }
 
     #[test]
@@ -540,7 +428,6 @@ mod tests {
         let p = m.remove("definitely-not-running-xyz").unwrap();
         assert!(!p.running);
         assert!(p.window.is_none());
-        assert_eq!(p.busy_pct, 0.0);
     }
 
     #[test]

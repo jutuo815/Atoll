@@ -15,7 +15,7 @@ src-tauri/src/
    ├─ mod.rs         总装：加模块只改这里一行
    ├─ calendar.rs    万年历（真数据）
    ├─ agents.rs      Agent 状态（形状定死、数据是桩）
-   ├─ quota.rs       额度（同上）
+   ├─ quota/         额度引擎（local 本机采集 / remote 官方接口 / accounts 账号存储）
    ├─ weather.rs     天气（Open-Meteo 真数据 + 故障注入开关）
    ├─ search.rs      全盘文件名索引 + 搜索窗（open / close / query / hit）
    ├─ clipboard.rs   剪贴板底层（中转站和「搜剪贴板」共用）
@@ -297,3 +297,43 @@ Agent 区第一行固定是岛上这个助手自己（`self:true`），它只报
 
 - `clip_set_text(text)`：把文字放回剪贴板（截图「译」完直接能粘）；和 `clip_copy_shot` 一样会记下自己写的序号，不当中转站里的新一条。
 - 模块可以各自覆盖 `budget()`：`agents` 枚举进程+窗口要 2.5s，天气 7s，其余默认 800ms；**预算要给够**，否则自检条会把「慢」报成「取不到数据」。
+
+## 8. quota 模块数据契约（V3.4 独立额度引擎）
+
+模块 id 仍为 `quota`。`Quota::fetch` 返回：
+
+```json
+{
+  "rows": [
+    {
+      "app": "OpenCode",
+      "name": "OpenCode",
+      "kind": "percent | stats | none",
+      "pct": 72,
+      "level": "" | "warn" | "bad",
+      "reset": "12/24",
+      "note": "…",
+      "items": [ { "label": "今日 Token", "value": "12.3 万" } ],
+      "source": "本地用量 | API Key | 账号连接 | 本地会话"
+    }
+  ],
+  "active": ["OpenCode", "Antigravity"],
+  "note": ""
+}
+```
+
+- `rows` 严格按 `agents::active_agents()` 名单顺序，每个上岛 Agent 至多一行，不出现未上岛平台；`active` 为空时返回 `{"rows":[],"active":[],"note":""}`。
+- `kind=percent`：只有拿到官方剩余百分比才用（OpenRouter 余额、Claude 5h/7d、Codex、Cursor 官方接口）；`pct` 0..100 整数，`level`：≤10 `bad`、≤25 `warn`，否则 `""`。
+- `kind=stats`：本地真实用量或只有余额金额没有上限的场景，不画假进度条；`items` 为展示项。
+- `kind=none`：无额度概念（豆包 / Muse 标「不计额」）或本机暂无数据，`note` 写明原因，不造假。
+- 账号存 `%APPDATA%\atoll\quota-accounts.json`（不走 config.json）：`keys`（openrouter / deepseek / siliconflow）与 `login`（claude / chatgpt / cursor 的 cookie 串）；余额结果内存缓存 30 分钟，改 Key / 断开立即失效。
+
+### 命令
+
+| 命令 | 参数 | 说明 |
+|---|---|---|
+| `quota_providers` | `State` | 列出本机已装 / 上岛 Agent 及其可接入方式（Key / 登录） |
+| `quota_set_key` | `provider, key` | 保存 / 空串删除 API Key；provider 仅 openrouter / deepseek / siliconflow |
+| `quota_connect` | `app` | 打开官方登录窗（Claude Code / Codex / Cursor） |
+| `quota_finish_connect` | `app` | 收割登录窗 cookie 落盘、关窗、刷新额度 |
+| `quota_disconnect` | `provider` | 清除该 provider 的 Key 或登录会话 |
