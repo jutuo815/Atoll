@@ -329,7 +329,7 @@
       if (!empty) {
         empty = document.createElement("div");
         empty.className = "agent-empty";
-        empty.textContent = "暂无运行中的 Agent";
+        empty.innerHTML = `<span>暂无运行中的 Agent</span><button class="agent-empty-btn" data-open-agent-prefs="1">+ 添加 / 管理</button>`;
         list.appendChild(empty);
       }
     } else if (empty) {
@@ -663,7 +663,7 @@
       const rows = rowsOf(data);
       const list = rows.length
         ? rows.map(rowHtml).join("")
-        : `<div class="agent-empty">暂无运行中的 Agent</div>`;
+        : `<div class="agent-empty"><span>暂无运行中的 Agent</span><button class="agent-empty-btn" data-open-agent-prefs="1">+ 添加 / 管理</button></div>`;
       const hidden =
         data && data.hidden
           ? `<div class="row muted agent-hidden"><span class="name" style="width:auto">另有 ${data.hidden} 条也在等你</span></div>`

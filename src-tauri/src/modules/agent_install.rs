@@ -12,8 +12,39 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::modules::agent_adapters::{self, AgentAdapterSpec};
 use crate::modules::agent_store::{self, SessionRecord};
 use crate::modules::agentbridge;
+
+/// 设置页统一视图：单条「已添加的 Agent」（全部能测、能删）
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedAgent {
+    pub id: String,
+    pub app: String,
+    /// "hook" | "probe" | "adapter"
+    pub kind: String,
+    pub mode_label: String,
+    pub note: String,
+    pub can_edit: bool,
+    pub spec: Option<AgentAdapterSpec>,
+}
+
+/// 设置页统一视图：单条「本机可发现但尚未添加的 Agent」（只列本机实际装了的）
+#[derive(Clone, Debug, Serialize)]
+pub struct DiscoveredAgent {
+    pub id: String,
+    pub app: String,
+    pub mode_label: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentManageState {
+    pub port: u16,
+    pub listening: bool,
+    pub added: Vec<ManagedAgent>,
+    pub discovered: Vec<DiscoveredAgent>,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentHookInfo {
@@ -622,6 +653,189 @@ pub fn send_test_signal(app_name: &str) -> String {
         ttl_secs: 20,
     });
     format!("已向岛发送 {app} 测试信号（20 秒自动过期）")
+}
+
+/// 统一管理状态：已添加清单（整整齐齐，全部可删）+ 本机已安装但未添加的发现清单
+pub fn manage_state(hidden: &[String]) -> AgentManageState {
+    let base = hooks_status();
+    let user_adapters = agent_adapters::load_all();
+    let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
+    let is_hidden = |app: &str| hidden.iter().any(|h| h.eq_ignore_ascii_case(app));
+
+    let mut added: Vec<ManagedAgent> = Vec::new();
+    let mut discovered: Vec<DiscoveredAgent> = Vec::new();
+    let mut seen_apps: Vec<String> = Vec::new();
+
+    // 1. 先放所有已落盘的声明式适配器（含用户手动添加 / 从发现添加的豆包、Muse 等）
+    for av in &user_adapters {
+        let sp = &av.spec;
+        if is_hidden(&sp.app) {
+            continue;
+        }
+        seen_apps.push(sp.app.to_ascii_lowercase());
+        let mut caps = Vec::new();
+        if sp
+            .uia
+            .as_ref()
+            .map(|u| !u.busy_buttons.is_empty() || !u.wait_buttons.is_empty())
+            .unwrap_or(false)
+        {
+            caps.push("窗口感知");
+        }
+        if sp
+            .watch
+            .as_ref()
+            .map(|w| !w.paths.is_empty())
+            .unwrap_or(false)
+        {
+            caps.push("文件监控");
+        }
+        let mode_label = if caps.is_empty() {
+            "进程窗口".into()
+        } else {
+            caps.join(" + ")
+        };
+        added.push(ManagedAgent {
+            id: format!("adapter:{}", sp.app),
+            app: sp.app.clone(),
+            kind: "adapter".into(),
+            mode_label,
+            note: if sp.process.is_empty() {
+                "自定义适配器".into()
+            } else {
+                format!("进程 {}", sp.process)
+            },
+            can_edit: true,
+            spec: Some(sp.clone()),
+        });
+    }
+
+    // 2. Coding Agents（已装 Hook 或开箱即用探针且未被隐藏 → 进 added；本机装了但未接/已隐藏 → 进 discovered）
+    for it in base.items {
+        let low = it.app.to_ascii_lowercase();
+        if seen_apps.contains(&low) {
+            continue;
+        }
+        let hidden_now = is_hidden(&it.app);
+        let active_added = !hidden_now && (it.hook_installed || (!it.can_install && it.installed));
+        if active_added {
+            seen_apps.push(low);
+            let (kind, mode_label) = if it.mode == "http_hook" {
+                ("hook", "原生 HTTP Hook")
+            } else if it.mode == "cmd_hook" {
+                ("hook", "极速 CLI Hook")
+            } else {
+                ("probe", "本地只读探针")
+            };
+            added.push(ManagedAgent {
+                id: it.id,
+                app: it.app,
+                kind: kind.into(),
+                mode_label: mode_label.into(),
+                note: it.note,
+                can_edit: false,
+                spec: None,
+            });
+        } else if it.installed {
+            let mode_label = if it.id == "claude" {
+                "原生 HTTP Hook"
+            } else if it.can_install {
+                "极速 CLI Hook"
+            } else {
+                "本地只读探针"
+            };
+            discovered.push(DiscoveredAgent {
+                id: it.id,
+                app: it.app,
+                mode_label: mode_label.into(),
+                note: it.note,
+            });
+        }
+    }
+
+    // 3. GUI 桌面端模板（豆包 / Muse）：仅当本机检测到安装且尚未加入 added 时出现在 discovered
+    let doubao_installed = PathBuf::from(&la).join("Doubao").is_dir();
+    if doubao_installed && !seen_apps.contains(&"豆包".to_string()) {
+        discovered.push(DiscoveredAgent {
+            id: "doubao".into(),
+            app: "豆包".into(),
+            mode_label: "窗口感知 + 文件监控".into(),
+            note: "自动识别停止生成按钮与本地会话写入".into(),
+        });
+    }
+    let muse_installed = PathBuf::from(&pf)
+        .join("WindowsApps")
+        .join("Facebook.Muse_8xx8rvfyw5nnt")
+        .is_dir()
+        || PathBuf::from(&la).join("Packages").read_dir().ok().map(|rd| {
+            rd.flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("muse")
+            })
+        }).unwrap_or(false);
+    if muse_installed && !seen_apps.contains(&"muse".to_string()) {
+        discovered.push(DiscoveredAgent {
+            id: "muse".into(),
+            app: "Muse".into(),
+            mode_label: "窗口感知 + 文件监控".into(),
+            note: "自动识别生成中按钮与本地状态写入".into(),
+        });
+    }
+
+    AgentManageState {
+        port: base.port,
+        listening: base.listening,
+        added,
+        discovered,
+    }
+}
+
+/// 一键添加「发现」里的某个 Agent（装 Hook 或生成适配器 JSON，并取消隐藏）
+pub fn add_discovered(id: &str) -> Result<(String, String), String> {
+    match id {
+        "claude" | "codex" | "cursor" | "gemini" | "windsurf" => {
+            let msg = install_hook(id)?;
+            let app = match id {
+                "claude" => "Claude Code",
+                "codex" => "Codex",
+                "cursor" => "Cursor",
+                "gemini" => "Gemini",
+                _ => "Windsurf",
+            };
+            Ok((app.into(), msg))
+        }
+        "opencode" => Ok(("OpenCode".into(), "已启用 OpenCode 本地只读探针".into())),
+        "antigravity" => Ok(("Antigravity".into(), "已启用 Antigravity 本地只读探针".into())),
+        "doubao" | "muse" => {
+            let tpl = agent_adapters::template_for(id)
+                .ok_or_else(|| format!("未找到模板：{id}"))?;
+            let app = tpl.app.clone();
+            let msg = agent_adapters::save_adapter(tpl)?;
+            Ok((app, msg))
+        }
+        _ => Err(format!("未知发现项：{id}")),
+    }
+}
+
+/// 统一移除任意 Agent（卸 Hook + 删适配器文件 + 清理活跃会话）
+pub fn remove_agent(id: &str, app: &str) -> Result<String, String> {
+    let mut notes = Vec::new();
+    if matches!(id, "claude" | "codex" | "cursor" | "gemini" | "windsurf") {
+        if let Ok(m) = uninstall_hook(id) {
+            notes.push(m);
+        }
+    }
+    let _ = agent_adapters::delete_adapter(app);
+    agent_store::end_session(app, "default");
+    agent_store::end_session(app, "atoll-test");
+    if notes.is_empty() {
+        Ok(format!("已移除 {app}"))
+    } else {
+        Ok(notes.join("；"))
+    }
 }
 
 #[cfg(test)]

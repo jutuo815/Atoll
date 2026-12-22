@@ -742,10 +742,18 @@ fn agent_adapters_list() -> Vec<crate::modules::agent_adapters::AdapterView> {
 
 #[tauri::command]
 fn agent_adapter_save(
+    app_handle: tauri::AppHandle,
     state: State<'_, AtollState>,
     spec: crate::modules::agent_adapters::AgentAdapterSpec,
 ) -> Result<String, String> {
+    let app_name = spec.app.clone();
     let msg = crate::modules::agent_adapters::save_adapter(spec)?;
+    {
+        let mut c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        c.agents.hidden.retain(|h| !h.eq_ignore_ascii_case(&app_name));
+        let _ = c.save();
+    }
+    let _ = app_handle.emit("atoll://cfg-changed", ());
     state.registry.refresh("agents");
     Ok(msg)
 }
@@ -770,6 +778,53 @@ fn agent_running_apps() -> Vec<crate::modules::agent_adapters::RunningAppOption>
 #[tauri::command]
 fn agent_integration_prompt() -> String {
     crate::modules::agent_adapters::integration_prompt()
+}
+
+#[tauri::command]
+fn agent_manage_state(state: State<'_, AtollState>) -> crate::modules::agent_install::AgentManageState {
+    let hidden = state
+        .cfg
+        .lock()
+        .map(|c| c.agents.hidden.clone())
+        .unwrap_or_default();
+    crate::modules::agent_install::manage_state(&hidden)
+}
+
+#[tauri::command]
+fn agent_add_discovered(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AtollState>,
+    id: String,
+) -> Result<String, String> {
+    let (app_name, msg) = crate::modules::agent_install::add_discovered(&id)?;
+    {
+        let mut c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        c.agents.hidden.retain(|h| !h.eq_ignore_ascii_case(&app_name));
+        let _ = c.save();
+    }
+    let _ = app_handle.emit("atoll://cfg-changed", ());
+    state.registry.refresh("agents");
+    Ok(msg)
+}
+
+#[tauri::command]
+fn agent_remove(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AtollState>,
+    id: String,
+    app: String,
+) -> Result<String, String> {
+    let msg = crate::modules::agent_install::remove_agent(&id, &app)?;
+    {
+        let mut c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        if !c.agents.hidden.iter().any(|h| h.eq_ignore_ascii_case(&app)) {
+            c.agents.hidden.push(app);
+        }
+        let _ = c.save();
+    }
+    let _ = app_handle.emit("atoll://cfg-changed", ());
+    state.registry.refresh("agents");
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -1131,8 +1186,16 @@ pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn prefs_open(app: tauri::AppHandle) -> Result<(), String> {
-    open_prefs(&app)
+async fn prefs_open(app: tauri::AppHandle, page: Option<String>) -> Result<(), String> {
+    open_prefs(&app)?;
+    if let Some(p) = page.filter(|s| !s.trim().is_empty()) {
+        let _ = app.emit_to(
+            tauri::EventTarget::webview_window("prefs"),
+            "atoll://prefs-goto",
+            p,
+        );
+    }
+    Ok(())
 }
 
 /// 关设置窗只 hide 不销毁：下次开秒出；hide 前把它从任务栏摘掉（任务栏 0 残留）
@@ -1859,6 +1922,9 @@ fn main() {
             agent_adapter_test,
             agent_running_apps,
             agent_integration_prompt,
+            agent_manage_state,
+            agent_add_discovered,
+            agent_remove,
             peek_app,
             ack_agent,
             stash_copy,

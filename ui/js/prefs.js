@@ -32,8 +32,20 @@
   let testState = { busy: false, ok: null, text: "" };
   let wxQuota = { date: "", count: 0, limit: 1000, soft_limit: 850, hard_limit: 980, mode: "normal" };
   let quotaProviders = { loading: false, error: "", agents: [] };
-  let agentHooks = { loading: false, error: "", port: 17850, listening: false, items: [] };
-  let agentAdapters = { items: [], running: [], formOpen: false, testMsg: "", form: { app: "", process: "", busy: "停止,停止生成,停止回答,Stop,取消生成", wait: "继续生成,确认,允许", watch: "" } };
+  let agentHooks = { loading: false, error: "", port: 17850, listening: false, added: [], discovered: [] };
+  let agentAdapters = {
+    running: [],
+    formOpen: false,
+    advOpen: false,
+    testMsg: "",
+    form: {
+      app: "",
+      process: "",
+      busy: "停止,停止生成,停止回答,Stop,取消生成",
+      wait: "继续生成,确认,允许",
+      watch: "",
+    },
+  };
   let updateState = { busy: false, text: "", ok: null, res: null };
   let lastSaveAt = 0;
 
@@ -63,16 +75,14 @@
     agentHooks.loading = true;
     agentHooks.error = "";
     try {
-      const r = await I.invoke("agent_hooks_status");
+      const r = await I.invoke("agent_manage_state");
       agentHooks.port = (r && r.port) || 17850;
       agentHooks.listening = !!(r && r.listening);
-      agentHooks.items = Array.isArray(r && r.items) ? r.items : [];
+      agentHooks.added = Array.isArray(r && r.added) ? r.added : [];
+      agentHooks.discovered = Array.isArray(r && r.discovered) ? r.discovered : [];
     } catch (e) {
       agentHooks.error = String(e && e.message ? e.message : e);
     }
-    try {
-      agentAdapters.items = (await I.invoke("agent_adapters_list")) || [];
-    } catch (_) {}
     try {
       agentAdapters.running = (await I.invoke("agent_running_apps")) || [];
     } catch (_) {}
@@ -725,121 +735,134 @@
 
   function pageAgents() {
     const a = agentsCfg();
-    const modeLabel = (m) =>
-      m === "http_hook"
-        ? "原生 HTTP Hook"
-        : m === "cmd_hook"
-        ? "极速 CLI Hook"
-        : m === "probe"
-        ? "零配置本地探针"
-        : "进程/窗口";
+    const dotColor = agentHooks.listening ? "var(--st-run)" : "var(--t3)";
     const statusText = agentHooks.listening
-      ? `监听中 · 127.0.0.1:${agentHooks.port}`
-      : `端口 ${agentHooks.port} 未监听（仅文件通道可用）`;
-    const listHtml = agentHooks.loading
-      ? `<div class="set-row"><div class="set-l"><b>正在探测本机 Agent…</b></div></div>`
-      : (agentHooks.items || [])
-          .map((it) => {
-            const btns = it.can_install
-              ? it.hook_installed
-                ? `<button class="chip" data-act="agent-hook-uninstall" data-id="${esc(it.id)}">卸载</button>
-                   <button class="chip on" data-act="agent-hook-test" data-app="${esc(it.app)}">测试信号</button>`
-                : `<button class="chip on" data-act="agent-hook-install" data-id="${esc(it.id)}">一键接入</button>`
-              : `<button class="chip" data-act="agent-hook-test" data-app="${esc(it.app)}">测试信号</button>`;
-            const badge = it.installed ? "" : "（未检测到目录）";
-            return `
-              <div class="set-row">
-                <div class="set-l">
-                  <b>${esc(it.app)}${badge} · ${esc(modeLabel(it.mode))}</b>
-                  <span style="font-size:11.5px;color:var(--t3);display:block;margin-top:2px">${esc(it.note)}</span>
-                </div>
-                <div style="display:flex;gap:6px;flex:none">${btns}</div>
-              </div>`;
-          })
-          .join("");
-
-    const adapterRows = (agentAdapters.items || [])
-      .map((av) => {
-        const sp = av.spec || {};
-        const caps = [];
-        if (sp.uia && ((sp.uia.busy_buttons || []).length || (sp.uia.wait_buttons || []).length)) {
-          caps.push("UIA 按钮探测");
-        }
-        if (sp.watch && (sp.watch.paths || []).length) {
-          caps.push("文件写入监控");
-        }
-        const tag = av.builtin ? "内置模板" : "自定义";
-        return `
-          <div class="set-row">
-            <div class="set-l">
-              <b>${esc(sp.app)} · ${esc(sp.process || "—")} <span style="font-weight:400;color:var(--t3)">（${tag}）</span></b>
-              <span style="font-size:11.5px;color:var(--t3);display:block;margin-top:2px">${esc(caps.join(" + ") || "进程/窗口")}</span>
-            </div>
-            <div style="display:flex;gap:6px;flex:none">
-              <button class="chip" data-act="agent-adapter-test-existing" data-app="${esc(sp.app)}">实测</button>
-              ${av.builtin ? "" : `<button class="chip" data-act="agent-adapter-delete" data-app="${esc(sp.app)}">删除</button>`}
-            </div>
-          </div>`;
-      })
-      .join("");
+      ? `桥接就绪 · 127.0.0.1:${agentHooks.port}`
+      : `端口 ${agentHooks.port} 未监听`;
 
     const runOpts = (agentAdapters.running || [])
-      .map((r) => `<option value="${esc(r.process)}" data-title="${esc(r.title)}">${esc(r.process)} — ${esc(r.title)}</option>`)
+      .map(
+        (r) =>
+          `<option value="${esc(r.process)}" data-title="${esc(r.title)}">${esc(r.process)} — ${esc(r.title)}</option>`
+      )
       .join("");
+
+    const advHtml = agentAdapters.advOpen
+      ? `
+        <input id="agBusy" class="set-in" placeholder="干活时出现的按钮词（逗号分隔）" value="${esc(agentAdapters.form.busy)}" />
+        <input id="agWait" class="set-in" placeholder="等你确认的按钮词（逗号分隔）" value="${esc(agentAdapters.form.wait)}" />
+        <input id="agWatch" class="set-in" placeholder="可选：监控日志/库路径（支持 %LOCALAPPDATA% 与 *）" value="${esc(agentAdapters.form.watch)}" />`
+      : "";
 
     const formHtml = agentAdapters.formOpen
       ? `
-        <div class="set-row" style="flex-direction:column;align-items:stretch;gap:8px;padding-top:10px">
-          <div style="display:flex;gap:8px;align-items:center">
-            <select id="agPick" class="set-in" style="flex:1" data-in="ag-pick">
-              <option value="">从当前运行窗口快选进程…</option>
-              ${runOpts}
-            </select>
-            <button class="chip" data-act="agent-hooks-refresh">刷新窗口</button>
+        <div class="set-card">
+          <div class="set-h" style="display:flex;justify-content:space-between;align-items:center">
+            <span>添加 / 编辑 Agent</span>
+            <button class="chip" data-act="agent-adapter-toggle">关闭</button>
           </div>
-          <div style="display:flex;gap:8px">
-            <input id="agApp" class="set-in" style="flex:1" placeholder="显示名（如 Kimi / 元宝 / 豆包）" value="${esc(agentAdapters.form.app)}" />
-            <input id="agProc" class="set-in" style="flex:1" placeholder="进程名（不含 .exe，如 kimi）" value="${esc(agentAdapters.form.process)}" />
+          <div class="set-row" style="flex-direction:column;align-items:stretch;gap:8px;padding-top:8px">
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="agPick" class="set-in" style="flex:1" data-in="ag-pick">
+                <option value="">从当前运行窗口快选…</option>
+                ${runOpts}
+              </select>
+              <button class="chip" data-act="agent-hooks-refresh">刷新</button>
+            </div>
+            <div style="display:flex;gap:8px">
+              <input id="agApp" class="set-in" style="flex:1" placeholder="显示名（如 豆包 / Kimi / 元宝）" value="${esc(agentAdapters.form.app)}" />
+              <input id="agProc" class="set-in" style="flex:1" placeholder="进程名（不含 .exe）" value="${esc(agentAdapters.form.process)}" />
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <button class="chip" data-act="agent-adapter-adv">${agentAdapters.advOpen ? "收起高级规则 ▴" : "高级探测规则（已预填通用词）▾"}</button>
+              <span style="font-size:11px;color:var(--t3)">保存为标准 JSON，热加载立即生效</span>
+            </div>
+            ${advHtml}
+            ${agentAdapters.testMsg ? `<div style="font-size:11.5px;color:var(--t2)">${esc(agentAdapters.testMsg)}</div>` : ""}
+            <div style="display:flex;gap:8px;justify-content:flex-end">
+              <button class="chip" data-act="agent-adapter-test-form">实测</button>
+              <button class="chip on" data-act="agent-adapter-save">保存</button>
+            </div>
           </div>
-          <input id="agBusy" class="set-in" placeholder="干活时出现的按钮词（逗号分隔）" value="${esc(agentAdapters.form.busy)}" />
-          <input id="agWait" class="set-in" placeholder="等你确认的按钮词（逗号分隔）" value="${esc(agentAdapters.form.wait)}" />
-          <input id="agWatch" class="set-in" placeholder="可选：监控日志/库路径（支持 %LOCALAPPDATA% 与 *）" value="${esc(agentAdapters.form.watch)}" />
-          ${agentAdapters.testMsg ? `<div style="font-size:11.5px;color:var(--t2)">${esc(agentAdapters.testMsg)}</div>` : ""}
-          <div style="display:flex;gap:8px;justify-content:flex-end">
-            <button class="chip" data-act="agent-adapter-toggle">取消</button>
-            <button class="chip" data-act="agent-adapter-test-form">实测探测</button>
-            <button class="chip on" data-act="agent-adapter-save">保存并热加载</button>
+        </div>`
+      : "";
+
+    const addedList = agentHooks.added || [];
+    const addedHtml = agentHooks.loading
+      ? `<div class="set-row"><div class="set-l"><b>正在读取…</b></div></div>`
+      : addedList.length
+      ? addedList
+          .map(
+            (it) => `
+          <div class="set-row">
+            <div class="set-l">
+              <b>${esc(it.app)} <span style="font-weight:500;font-size:11px;color:var(--t3);margin-left:4px">${esc(it.mode_label)}</span></b>
+              <span style="font-size:11.5px;color:var(--t3);display:block;margin-top:2px">${esc(it.note)}</span>
+            </div>
+            <div style="display:flex;gap:6px;flex:none">
+              <button class="chip" data-act="agent-managed-test" data-id="${esc(it.id)}" data-app="${esc(it.app)}" data-kind="${esc(it.kind)}">测试</button>
+              ${it.can_edit ? `<button class="chip" data-act="agent-managed-edit" data-app="${esc(it.app)}">编辑</button>` : ""}
+              <button class="chip" data-act="agent-managed-remove" data-id="${esc(it.id)}" data-app="${esc(it.app)}">移除</button>
+            </div>
+          </div>`
+          )
+          .join("")
+      : `
+        <div class="set-row" style="flex-direction:column;align-items:flex-start;gap:8px;padding:12px 0">
+          <b>还没有接入任何 Agent</b>
+          <span style="font-size:12px;color:var(--t3)">从下方「本机发现」一键添加，或点右上角「+ 添加 Agent」选择任意软件，也可以点「让 AI 帮我接」把标准提示词发给你的 AI 自己配。</span>
+          <div style="display:flex;gap:8px;margin-top:2px">
+            <button class="chip on" data-act="agent-adapter-toggle">+ 添加 Agent</button>
+            <button class="chip" data-act="agent-copy-prompt">让 AI 帮我接</button>
           </div>
+        </div>`;
+
+    const discList = agentHooks.discovered || [];
+    const discCard = discList.length
+      ? `
+        <div class="set-card">
+          <div class="set-h">本机发现（可一键添加）</div>
+          ${discList
+            .map(
+              (d) => `
+            <div class="set-row">
+              <div class="set-l">
+                <b>${esc(d.app)} <span style="font-weight:500;font-size:11px;color:var(--t3);margin-left:4px">${esc(d.mode_label)}</span></b>
+                <span style="font-size:11.5px;color:var(--t3);display:block;margin-top:2px">${esc(d.note)}</span>
+              </div>
+              <button class="chip on" data-act="agent-add-discovered" data-id="${esc(d.id)}">+ 添加</button>
+            </div>`
+            )
+            .join("")}
         </div>`
       : "";
 
     return `
       <div class="set-card">
-        <div class="set-h">标准接口与自接入</div>
-        <div class="set-row">
-          <div class="set-l">
-            <b>本地桥接服务</b>
-            <span style="font-size:11.5px;color:var(--t3);display:block">${esc(statusText)}</span>
+        <div class="set-row" style="padding:2px 0">
+          <div class="set-l" style="display:flex;align-items:center;gap:8px">
+            <i style="width:7px;height:7px;border-radius:50%;background:${dotColor};display:inline-block"></i>
+            <span style="font-size:12.5px;color:var(--t2)">${esc(statusText)}</span>
           </div>
           <div style="display:flex;gap:6px;flex:none">
-            <button class="chip on" data-act="agent-copy-prompt">复制自接入提示词</button>
-            <button class="chip" data-act="agent-hooks-refresh">重新探测</button>
+            <button class="chip" data-act="agent-copy-prompt" title="复制标准接口提示词，发给任意 Agent 即可自动接入">让 AI 帮我接</button>
+            <button class="chip on" data-act="agent-adapter-toggle">+ 添加 Agent</button>
           </div>
         </div>
-        ${row("允许在岛内直接审批（Allow / Deny）", "", sw("agent-inline-approval", !!a.inline_approval))}
-        ${row("长任务完成 / 等待审批柔和提示音（全屏自动静音）", "", sw("agent-sound-notify", !!a.sound_notify))}
       </div>
+      ${formHtml}
       <div class="set-card">
         <div class="set-h" style="display:flex;justify-content:space-between;align-items:center">
-          <span>GUI 桌面端 / 自定义适配器（adapters/*.json 热加载）</span>
-          <button class="chip on" data-act="agent-adapter-toggle">${agentAdapters.formOpen ? "收起表单" : "+ 添加 Agent"}</button>
+          <span>我的 Agent（${addedList.length}）</span>
+          <button class="chip" data-act="agent-hooks-refresh">刷新</button>
         </div>
-        ${formHtml}
-        ${adapterRows || `<div class="set-row"><div class="set-l"><b>暂无适配器</b></div></div>`}
+        ${addedHtml}
       </div>
+      ${discCard}
       <div class="set-card">
-        <div class="set-h">Coding Agent Hook 一键接入（自动备份原配置，安全合并）</div>
-        ${listHtml || `<div class="set-row"><div class="set-l"><b>暂未检测到支持的 Agent</b></div></div>`}
+        <div class="set-h">交互与提醒</div>
+        ${row("允许在岛内直接审批（Allow / Deny）", "", sw("agent-inline-approval", !!a.inline_approval))}
+        ${row("长任务完成 / 等待审批柔和提示音（全屏静音）", "", sw("agent-sound-notify", !!a.sound_notify))}
       </div>`;
   }
 
@@ -1236,6 +1259,7 @@
     }
     if (name === "agent-adapter-toggle") {
       agentAdapters.formOpen = !agentAdapters.formOpen;
+      agentAdapters.advOpen = false;
       agentAdapters.testMsg = "";
       if (agentAdapters.formOpen) {
         try {
@@ -1244,14 +1268,68 @@
       }
       return renderPage();
     }
+    if (name === "agent-adapter-adv") {
+      agentAdapters.form = {
+        app: readVal("agApp") || agentAdapters.form.app,
+        process: readVal("agProc") || agentAdapters.form.process,
+        busy: readVal("agBusy") || agentAdapters.form.busy,
+        wait: readVal("agWait") || agentAdapters.form.wait,
+        watch: readVal("agWatch") || agentAdapters.form.watch,
+      };
+      agentAdapters.advOpen = !agentAdapters.advOpen;
+      return renderPage();
+    }
+    if (name === "agent-add-discovered") {
+      const msg = await I.invoke("agent_add_discovered", { id: d.id });
+      toast(String(msg || "已添加"));
+      await loadAgentHooks();
+      return renderPage();
+    }
+    if (name === "agent-managed-remove") {
+      const msg = await I.invoke("agent_remove", { id: d.id || "", app: d.app || "" });
+      toast(String(msg || "已移除"));
+      await loadAgentHooks();
+      return renderPage();
+    }
+    if (name === "agent-managed-edit") {
+      const found = (agentHooks.added || []).find((x) => x.app === d.app && x.spec);
+      if (found && found.spec) {
+        const sp = found.spec;
+        agentAdapters.form = {
+          app: sp.app || "",
+          process: sp.process || "",
+          busy: ((sp.uia && sp.uia.busy_buttons) || []).join(","),
+          wait: ((sp.uia && sp.uia.wait_buttons) || []).join(","),
+          watch: ((sp.watch && sp.watch.paths) || []).join(","),
+        };
+        agentAdapters.formOpen = true;
+        agentAdapters.advOpen = true;
+        agentAdapters.testMsg = "";
+        return renderPage();
+      }
+      return;
+    }
+    if (name === "agent-managed-test") {
+      if (d.kind === "adapter") {
+        const found = (agentHooks.added || []).find((x) => x.app === d.app && x.spec);
+        if (found && found.spec) {
+          const res = await I.invoke("agent_adapter_test", { spec: found.spec });
+          toast(`${d.app}：${res}`);
+          return;
+        }
+      }
+      const msg = await I.invoke("agent_hook_test", { app: d.app || "Claude Code" });
+      toast(String(msg || "已发送测试信号"));
+      return;
+    }
     if (name === "agent-adapter-test-form") {
       const spec = buildAdapterSpecFromForm();
       agentAdapters.form = {
-        app: readVal("agApp"),
-        process: readVal("agProc"),
-        busy: readVal("agBusy"),
-        wait: readVal("agWait"),
-        watch: readVal("agWatch"),
+        app: readVal("agApp") || agentAdapters.form.app,
+        process: readVal("agProc") || agentAdapters.form.process,
+        busy: readVal("agBusy") || agentAdapters.form.busy,
+        wait: readVal("agWait") || agentAdapters.form.wait,
+        watch: readVal("agWatch") || agentAdapters.form.watch,
       };
       agentAdapters.testMsg = String(await I.invoke("agent_adapter_test", { spec }));
       return renderPage();
@@ -1259,8 +1337,9 @@
     if (name === "agent-adapter-save") {
       const spec = buildAdapterSpecFromForm();
       const msg = await I.invoke("agent_adapter_save", { spec });
-      toast(String(msg || "已保存并热加载"));
+      toast(String(msg || "已保存"));
       agentAdapters.formOpen = false;
+      agentAdapters.advOpen = false;
       agentAdapters.testMsg = "";
       agentAdapters.form = {
         app: "",
@@ -1271,20 +1350,6 @@
       };
       await loadAgentHooks();
       return renderPage();
-    }
-    if (name === "agent-adapter-delete") {
-      const msg = await I.invoke("agent_adapter_delete", { app: d.app });
-      toast(String(msg || "已移除"));
-      await loadAgentHooks();
-      return renderPage();
-    }
-    if (name === "agent-adapter-test-existing") {
-      const found = (agentAdapters.items || []).find((x) => x.spec && x.spec.app === d.app);
-      if (found) {
-        const res = await I.invoke("agent_adapter_test", { spec: found.spec });
-        toast(`${d.app}：${res}`);
-      }
-      return;
     }
 
     /* ── 额度接入：API Key 保存 / 清除、账号连接 / 完成连接 / 断开 ── */
@@ -1417,6 +1482,16 @@
     render();
 
     if (I.listen) {
+      I.listen("atoll://prefs-goto", async (ev) => {
+        const target = String((ev && ev.payload) || "").trim();
+        if (target && PAGES.some((p) => p.id === target)) {
+          page = target;
+          if (page === "agents") await loadAgentHooks();
+          if (page === "quota") await loadQuotaProviders();
+          if (page === "weather") await loadWxQuota();
+          render();
+        }
+      });
       I.listen("atoll://cfg-changed", async () => {
         if (Date.now() - lastSaveAt < 250) return;
         await reloadState();

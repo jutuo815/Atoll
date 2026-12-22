@@ -192,10 +192,18 @@ fn safe_filename(app: &str) -> String {
     }
 }
 
-/// 读取 `%APPDATA%\atoll\adapters\*.json`（合并内置模板，用户同名文件优先）
+/// 按 id 或显示名查找内置 GUI 模板（仅在用户点「+ 添加」时用来生成真实 JSON 文件）
+pub fn template_for(id_or_app: &str) -> Option<AgentAdapterSpec> {
+    let key = id_or_app.trim().to_ascii_lowercase();
+    builtin_adapters().into_iter().find(|b| {
+        b.app.to_ascii_lowercase() == key || b.process.to_ascii_lowercase() == key
+    })
+}
+
+/// 读取 `%APPDATA%\atoll\adapters\*.json`（只认真实落盘的适配器文件，能加就能删）
 pub fn load_all() -> Vec<AdapterView> {
     let dir = crate::engine::paths::adapters_dir();
-    let mut user_specs: Vec<(AgentAdapterSpec, PathBuf)> = Vec::new();
+    let mut out: Vec<AdapterView> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
@@ -207,46 +215,17 @@ pub fn load_all() -> Vec<AdapterView> {
                     spec.app = spec.app.trim().to_string();
                     spec.process = spec.process.trim().trim_end_matches(".exe").to_string();
                     if !spec.app.is_empty() {
-                        user_specs.push((spec, p));
+                        out.push(AdapterView {
+                            spec,
+                            builtin: false,
+                            file_path: p.display().to_string(),
+                        });
                     }
                 }
             }
         }
     }
-
-    let mut out: Vec<AdapterView> = Vec::new();
-    // 先放内置模板（若用户覆盖了同名 app 则跳过内置）
-    for b in builtin_adapters() {
-        if let Some((u, p)) = user_specs
-            .iter()
-            .find(|(u, _)| u.app.eq_ignore_ascii_case(&b.app))
-        {
-            out.push(AdapterView {
-                spec: u.clone(),
-                builtin: false,
-                file_path: p.display().to_string(),
-            });
-        } else {
-            out.push(AdapterView {
-                spec: b,
-                builtin: true,
-                file_path: String::new(),
-            });
-        }
-    }
-    // 再追加用户新增的自定义 Agent
-    for (u, p) in user_specs {
-        if !out
-            .iter()
-            .any(|v| v.spec.app.eq_ignore_ascii_case(&u.app))
-        {
-            out.push(AdapterView {
-                spec: u,
-                builtin: false,
-                file_path: p.display().to_string(),
-            });
-        }
-    }
+    out.sort_by(|a, b| a.spec.app.cmp(&b.spec.app));
     out
 }
 

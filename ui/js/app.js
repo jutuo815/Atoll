@@ -1329,6 +1329,13 @@
       return;
     }
 
+    const openAgentPrefs = e.target.closest("[data-open-agent-prefs]");
+    if (openAgentPrefs) {
+      e.stopPropagation();
+      I.invoke("prefs_open", { page: "agents" }).catch((err) => I.log(`打开 Agent 设置失败：${err}`));
+      return;
+    }
+
     const histBtn = e.target.closest("[data-agent-hist-toggle]");
     if (histBtn) {
       e.stopPropagation();
