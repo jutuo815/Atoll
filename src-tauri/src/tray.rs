@@ -7,7 +7,7 @@
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 /// 编译期嵌进来的两套托盘图（RGBA，交给 tray 用）
 const TRAY_DARK_PNG: &[u8] = include_bytes!("../icons/tray-dark.png");
@@ -111,7 +111,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         // 左键自己处理（显示/隐藏），右键才弹菜单
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "quit" => app.exit(0),
+            "quit" => crate::shutdown(app),
             "toggle" => toggle_window(app),
             "prefs" => {
                 // 设置是独立窗口（可激活、能打字），不再往面板里跳页

@@ -10,7 +10,8 @@ window.Atoll = window.Atoll || {};
   I.invoke = T && T.core && T.core.invoke ? T.core.invoke : async () => undefined;
   I.listen = T && T.event ? T.event.listen.bind(T.event) : null;
 
-  /* 没有 devtools 时的排错出口：写到 C:\WorkXingYao\atoll-debug.log */
+  /* 没有 devtools 时的排错出口：写到 %APPDATA%\atoll\atoll-debug.log
+     发布版后端会按 ATOLL_DEBUG 门控，前端不用判断。 */
   I.log = (msg) => I.invoke("dbg_log", { msg: `${new Date().toISOString()} ${msg}` }).catch(() => {});
 
   I.esc = (s) =>
@@ -24,13 +25,33 @@ window.Atoll = window.Atoll || {};
 
   I.pad = (n) => String(n).padStart(2, "0");
 
-  /* 后端给的 updated_at 是「本地时间按 UTC 记的毫秒」，所以这里直接取模，
-     不要走 new Date()，否则会被时区再加一次偏移。 */
+  /* updated_at / at 统一是真实 UTC Unix 毫秒，直接用 Date 按本地时区取时分 */
   I.hhmm = (ms) => {
     if (!ms) return "--:--";
-    const mins = Math.floor(ms / 60000) % 1440;
-    return `${I.pad(Math.floor(mins / 60))}:${I.pad(mins % 60)}`;
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return "--:--";
+    return `${I.pad(d.getHours())}:${I.pad(d.getMinutes())}`;
   };
 
   I.el = (id) => document.getElementById(id);
+
+  /* 轻提示：岛面板里很多操作没有输入框/弹窗可依托，给一句话反馈。
+     固定一个节点复用，重复调用只换文字并续命，不会叠出一串。 */
+  let toastEl = null;
+  let toastTimer = 0;
+  I.toast = (msg, ms) => {
+    if (!document.body) return;
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.className = "toast";
+      toastEl.setAttribute("role", "status");
+      document.body.appendChild(toastEl);
+    }
+    toastEl.textContent = String(msg ?? "");
+    toastEl.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      if (toastEl) toastEl.classList.remove("on");
+    }, ms || 1600);
+  };
 })(window.Atoll);

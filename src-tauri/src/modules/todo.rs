@@ -1,5 +1,7 @@
 // 还没接的模块：一个类型覆盖全部，省得为占位写四份样板。
 // 特征是 status = Todo、cost = NONE：框架不会为它起线程，禁用/启用都是零开销。
+// 以后接新模块时用 `todo::new(...)` 当占位（目前所有模块都接上了，留作模板）。
+#![allow(dead_code)]
 
 use serde_json::{json, Value};
 use std::time::Duration;

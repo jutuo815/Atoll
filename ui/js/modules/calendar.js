@@ -52,12 +52,20 @@
         lines.push(`<div class="cal-line work"><b>补班</b><span>${I.esc(when)}</span></div>`);
       }
 
+      const off = Number(data.offset) || 0;
+      const now = new Date();
       return `
         <div class="cal-head">
           <div class="cal-title">${data.year} 年 ${data.month} 月</div>
-          <div class="cal-meta">${I.esc(meta.join(" · "))}</div>
+          <div class="cal-nav">
+            ${off !== 0 ? `<button class="cal-today" data-cal-reset title="回到本月">今天</button>` : ""}
+            <button class="cal-arrow" data-cal-shift="-1" title="上个月">‹</button>
+            <button class="cal-arrow" data-cal-shift="1" title="下个月">›</button>
+          </div>
         </div>
-        <div class="cal-sub">今天 ${data.month} 月 ${data.today} 日 周${I.esc(data.weekday_text)}</div>
+        <div class="cal-sub">今天 ${now.getMonth() + 1} 月 ${now.getDate()} 日 周${I.esc(data.weekday_text)}${
+          off !== 0 ? ` · 查看 ${off > 0 ? "+" : ""}${off} 月` : ""
+        } · ${I.esc(meta.join(" · "))}</div>
         <div class="cal-grid">
           ${WD.map((w, i) => `<div class="cal-wd${i >= 5 ? " we" : ""}">${w}</div>`).join("")}
           ${cellsHtml}

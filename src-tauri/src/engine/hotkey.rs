@@ -1,13 +1,11 @@
-// 全局热键：一个线程、一个 RegisterHotKey、一个消息循环。
+// 全局热键：每个热键一条专用线程（RegisterHotKey 把 WM_HOTKEY 投到注册它的线程队列），
+// 独立 HOTKEY_ID，退出时可注销（见 unregister_all）。
 //
-// 为什么单独开线程：RegisterHotKey 把 WM_HOTKEY 投递到**注册它的那个线程**的消息队列，
-// 主线程被 Tauri 的事件循环占着，塞不进自己的 GetMessage；开一条专用线程最干净，
-// 也不用 poll（不按键时它就一直睡着，零 CPU）。
-//
-// 现在的绑定只认 `Alt+\``（Alt + 数字行最左边那个键）。要加别的键就在 parse 里扩，
-// 别把键名判断散到别处。
+// 绑定的解析支持修饰键 Alt/Ctrl/Shift/Win + 字母 a–z、数字 0–9、f1–f12、` . space tab 等。
+// 认不出来的写法直接返回 Err —— 以前静默回退到 0xC0 会和别的热键撞 ID/键位，注册必然失败。
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Mutex;
 use std::thread;
 
 /// 当前绑定的解析结果：修饰键 + 虚拟键码
@@ -17,57 +15,110 @@ pub struct Binding {
     pub vk: u32,
 }
 
-/// `"Alt+`"` / `"Ctrl+Shift+."` → Binding。认不出来就返回默认的 Alt+`。
-pub fn parse(spec: &str) -> Binding {
-    let s = spec.trim().to_ascii_lowercase();
-    let mut modifiers = 0u32;
-    let mut vk: Option<u32> = None;
-    for part in s.split('+') {
-        match part.trim() {
-            "alt" => modifiers |= 1, // MOD_ALT
-            "ctrl" | "control" => modifiers |= 2,
-            "shift" => modifiers |= 4,
-            "`" | "·" | "backquote" | "oem_3" => vk = Some(0xC0),
-            "." | "period" => vk = Some(0xBE),
-            "f1" => vk = Some(0x70),
-            _ => {}
+/// 解析按键部分（不含修饰键）。认不出来返回 None。
+fn parse_key(k: &str) -> Option<u32> {
+    let s = k.trim();
+    match s {
+        "`" | "·" | "backquote" | "oem_3" => Some(0xC0),
+        "." | "period" => Some(0xBE),
+        "," | "comma" => Some(0xBC),
+        "space" | "spacebar" => Some(0x20),
+        "tab" => Some(0x09),
+        "enter" | "return" => Some(0x0D),
+        _ if s.len() == 1 => {
+            let b = s.as_bytes()[0];
+            if b.is_ascii_alphabetic() {
+                Some(b.to_ascii_uppercase() as u32)
+            } else if b.is_ascii_digit() {
+                Some(b as u32)
+            } else {
+                None
+            }
         }
-    }
-    Binding {
-        modifiers: modifiers | 0x4000, // MOD_NOREPEAT：按住不放不会连发一串
-        vk: vk.unwrap_or(0xC0),
+        _ if s.starts_with('f') => s[1..]
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| (1..=12).contains(&n))
+            .map(|n| 0x6F + n),
+        _ => None,
     }
 }
 
-fn slot() -> &'static OnceLock<Binding> {
-    static B: OnceLock<Binding> = OnceLock::new();
-    &B
+/// `"Alt+`"` / `"Ctrl+Shift+."` / `"Alt+S"` → Binding。认不出来返回 Err（不静默回退）。
+pub fn parse(spec: &str) -> Result<Binding, String> {
+    let s = spec.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return Err("热键是空的".into());
+    }
+    let mut modifiers = 0u32;
+    let mut vk: Option<u32> = None;
+    for part in s.split('+') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        match p {
+            "alt" => modifiers |= 1, // MOD_ALT
+            "ctrl" | "control" => modifiers |= 2,
+            "shift" => modifiers |= 4,
+            "win" | "super" | "meta" => modifiers |= 8, // MOD_WIN
+            _ => match parse_key(p) {
+                Some(code) => {
+                    if vk.is_some() {
+                        return Err(format!("热键 {spec} 里出现了多个主键"));
+                    }
+                    vk = Some(code);
+                }
+                None => return Err(format!("认不出热键 {spec} 里的「{p}」")),
+            },
+        }
+    }
+    let Some(vk) = vk else {
+        return Err(format!("热键 {spec} 没有主键"));
+    };
+    if modifiers == 0 {
+        return Err(format!("热键 {spec} 缺少修饰键（至少 Alt / Ctrl / Shift / Win 之一）"));
+    }
+    Ok(Binding {
+        modifiers: modifiers | 0x4000, // MOD_NOREPEAT：按住不放不会连发一串
+        vk,
+    })
 }
+
+/// 已注册热键的 (id, 注册线程 tid, join handle)，退出或重注册时确保旧线程先退出再释放
+struct Registered {
+    id: i32,
+    tid: u32,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+static HOTKEYS: Mutex<Vec<Registered>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicI32 = AtomicI32::new(0x15);
 
 /// 启动热键线程。`on_hotkey` 在热键线程里被调用，别在里面干重活。
 pub fn setup<F>(spec: &str, on_hotkey: F) -> Result<Binding, String>
 where
     F: Fn() + Send + 'static,
 {
-    let binding = parse(spec);
+    let binding = parse(spec)?;
     let spec_own = spec.to_string();
-    let _ = slot().set(binding);
 
     #[cfg(windows)]
     {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+        };
         use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
-        const HOTKEY_ID: i32 = 0x15;
-
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-        thread::Builder::new()
-            .name("hotkey".into())
+        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel::<Result<u32, String>>();
+        let join = thread::Builder::new()
+            .name(format!("hotkey-{id}"))
             .spawn(move || unsafe {
                 // 注册要在这个线程里做，消息才会回到这里
                 let ok = RegisterHotKey(
                     None,
-                    HOTKEY_ID,
+                    id,
                     HOT_KEY_MODIFIERS(binding.modifiers),
                     binding.vk,
                 );
@@ -78,23 +129,35 @@ where
                     )));
                     return;
                 }
-                let _ = tx.send(Ok(()));
-                eprintln!(
-                    "[hotkey] tid={}",
-                    windows::Win32::System::Threading::GetCurrentThreadId()
-                );
+                let tid = windows::Win32::System::Threading::GetCurrentThreadId();
+                let _ = tx.send(Ok(tid));
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    if msg.message == WM_HOTKEY {
+                    if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == id {
                         on_hotkey();
                     }
                 }
+                // UnregisterHotKey(None, id) 必须在注册它的同一线程里调才有效
+                let _ = UnregisterHotKey(None, id);
             })
             .map_err(|e| e.to_string())?;
 
         match rx.recv_timeout(std::time::Duration::from_secs(3)) {
-            Ok(Ok(())) => Ok(binding),
-            Ok(Err(e)) => Err(e),
+            Ok(Ok(tid)) => {
+                HOTKEYS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(Registered {
+                        id,
+                        tid,
+                        join: Some(join),
+                    });
+                Ok(binding)
+            }
+            Ok(Err(e)) => {
+                let _ = join.join();
+                Err(e)
+            }
             Err(_) => Err("热键线程没起来".into()),
         }
     }
@@ -105,13 +168,35 @@ where
     }
 }
 
+/// 退出或重注册前注销全部热键：投 WM_QUIT 并等待线程真退出（避免旧注册尚未释放就撞键）。
+pub fn unregister_all() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        let list: Vec<Registered> = HOTKEYS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for mut reg in list {
+            let _ = reg.id;
+            unsafe {
+                let _ = PostThreadMessageW(reg.tid, WM_QUIT, None, None);
+            }
+            if let Some(j) = reg.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn alt_backquote_is_the_default() {
-        let b = parse("Alt+`");
+        let b = parse("Alt+`").unwrap();
         assert_eq!(b.vk, 0xC0, "反引号键");
         assert_eq!(b.modifiers & 1, 1, "带 Alt");
         assert_eq!(b.modifiers & 0x4000, 0x4000, "带 NOREPEAT");
@@ -119,14 +204,29 @@ mod tests {
 
     #[test]
     fn parse_is_case_and_space_tolerant() {
-        assert_eq!(parse(" alt + ` "), parse("Alt+`"));
-        assert_eq!(parse("CTRL+SHIFT+F1").vk, 0x70);
-        assert_eq!(parse("Ctrl+Shift+F1").modifiers & 6, 6, "Ctrl + Shift 都在");
+        assert_eq!(parse(" alt + ` ").unwrap(), parse("Alt+`").unwrap());
+        assert_eq!(parse("CTRL+SHIFT+F1").unwrap().vk, 0x70);
+        assert_eq!(parse("Ctrl+Shift+F1").unwrap().modifiers & 6, 6, "Ctrl + Shift 都在");
     }
 
     #[test]
-    fn unknown_spec_falls_back_instead_of_panicking() {
-        let b = parse("Hyper+Q");
-        assert_eq!(b.vk, 0xC0, "认不出来就用默认键，不至于开不了机");
+    fn letters_digits_and_fkeys_are_parsed() {
+        assert_eq!(parse("Alt+S").unwrap().vk, 0x53, "Alt+S 必须解析成 S 键");
+        assert_eq!(parse("Alt+s").unwrap().vk, 0x53, "大小写不敏感");
+        assert_eq!(parse("Ctrl+0").unwrap().vk, 0x30);
+        assert_eq!(parse("Ctrl+9").unwrap().vk, 0x39);
+        assert_eq!(parse("Alt+F12").unwrap().vk, 0x7B);
+        assert_eq!(parse("Ctrl+Space").unwrap().vk, 0x20);
+        assert_eq!(parse("Alt+Tab").unwrap().vk, 0x09);
+        assert_eq!(parse("Win+Shift+A").unwrap().modifiers & 8, 8);
+    }
+
+    #[test]
+    fn unknown_spec_is_an_error_not_a_silent_fallback() {
+        assert!(parse("Hyper+Q").is_err(), "不认识的修饰键要报错");
+        assert!(parse("Alt+Nope").is_err(), "不认识的主键要报错");
+        assert!(parse("S").is_err(), "没有修饰键不算合法全局热键");
+        assert!(parse("Alt+F13").is_err(), "F13 不存在");
+        assert!(parse("Alt+`+S").is_err(), "多个主键要报错");
     }
 }

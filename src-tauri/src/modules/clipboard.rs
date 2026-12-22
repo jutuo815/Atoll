@@ -23,6 +23,15 @@ const MAX_ITEMS: usize = 8;
 const MAX_CHARS: usize = 64 * 1024;
 const PREVIEW_CHARS: usize = 90;
 
+/// 一次剪贴板嗅探的结果。
+/// 必须区分「打开失败（Busy）」和「打开了但没有可记的内容（Skip）」：
+/// 前者不能推进 last_seq，否则占着剪贴板的那一瞬间就漏掉一条。
+enum Sniff {
+    Item(Item),
+    Skip,
+    Busy,
+}
+
 #[derive(Clone, Debug)]
 struct Item {
     seq: u32,
@@ -94,12 +103,20 @@ impl Module for Clipboard {
             .map_err(|_| "剪贴板状态锁坏了".to_string())?;
         let seq = sys::sequence();
         if seq != 0 && seq != st.last_seq {
-            st.last_seq = seq;
             // 自己刚写回去的那一条不要再记一遍（否则点一次复制就多一条一模一样的）
-            if !sys::own_seq_is(seq) {
-                if let Some(item) = sys::sniff(seq) {
-                    st.items.insert(0, item);
-                    st.items.truncate(MAX_ITEMS);
+            if sys::own_seq_is(seq) {
+                st.last_seq = seq;
+            } else {
+                match sys::sniff(seq) {
+                    Sniff::Item(item) => {
+                        st.last_seq = seq;
+                        st.items.insert(0, item);
+                        st.items.truncate(MAX_ITEMS);
+                    }
+                    Sniff::Skip => st.last_seq = seq,
+                    // 剪贴板正被别的程序占着：**不推进 last_seq**，下个 tick 再读，
+                    // 否则这一次复制的内容就永远丢了
+                    Sniff::Busy => {}
                 }
             }
         }
@@ -199,14 +216,6 @@ fn own_seq_is(seq: u32) -> bool {
     OWN_SEQS.lock().map(|v| v.contains(&seq)).unwrap_or(false)
 }
 
-fn own_seq() -> u32 {
-    OWN_SEQS
-        .lock()
-        .ok()
-        .and_then(|v| v.last().copied())
-        .unwrap_or(0)
-}
-
 fn mirror_put(seq: u32, text: &str) {
     if let Ok(mut m) = MIRROR.lock() {
         m.retain(|(s, _)| *s != seq);
@@ -219,13 +228,56 @@ fn mirror_put(seq: u32, text: &str) {
 mod sys {
     use super::*;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
         IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows::Win32::UI::Shell::DragQueryFileW;
+
+    /// CloseClipboard 的 RAII 守卫：任何提前 return 都不会把剪贴板一直占着
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
+    /// GlobalAlloc 的 RAII 守卫：写入失败 / 提前 return 时把内存还回去；
+    /// SetClipboardData 成功后所有权交给系统，调用方 `.forget()` 解除守卫。
+    struct MemGuard(Option<HGLOBAL>);
+    impl MemGuard {
+        fn forget(mut self) {
+            self.0 = None;
+        }
+    }
+    impl Drop for MemGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                unsafe {
+                    let _ = GlobalFree(h);
+                }
+            }
+        }
+    }
+
+    /// 打开剪贴板：别的程序（输入法、密码管理器）可能正短暂占着，重试 3 次、每次隔 15ms。
+    fn open_clipboard() -> Option<ClipboardGuard> {
+        for i in 0..3 {
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return Some(ClipboardGuard);
+            }
+            if i < 2 {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        None
+    }
 
     // 剪贴板格式号：windows crate 0.58 没把它们放进 DataExchange，按 WinUser.h 的定值写死
     const CF_UNICODETEXT: u32 = 13;
@@ -245,10 +297,6 @@ mod sys {
         unsafe { GetClipboardSequenceNumber() }
     }
 
-    pub fn own_seq() -> u32 {
-        super::own_seq()
-    }
-
     pub fn own_seq_is(seq: u32) -> bool {
         super::own_seq_is(seq)
     }
@@ -258,16 +306,10 @@ mod sys {
         with_clipboard(read_text).flatten()
     }
 
-    /// 打开剪贴板 → 交给 f → 关闭。打开失败（别的程序正占着）就当这次没看见。
+    /// 打开剪贴板 → 交给 f → 关闭。打开失败（别的程序正占着）返回 None。
     fn with_clipboard<T>(f: impl FnOnce() -> T) -> Option<T> {
-        unsafe {
-            if OpenClipboard(None).is_err() {
-                return None;
-            }
-            let out = f();
-            let _ = CloseClipboard();
-            Some(out)
-        }
+        let _guard = open_clipboard()?;
+        Some(f())
     }
 
     fn read_text() -> Option<String> {
@@ -276,16 +318,23 @@ mod sys {
                 return None;
             }
             let h = GetClipboardData(CF_UNICODETEXT).ok()?;
-            let p = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u16;
+            let hg = HGLOBAL(h.0);
+            // 不靠 NULL 终止符扫内存：用 GlobalSize 的实际上限截住，最多读 MAX_CHARS
+            let cap = (GlobalSize(hg) / 2) as usize;
+            if cap == 0 {
+                return None;
+            }
+            let p = GlobalLock(hg) as *const u16;
             if p.is_null() {
                 return None;
             }
             let mut n = 0usize;
-            while *p.add(n) != 0 && n < MAX_CHARS * 2 {
+            while n < cap && *p.add(n) != 0 {
                 n += 1;
             }
-            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
-            let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+            let take = n.min(MAX_CHARS * 2);
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, take));
+            let _ = GlobalUnlock(hg);
             Some(s)
         }
     }
@@ -335,64 +384,72 @@ mod sys {
         }
     }
 
-    /// 看一眼当前剪贴板，攒成一条记录
-    pub fn sniff(seq: u32) -> Option<Item> {
-        with_clipboard(|| unsafe {
-            if excluded() {
-                return None;
-            }
-            if let Some(t) = read_text() {
-                let t: String = t.chars().take(MAX_CHARS).collect();
-                if t.trim().is_empty() {
+    /// 看一眼当前剪贴板，攒成一条记录。
+    /// 打开失败 → Busy；打开了但没内容 / 被标记「别记我」→ Skip。
+    pub fn sniff(seq: u32) -> Sniff {
+        let Some(out) = with_clipboard(|| -> Option<Item> {
+            unsafe {
+                if excluded() {
                     return None;
                 }
-                mirror_put(seq, &t);
-                return Some(Item {
-                    seq,
-                    kind: "text",
-                    chars: t.chars().count(),
-                    preview: preview_of(&t),
-                    files: 0,
-                    at: clock::now().epoch_ms(),
-                });
+                if let Some(t) = read_text() {
+                    let t: String = t.chars().take(MAX_CHARS).collect();
+                    if t.trim().is_empty() {
+                        return None;
+                    }
+                    mirror_put(seq, &t);
+                    return Some(Item {
+                        seq,
+                        kind: "text",
+                        chars: t.chars().count(),
+                        preview: preview_of(&t),
+                        files: 0,
+                        at: clock::unix_ms(),
+                    });
+                }
+                if let Some(files) = read_files() {
+                    let names: Vec<String> = files
+                        .iter()
+                        .map(|p| {
+                            std::path::Path::new(p)
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| p.clone())
+                        })
+                        .collect();
+                    let preview = if names.len() > 1 {
+                        format!("{} 等 {} 个文件", names[0], names.len())
+                    } else {
+                        names.first().cloned().unwrap_or_default()
+                    };
+                    return Some(Item {
+                        seq,
+                        kind: "files",
+                        preview,
+                        chars: 0,
+                        files: names.len(),
+                        at: clock::unix_ms(),
+                    });
+                }
+                if IsClipboardFormatAvailable(CF_DIB).is_ok() {
+                    return Some(Item {
+                        seq,
+                        kind: "image",
+                        preview: "一张图片".into(),
+                        chars: 0,
+                        files: 0,
+                        at: clock::unix_ms(),
+                    });
+                }
+                None
             }
-            if let Some(files) = read_files() {
-                let names: Vec<String> = files
-                    .iter()
-                    .map(|p| {
-                        std::path::Path::new(p)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| p.clone())
-                    })
-                    .collect();
-                let preview = if names.len() > 1 {
-                    format!("{} 等 {} 个文件", names[0], names.len())
-                } else {
-                    names.first().cloned().unwrap_or_default()
-                };
-                return Some(Item {
-                    seq,
-                    kind: "files",
-                    preview,
-                    chars: 0,
-                    files: names.len(),
-                    at: clock::now().epoch_ms(),
-                });
-            }
-            if IsClipboardFormatAvailable(CF_DIB).is_ok() {
-                return Some(Item {
-                    seq,
-                    kind: "image",
-                    preview: "一张图片".into(),
-                    chars: 0,
-                    files: 0,
-                    at: clock::now().epoch_ms(),
-                });
-            }
-            None
-        })
-        .flatten()
+        }) else {
+            return Sniff::Busy;
+        };
+        match out {
+            Some(item) => Sniff::Item(item),
+            None => Sniff::Skip,
+        }
     }
 
     pub fn peek_item(seq: u32) -> Option<String> {
@@ -410,23 +467,23 @@ mod sys {
         unsafe {
             let h =
                 GlobalAlloc(GMEM_MOVEABLE, bytes).map_err(|e| format!("GlobalAlloc 失败：{e}"))?;
+            let guard = MemGuard(Some(h));
             let p = GlobalLock(h);
             if p.is_null() {
-                return Err("GlobalLock 失败".into());
+                return Err("GlobalLock 失败".into()); // guard 负责 GlobalFree
             }
             std::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, p as *mut u8, bytes);
             let _ = GlobalUnlock(h);
 
-            OpenClipboard(None).map_err(|e| format!("打开剪贴板失败：{e}"))?;
+            let _clip = open_clipboard().ok_or_else(|| "打开剪贴板失败".to_string())?;
             if EmptyClipboard().is_err() {
-                let _ = CloseClipboard();
-                return Err("清空剪贴板失败".into());
+                return Err("清空剪贴板失败".into()); // guard 负责 GlobalFree，_clip 负责 Close
             }
             if SetClipboardData(CF_UNICODETEXT, HANDLE(h.0)).is_err() {
-                let _ = CloseClipboard();
                 return Err("写入剪贴板失败".into());
             }
-            let _ = CloseClipboard();
+            guard.forget(); // 所有权已交给系统
+            drop(_clip);
             // 记下"这次是我们自己写的"：下个 tick 看到这个序号就不入列
             own_seq_set(GetClipboardSequenceNumber());
         }
@@ -444,6 +501,7 @@ mod sys {
         unsafe {
             let h =
                 GlobalAlloc(GMEM_MOVEABLE, bytes).map_err(|e| format!("GlobalAlloc 失败：{e}"))?;
+            let guard = MemGuard(Some(h));
             let p = GlobalLock(h);
             if p.is_null() {
                 return Err("GlobalLock 失败".into());
@@ -451,16 +509,15 @@ mod sys {
             std::ptr::copy_nonoverlapping(dib.as_ptr(), p as *mut u8, bytes);
             let _ = GlobalUnlock(h);
 
-            OpenClipboard(None).map_err(|e| format!("打开剪贴板失败：{e}"))?;
+            let _clip = open_clipboard().ok_or_else(|| "打开剪贴板失败".to_string())?;
             if EmptyClipboard().is_err() {
-                let _ = CloseClipboard();
                 return Err("清空剪贴板失败".into());
             }
             if SetClipboardData(CF_DIB, HANDLE(h.0)).is_err() {
-                let _ = CloseClipboard();
                 return Err("写入剪贴板失败".into());
             }
-            let _ = CloseClipboard();
+            guard.forget();
+            drop(_clip);
             own_seq_set(GetClipboardSequenceNumber());
         }
         Ok(())
@@ -473,13 +530,13 @@ mod sys {
     pub fn sequence() -> u32 {
         0
     }
-    pub fn own_seq() -> u32 {
-        0
-    }
     pub fn own_seq_is(_seq: u32) -> bool {
         false
     }
-    pub fn sniff(_seq: u32) -> Option<Item> {
+    pub fn sniff(_seq: u32) -> Sniff {
+        Sniff::Skip
+    }
+    pub fn text_now() -> Option<String> {
         None
     }
     pub fn peek_item(_seq: u32) -> Option<String> {

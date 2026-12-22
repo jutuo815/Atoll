@@ -20,11 +20,84 @@
 //   · 两份都没有 → 空态 + 说明，**不编数字**；文件能被热改：interval 30s
 
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::engine::module::{Cost, Module};
 
-struct Quota;
+pub type CfgHandle = Arc<Mutex<crate::engine::config::Config>>;
+
+struct Quota {
+    cfg: CfgHandle,
+}
+
+/// 千分位整数：3080 → "3,080"
+fn with_commas(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if neg {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+/// note 里的数字格式：大数用千分位/「万」，别把 10000000 原样甩出来。
+///   10000000 → "1,000万"；3080 → "3,080"；2244.98 → "2,244.98"；0.5 → "0.5"
+fn fmt_num(f: f64) -> String {
+    let abs = f.abs();
+    if abs >= 10_000_000.0 {
+        let w = f / 10_000.0;
+        if (w - w.round()).abs() < 0.05 {
+            format!("{}万", with_commas(w.round() as i64))
+        } else {
+            format!("{w:.1}万")
+        }
+    } else if abs >= 1000.0 {
+        let r = f.round();
+        if (f - r).abs() < 0.005 {
+            with_commas(r as i64)
+        } else {
+            let int = f.trunc() as i64;
+            let frac = format!("{:.2}", (f - f.trunc()).abs());
+            let frac = frac.trim_start_matches('0').trim_end_matches('0');
+            format!("{}{}", with_commas(int), frac)
+        }
+    } else if (f - f.round()).abs() < 0.01 {
+        format!("{}", f.round() as i64)
+    } else {
+        format!("{f:.1}")
+    }
+}
+
+/// 账号脱敏：邮箱留前两位 + ***@域名；手机号等长数字留前 3 后 2；其余只留首字。
+/// 额度页经常直接显示 Magpie 里的登录账号，投屏/截图时容易把邮箱手机号一起带出去。
+fn mask_user(user: &str) -> String {
+    let u = user.trim();
+    if u.is_empty() {
+        return String::new();
+    }
+    if let Some((name, domain)) = u.split_once('@') {
+        let keep: String = name.chars().take(2).collect();
+        return format!("{keep}***@{domain}");
+    }
+    let chars: Vec<char> = u.chars().collect();
+    let all_digits = chars.iter().all(|c| c.is_ascii_digit());
+    if all_digits && chars.len() >= 5 {
+        let head: String = chars.iter().take(3).collect();
+        let tail: String = chars.iter().skip(chars.len() - 2).collect();
+        return format!("{head}***{tail}");
+    }
+    let first = chars.first().map(|c| c.to_string()).unwrap_or_default();
+    format!("{first}***")
+}
 
 fn quota_path() -> std::path::PathBuf {
     crate::engine::paths::quota_file()
@@ -72,7 +145,8 @@ fn level_of(pct: f64) -> &'static str {
 ///
 /// 每家取**第一个有 limit 的 window**（Kiro 的 Credits、Loomy 的积分合计、Marvis 的令牌量…）；
 /// 没有 limit 的（OpenCode Go 只报 used）算不出百分比，跳过——不猜。
-fn rows_from_magpie(v: &Value) -> Vec<Value> {
+/// `mask` 为 true 时对账号脱敏（隐私模式）
+fn rows_from_magpie(v: &Value, mask: bool) -> Vec<Value> {
     let Some(map) = v.as_object() else {
         return Vec::new();
     };
@@ -116,20 +190,13 @@ fn rows_from_magpie(v: &Value) -> Vec<Value> {
             .map(short_day)
             .unwrap_or_default();
 
-        // used 可能是小数（trae 那种 2244.98），整数就不带小数点
-        let num = |f: f64| {
-            if (f - f.round()).abs() < 0.01 {
-                format!("{}", f.round() as i64)
-            } else {
-                format!("{f:.1}")
-            }
-        };
-        let mut note = format!("{} / {} {}", num(used), num(limit), unit);
+        let mut note = format!("{} / {} {}", fmt_num(used), fmt_num(limit), unit);
         if !reset.is_empty() {
             note.push_str(&format!(" · {reset} 重置"));
         }
         if !user.is_empty() {
-            note.push_str(&format!(" · {user}"));
+            let shown = if mask { mask_user(user) } else { user.to_string() };
+            note.push_str(&format!(" · {shown}"));
         }
 
         let row = json!({
@@ -179,15 +246,17 @@ fn rows_from(v: &Value) -> Vec<Value> {
             (Some(n), Some(p)) => (n, p),
             _ => continue,
         };
+        let pct_i = pct.clamp(0.0, 100.0).round() as i64;
+        // 显式 level（含 off）优先；没写或不认识的一律按剩余百分比自动推导，
+        // 和网关那份用同一套 level_of（≤10 红 / ≤25 琥珀），前端不用再补算。
         let level = match item.get("level").and_then(|x| x.as_str()) {
-            Some("warn") | Some("bad") | Some("off") => {
-                item.get("level").and_then(|x| x.as_str()).unwrap()
-            }
-            _ => "",
+            Some("off") => "off",
+            Some("warn") | Some("bad") => item.get("level").and_then(|x| x.as_str()).unwrap(),
+            _ => level_of(pct_i as f64),
         };
         out.push(json!({
             "name": name,
-            "pct": pct.clamp(0.0, 100.0).round() as i64,
+            "pct": pct_i,
             "note": item.get("note").and_then(|x| x.as_str()).unwrap_or("").trim(),
             "level": level,
             "reset": item.get("reset").and_then(|x| x.as_str()).unwrap_or(""),
@@ -231,13 +300,18 @@ impl Module for Quota {
         }
 
         // ② 网关那份：Magpie 已经在轮询各家额度，直接翻译它的结果
+        let mask = self
+            .cfg
+            .lock()
+            .map(|c| c.privacy)
+            .unwrap_or(true);
         let mut rows = Vec::new();
         let mut src = Vec::new();
         if want_magpie {
             if let Some(mp) = magpie_path() {
                 if let Ok(text) = std::fs::read_to_string(&mp) {
                     if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                        let got = rows_from_magpie(&v);
+                        let got = rows_from_magpie(&v, mask);
                         if !got.is_empty() {
                             rows.extend(got);
                             src.push("Magpie 网关");
@@ -279,8 +353,8 @@ impl Module for Quota {
     }
 }
 
-pub fn module() -> Box<dyn Module> {
-    Box::new(Quota)
+pub fn module(cfg: CfgHandle) -> Box<dyn Module> {
+    Box::new(Quota { cfg })
 }
 
 #[cfg(test)]
@@ -295,7 +369,30 @@ mod tests {
 
         let b = rows_from(&json!([{"name":"B","pct":8}]));
         assert_eq!(b.len(), 1);
-        assert_eq!(b[0]["level"], "", "没写 level 就是空串");
+        assert_eq!(b[0]["level"], "bad", "没写 level 时按剩余百分比自动推导");
+
+        let c = rows_from(&json!([{"name":"C","pct":60}]));
+        assert_eq!(c[0]["level"], "", "充足时没有告警级别");
+
+        let d = rows_from(&json!([{"name":"D","pct":20,"level":"off"}]));
+        assert_eq!(d[0]["level"], "off", "显式 off 保留");
+    }
+
+    #[test]
+    fn numbers_in_note_are_compact() {
+        assert_eq!(fmt_num(10_000_000.0), "1,000万");
+        assert_eq!(fmt_num(3080.0), "3,080");
+        assert_eq!(fmt_num(2244.98), "2,244.98");
+        assert_eq!(fmt_num(0.5), "0.5");
+        assert_eq!(fmt_num(12.0), "12");
+    }
+
+    #[test]
+    fn user_accounts_are_masked_by_default() {
+        assert_eq!(mask_user("jutuo@qq.com"), "ju***@qq.com");
+        assert_eq!(mask_user("18600001111"), "186***11");
+        assert_eq!(mask_user("星耀"), "星***");
+        assert_eq!(mask_user(""), "");
     }
 
     #[test]
@@ -319,7 +416,7 @@ mod tests {
             {"name":"B","pct":10,"level":"紫色"}
         ]}));
         assert_eq!(rows[0]["level"], "bad");
-        assert_eq!(rows[1]["level"], "", "不认识的 level 不能原样透给前端");
+        assert_eq!(rows[1]["level"], "bad", "不认识的 level 不透传，按 pct 推导");
     }
 
     #[test]
@@ -332,14 +429,22 @@ mod tests {
             "trae-cn/z": {"quota": {"provider":"trae-cn","name":"Trae","user":"星耀",
                 "windows":[{"name":"Tokens","used":3080.0,"limit":3850,"unit":"tokens"}]}}
         });
-        let rows = rows_from_magpie(&v);
+        let rows = rows_from_magpie(&v, true);
         assert_eq!(rows.len(), 2, "没有 limit 的那家算不出百分比，跳过");
         // 按剩得少的排前面：Trae 剩 20%，Kiro 剩 50%
         assert_eq!(rows[0]["name"], "Trae");
         assert_eq!(rows[0]["pct"], 20);
         assert_eq!(rows[1]["pct"], 50);
         assert_eq!(rows[1]["reset"], "1/1", "2027-01-01 → 1/1");
-        assert!(rows[0]["note"].as_str().unwrap().contains("3080 / 3850 tokens"));
+        let note0 = rows[0]["note"].as_str().unwrap();
+        assert!(note0.contains("3,080 / 3,850 tokens"), "数字紧凑格式：{note0}");
+        assert!(!note0.contains("星耀"), "默认脱敏，不能把账号原样写进 note：{note0}");
+        let note1 = rows[1]["note"].as_str().unwrap();
+        assert!(note1.contains("a***@b") || note1.contains("a@b"), "实际：{note1}");
+
+        // 关掉隐私模式才显示原账号
+        let raw = rows_from_magpie(&v, false);
+        assert!(raw[0]["note"].as_str().unwrap().contains("星耀"));
     }
 
     #[test]
@@ -350,10 +455,12 @@ mod tests {
             "loomy/b": {"quota": {"name":"Loomy","user":"199",
                 "windows":[{"name":"积分合计","used":4000,"limit":4659,"unit":"credits"}]}}
         });
-        let rows = rows_from_magpie(&v);
+        let rows = rows_from_magpie(&v, true);
         assert_eq!(rows.len(), 1, "同名 provider 只留一行");
         assert_eq!(rows[0]["pct"], 14);
-        assert!(rows[0]["note"].as_str().unwrap().contains("199"));
+        let note = rows[0]["note"].as_str().unwrap();
+        assert!(note.contains("1***"), "手机号脱敏后只留首位：{note}");
+        assert!(!note.contains(" · 199"), "不能原样出现账号：{note}");
     }
 
     #[test]

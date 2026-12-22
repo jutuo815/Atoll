@@ -1,8 +1,8 @@
 /* Atoll · 壳
  *
  * 这一层只做四件事，别的都交给模块：
- *   1. 长条：Agent（固定最左）+ 配置里的左/右条目 + 收起；可沿屏幕拖动
- *   2. 面板：一次一页、左右 44px 热区翻页、高度取所有模块最大值
+ *   1. 长条：Agent（固定最左）+ 配置里的左/右条目 + 收起；可沿屏幕拖动（可跨屏）
+ *   2. 面板：一次一页、左右 44px 热区翻页、高度按当前页自适应（220~460）
  *   3. 悬停/钉住状态机
  *   4. 把快照事件转成重绘
  *
@@ -15,6 +15,8 @@
   const W_MIN = 320; // 最窄：面板左右各 44 的翻页热区还得剩得下内容
   const W_MAX = 760; // 最宽：长条上 Agent 词条多的时候别把岛拉成横贯全屏
   const PANEL_PAD_V = 40;
+  const PANEL_MIN = 220; // 短卡片不要留大片黑洞（P2-1）
+  const PANEL_MAX = 460; // 长内容上限，超出由页面自己滚
   const SHRINK_SLACK = 16; // 内容比岛窄这么多才算「该收窄」
   const SHRINK_AFTER = 1200; // 而且要窄这么久才收——防一长一短来回闪
 
@@ -30,13 +32,17 @@
     idx: 0,
     hoverTimer: 0,
     leaveTimer: 0,
-    contentH: 0,
+    contentH: PANEL_MIN,
+    rawH: 0, // 当前页未夹取的自然高度（> PANEL_MAX 时该页自己滚）
     mods: [],
     w: W_MIN, // 全岛唯一宽度：长条和面板共用一个数（用户口径见 §9.1）
     shrinkTimer: 0,
     shown: false,
     suppressClick: false,
   };
+
+  // 每个「模块 + 宽度」量过一次就记住：只有当前页内容/宽度变了才重量（P1-1 / P2-1）
+  const HEIGHTS = new Map();
 
   // 等第一帧量完再露（见 renderBar 末尾）
   island.style.visibility = "hidden";
@@ -59,6 +65,12 @@
 
   function current() {
     return S.mods[S.idx] || null;
+  }
+
+  function forgetHeights(id) {
+    for (const k of [...HEIGHTS.keys()]) {
+      if (k.startsWith(`${id}|`)) HEIGHTS.delete(k);
+    }
   }
 
   /* ── 尺寸 ─────────────────────────────────────────────── */
@@ -177,12 +189,14 @@
     const from = S.w;
     S.w = w;
     I.log(`宽度 ${from} → ${w}px（${why}）`);
-    if (S.expanded) measurePanel(); // 宽度变了，卡片里的换行可能变了，高度得重量
+    HEIGHTS.clear(); // 宽度变了，卡片里的换行可能变了，高度得重量
+    if (S.expanded) layoutPanel(true);
     syncSize();
   }
 
   /* ── 拖拽：沿屏幕左右和上拖，松手后仍可再拖 ─────────────
      只发位移，原点问 Rust 要（atoll_rect）；边界夹取也在 Rust（place 一处管）。
+     pointermove 用 rAF 合帧，避免高刷鼠标每秒发上百次 IPC。
      松手才落盘：拖拽途中每帧写文件既慢又没必要。 */
   let drag = null;
 
@@ -190,14 +204,32 @@
     const d = drag;
     drag = null;
     if (!d) return;
+    if (d.raf) {
+      cancelAnimationFrame(d.raf);
+      d.raf = 0;
+    }
     if (d.el && d.el.hasPointerCapture && d.el.hasPointerCapture(d.id)) {
       try {
         d.el.releasePointerCapture(d.id);
       } catch (_) {}
     }
+    delete island.dataset.dragging;
     if (!d.moved) return;
     I.log(`drag end at ${d.last ? d.last.join(",") : "?"}`);
-    persistWindow(d.last);
+    // 防误触：拖完松手浏览器还会补一个 click，压掉它，下一轮事件循环复位
+    S.suppressClick = true;
+    setTimeout(() => {
+      S.suppressClick = false;
+    }, 0);
+    if (d.pending) {
+      const { dx, dy } = d.pending;
+      d.pending = null;
+      I.invoke("move_atoll_to", { x: d.ox + dx, y: d.oy + dy })
+        .then((p) => persistWindow(p || d.last))
+        .catch(() => persistWindow(d.last));
+    } else {
+      persistWindow(d.last);
+    }
   }
 
   async function persistWindow(pos) {
@@ -212,7 +244,19 @@
   bar.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     if (e.target.closest("[data-no-drag]")) return;
-    drag = { id: e.pointerId, sx: e.screenX, sy: e.screenY, ox: 0, oy: 0, ready: false, moved: false, last: null, el: bar };
+    drag = {
+      id: e.pointerId,
+      sx: e.screenX,
+      sy: e.screenY,
+      ox: 0,
+      oy: 0,
+      ready: false,
+      moved: false,
+      last: null,
+      pending: null,
+      raf: 0,
+      el: bar,
+    };
     try {
       bar.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -237,11 +281,20 @@
       island.dataset.dragging = "1";
       I.log(`drag start（原点 ${drag.ox},${drag.oy}）`);
     }
-    I.invoke("move_atoll_to", { x: drag.ox + dx, y: drag.oy + dy })
-      .then((p) => {
-        if (p && drag) drag.last = p;
-      })
-      .catch(() => {});
+    drag.pending = { dx, dy };
+    if (drag.raf) return;
+    drag.raf = requestAnimationFrame(() => {
+      const d = drag;
+      if (!d || !d.pending) return;
+      d.raf = 0;
+      const { dx: x, dy: y } = d.pending;
+      d.pending = null;
+      I.invoke("move_atoll_to", { x: d.ox + x, y: d.oy + y })
+        .then((p) => {
+          if (p) d.last = p;
+        })
+        .catch(() => {});
+    });
   });
 
   bar.addEventListener("pointerup", endDrag);
@@ -253,19 +306,20 @@
     dots.innerHTML = S.mods.map((_, i) => `<i class="${i === S.idx ? "on" : ""}"></i>`).join("");
   }
 
+  /** 只负责把当前页 HTML 塞进 pbody（不碰高度，高度由 layoutPanel/queueHeight 管） */
   function renderPanel() {
     if (S.mods.length && S.idx >= S.mods.length) S.idx = 0;
     const spec = current();
     if (!spec) {
       pbody.innerHTML = "";
+      pbody.style.height = "";
+      paintDots();
       return;
     }
-    pbody.style.height = `${S.contentH}px`;
-    pbody.classList.toggle("scroll", !!spec.noMeasure);
     pbody.innerHTML = I.frame.card(spec);
     paintDots();
     // 卡片插进 DOM 之后再叫模块的钩子：缩略图、事件绑定这类事只能在 DOM 到位后做。
-    // 钩子可能被反复调用（render 会为了量高度重来），所以模块自己要做幂等。
+    // 钩子可能被反复调用（render 会为了重绘重来），所以模块自己要做幂等。
     if (typeof spec.onMount === "function") {
       try {
         spec.onMount(pbody, { data: (I.store.get(spec.id) || {}).data, snap: I.store.get(spec.id) });
@@ -273,11 +327,6 @@
         I.log(`onMount(${spec.id}) 抛错：${e && e.message ? e.message : e}`);
       }
     }
-    // 还能往下滚就在底部压一层渐隐（设置页比面板高的时候用）
-    panel.classList.toggle(
-      "scrollable",
-      !!spec.noMeasure && pbody.scrollHeight > pbody.clientHeight + 1
-    );
   }
 
   function setExpanded(next, why) {
@@ -288,19 +337,40 @@
     panel.hidden = !next;
     if (next) {
       renderPanel();
+      layoutPanel(false);
       syncSize();
       return;
     }
+    clearTimeout(pageTimer);
+    pageTimer = 0;
     // 收起：宽度不变（收起键是 visibility 隐藏），只需确认一次高度
     syncSize();
+  }
+
+  let pageTimer = 0;
+
+  /** 翻页时先换内容，80ms 防抖后再把高度平滑调到新页的尺寸 */
+  function queueHeight(delay) {
+    clearTimeout(pageTimer);
+    pageTimer = setTimeout(() => {
+      pageTimer = 0;
+      if (!S.expanded) return;
+      const before = S.contentH;
+      layoutPanel(true);
+      if (S.contentH !== before) syncSize();
+    }, delay == null ? 80 : delay);
   }
 
   function goto(idx) {
     const n = S.mods.length;
     if (!n) return;
     S.idx = ((idx % n) + n) % n;
-    if (S.expanded) renderPanel();
-    else paintDots();
+    if (S.expanded) {
+      renderPanel();
+      queueHeight(80);
+    } else {
+      paintDots();
+    }
   }
 
   function gotoModule(id) {
@@ -312,13 +382,18 @@
     S.idx = i;
     S.pinned = true;
     island.dataset.pinned = "1";
-    setExpanded(true);
+    if (!S.expanded) {
+      setExpanded(true);
+      return;
+    }
     renderPanel();
+    queueHeight(80);
   }
 
-  /* 高度 = 所有模块卡片里最高的那个，展开期间不再变（§9.1）
-     卡片宽度跟着岛宽走：岛变宽了换行会变，所以宽度一变就得重量一次。
-     注意要减两层内边距：面板的 + pbody 的（pbody 那 8px 是给色环留的出血位）。 */
+  /* 高度按当前页内容算：
+     · 卡片宽度跟着岛宽走，量的时候减两层内边距（面板的 + pbody 的 8px 出血位）；
+     · 结果夹在 220~460，短卡片不留大黑洞，长内容（如设置）在页内自己滚；
+     · 每个「模块 + 宽度」结果缓存，只有当前页快照变化 / 宽度变化 / 模块开关才重量。 */
   function panelInner() {
     const cs = getComputedStyle(panel);
     const ps = getComputedStyle(pbody);
@@ -330,21 +405,45 @@
     return Math.max(200, S.w - pad);
   }
 
-  function measurePanel() {
-    const box = document.createElement("div");
-    box.className = "measure";
-    box.style.width = `${panelInner()}px`;
-    document.body.appendChild(box);
-
-    let max = 0;
-    for (const spec of S.mods) {
-      if (spec.noMeasure) continue; // 长页面（设置页）自己滚，不把别人顶高
-      box.innerHTML = I.frame.card(spec);
-      max = Math.max(max, box.scrollHeight);
+  function measurePanel(force) {
+    const spec = current();
+    if (!spec) {
+      S.contentH = PANEL_MIN;
+      S.rawH = 0;
+      return;
     }
-    box.remove();
-    S.contentH = Math.ceil(max);
-    I.log(`面板高度 ${S.contentH}px（${S.mods.length} 个模块取最大）`);
+    const width = panelInner();
+    const key = `${spec.id}|${Math.round(width)}`;
+    if (!force && HEIGHTS.has(key)) {
+      const hit = HEIGHTS.get(key);
+      S.contentH = hit.h;
+      S.rawH = hit.raw;
+      return;
+    }
+    let h = 360;
+    if (!spec.noMeasure) {
+      const box = document.createElement("div");
+      box.className = "measure";
+      box.style.width = `${width}px`;
+      document.body.appendChild(box);
+      box.innerHTML = I.frame.card(spec);
+      h = box.scrollHeight;
+      box.remove();
+    }
+    const raw = Math.ceil(h);
+    S.rawH = raw;
+    S.contentH = Math.max(PANEL_MIN, Math.min(PANEL_MAX, raw));
+    HEIGHTS.set(key, { h: S.contentH, raw });
+    I.log(`面板高度 ${S.contentH}px（${spec.id}${raw > PANEL_MAX ? " · 页内滚动" : ""}）`);
+  }
+
+  function layoutPanel(force) {
+    measurePanel(force);
+    const spec = current();
+    const scroll = !!spec && (!!spec.noMeasure || S.rawH > PANEL_MAX);
+    pbody.classList.toggle("scroll", scroll);
+    if (S.expanded) pbody.style.height = `${S.contentH}px`;
+    panel.classList.toggle("scrollable", scroll && pbody.scrollHeight > pbody.clientHeight + 1);
   }
 
   /* ── 事件 ─────────────────────────────────────────────── */
@@ -455,7 +554,7 @@
     goto(S.idx + 1);
   });
 
-  /* ── 跳到应用窗口 / Agent 行菜单（§3.2） ─────────────────
+  /* ── 跳到应用窗口 / 菜单（Agent 行 & 模块卡片右上角 ⋯）（§3.2） ──
      headline 和面板里的 Agent 行都是「跳到对应软件窗口」，
      真正提前台的是 Rust（engine/activate.rs），前端只管喊。 */
   function focusApp(app) {
@@ -466,17 +565,27 @@
 
   let menuEl = null;
 
-  function closeRowMenu() {
+  function closeMenu() {
     if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
     menuEl = null;
-    document
-      .querySelectorAll(".agent-row.menu-open")
-      .forEach((n) => n.classList.remove("menu-open"));
+    document.querySelectorAll(".agent-row.menu-open").forEach((n) => n.classList.remove("menu-open"));
+    document.querySelectorAll(".phead .more.menu-open").forEach((n) => n.classList.remove("menu-open"));
+  }
+  const closeRowMenu = closeMenu;
+
+  function placeMenu(m, anchor, below) {
+    const r = anchor.getBoundingClientRect();
+    const w = m.offsetWidth;
+    const h = m.offsetHeight;
+    let top = below === false ? r.top - h - 6 : r.bottom + 6;
+    if (top + h > window.innerHeight - 6) top = r.top - h - 6;
+    m.style.left = `${Math.max(6, Math.min(r.right - w, window.innerWidth - w - 6))}px`;
+    m.style.top = `${Math.max(6, top)}px`;
   }
 
   function openRowMenu(app, rowEl) {
-    closeRowMenu();
-    const rows = ((I.store.get("agents") || {}).data || {}).rows || [];
+    closeMenu();
+    const rows = (((I.store.get("agents") || {}).data || {}).rows || []).filter((r) => !r.self);
     const list = rows.map((r) => r.app);
     const i = list.indexOf(app);
 
@@ -492,22 +601,32 @@
     document.body.appendChild(m);
     menuEl = m;
     if (rowEl) rowEl.classList.add("menu-open");
+    if (rowEl) placeMenu(m, rowEl, true);
+  }
 
-    const r = rowEl.getBoundingClientRect();
-    const w = m.offsetWidth;
-    const h = m.offsetHeight;
-    let top = r.bottom + 6;
-    if (top + h > window.innerHeight - 6) top = r.top - h - 6;
-    m.style.left = `${Math.max(6, Math.min(r.right - w, window.innerWidth - w - 6))}px`;
-    m.style.top = `${Math.max(6, top)}px`;
+  /** 卡片右上角 ⋯：刷新 / 隐藏此模块 / 打开设置 */
+  function openModMenu(id, btn) {
+    closeMenu();
+    const m = document.createElement("div");
+    m.className = "row-menu";
+    m.innerHTML = `
+      <button data-mod-act="refresh">刷新这个模块</button>
+      <button data-mod-act="hide">隐藏此模块</button>
+      <div class="sep"></div>
+      <button data-mod-act="prefs">打开设置…</button>`;
+    m.dataset.mod = id;
+    document.body.appendChild(m);
+    menuEl = m;
+    if (btn) btn.classList.add("menu-open");
+    if (btn) placeMenu(m, btn, true);
   }
 
   async function rowAct(act, app) {
     const cfg = I.cfg.get();
     const cur = cfg.agents || { hidden: [], order: [] };
-    const rows = ((I.store.get("agents") || {}).data || {}).rows || [];
+    const rows = (((I.store.get("agents") || {}).data || {}).rows || []).filter((r) => !r.self);
 
-    // order 先补齐当前可见行，再按 order 重排
+    // order 先补齐当前可见行，再按 order 重排（「豆包」自己不参与排序）
     const order = (cur.order || []).slice();
     rows.forEach((r) => {
       if (!order.includes(r.app)) order.push(r.app);
@@ -533,13 +652,35 @@
       return;
     }
 
-    closeRowMenu();
+    closeMenu();
     I.store.refresh("agents");
   }
 
+  async function modAct(act, id) {
+    closeMenu();
+    if (act === "refresh") {
+      I.store.refresh(id);
+      return;
+    }
+    if (act === "prefs") {
+      I.invoke("prefs_open").catch((e) => I.log(`开设置窗失败：${e}`));
+      return;
+    }
+    if (act === "hide") {
+      const cfg = I.cfg.get();
+      await I.cfg.save({ modules: Object.assign({}, cfg.modules, { [id]: false }) });
+      await I.store.reloadCatalog();
+    }
+  }
+
   document.addEventListener("pointerdown", (e) => {
-    if (menuEl && !e.target.closest(".row-menu") && !e.target.closest("[data-row-more]")) {
-      closeRowMenu();
+    if (
+      menuEl &&
+      !e.target.closest(".row-menu") &&
+      !e.target.closest("[data-row-more]") &&
+      !e.target.closest("[data-mod-more]")
+    ) {
+      closeMenu();
     }
   });
 
@@ -548,13 +689,23 @@
     if (btn && menuEl) {
       e.stopPropagation();
       rowAct(btn.dataset.rowAct, menuEl.dataset.app);
+      return;
+    }
+    const modBtn = e.target.closest("[data-mod-act]");
+    if (modBtn && menuEl) {
+      e.stopPropagation();
+      modAct(modBtn.dataset.modAct, menuEl.dataset.mod);
     }
   });
+
   /* 面板里的按钮：框架统一生成，壳统一接
      · data-act="retry" 重试
-     · data-set=…       设置页的各种开关（主题/左右条目/模块开关/回中）
-     · data-row-more    Agent 行右侧「⋯」→ 上移/下移/隐藏
-     · Agent 行本身     跳到那个应用的窗口 */
+     · data-mod-more  卡片右上角「⋯」→ 刷新 / 隐藏 / 设置
+     · data-row-more  Agent 行右侧「⋯」→ 上移/下移/隐藏
+     · data-cal-shift / data-cal-reset 日历翻月 / 回今天
+     · Agent 行本身     跳到那个应用的窗口
+     · data-clip       剪贴板中转站里复制回剪贴板
+     （设置页已搬到独立窗口，这里不再处理 data-set） */
   pbody.addEventListener("click", async (e) => {
     // 搜索页的两个入口：开小窗 / 把剪贴板喂给小窗
     const openSearch = e.target.closest("[data-open-search]");
@@ -574,6 +725,37 @@
         clipSearch.textContent = "剪贴板里没文字";
         setTimeout(() => (clipSearch.textContent = "搜剪贴板"), 1600);
       }
+      return;
+    }
+
+    // 万年历翻月 / 回到今天
+    const calShift = e.target.closest("[data-cal-shift]");
+    if (calShift) {
+      e.stopPropagation();
+      try {
+        await I.invoke("calendar_shift", { delta: Number(calShift.dataset.calShift) || 0 });
+        I.store.refresh("calendar");
+      } catch (err) {
+        I.log(`日历翻月失败：${err}`);
+      }
+      return;
+    }
+    const calReset = e.target.closest("[data-cal-reset]");
+    if (calReset) {
+      e.stopPropagation();
+      try {
+        await I.invoke("calendar_reset");
+        I.store.refresh("calendar");
+      } catch (err) {
+        I.log(`日历回今天失败：${err}`);
+      }
+      return;
+    }
+
+    const modMore = e.target.closest("[data-mod-more]");
+    if (modMore) {
+      e.stopPropagation();
+      openModMenu(modMore.dataset.modMore, modMore);
       return;
     }
 
@@ -645,62 +827,7 @@
       I.store.refresh(retry.dataset.id);
       return;
     }
-    const btn = e.target.closest("[data-set]");
-    if (!btn) return;
-    e.stopPropagation();
-    try {
-      await applySet(btn.dataset.set, btn.dataset);
-    } catch (err) {
-      I.log(`设置项 ${btn.dataset.set} 失败：${err}`);
-    }
   });
-
-  async function applySet(act, d) {
-    const cfg = I.cfg.get();
-
-    if (act === "theme") {
-      I.theme.set(d.val);
-    } else if (act === "refresh-all") {
-      // 全量重取：天气/额度/Agent/日历这些都是 15–30s 一轮，卡住时不用等
-      for (const id of I.store.order()) I.store.refresh(id);
-      return;
-    } else if (act === "quit") {
-      I.invoke("quit_atoll").catch((e) => I.log(`退出失败：${e}`));
-      return;
-    } else if (act === "recenter") {
-      await I.cfg.save({ window: { cx: null, cy: 0 } });
-      syncSize();
-    } else if (act === "place") {
-      await I.cfg.save({
-        weather: { place: d.place, lat: Number(d.lat), lon: Number(d.lon) },
-      });
-      I.store.refresh("weather");
-    } else if (act === "left" || act === "right") {
-      const list = new Set(cfg.bar[act] || []);
-      list.has(d.id) ? list.delete(d.id) : list.add(d.id);
-      const nextBar = { left: cfg.bar.left || [], right: cfg.bar.right || [] };
-      nextBar[act] = [...list];
-      await I.cfg.save({ bar: nextBar });
-      renderBar();
-    } else if (act === "module") {
-      const id = d.id;
-      const on = !I.store.isEnabled(id);
-      await I.cfg.save({ modules: Object.assign({}, cfg.modules, { [id]: on }) });
-      await I.store.reloadCatalog();
-      S.mods = activeModules();
-      measurePanel();
-    } else if (act === "tr-route") {
-      // 翻译走哪条通道：magpie（本机网关，免 key）/ zen（OpenCode Zen，要 key）
-      await I.cfg.save({ clip: Object.assign({}, cfg.clip, { route: d.val }) });
-    } else if (act === "tr-model") {
-      // 换路由组 / 模型：Magpie 里 `group/…` 是路由组，`auto/…` 是单个模型
-      await I.cfg.save({ clip: Object.assign({}, cfg.clip, { gw_model: d.val }) });
-      I.log(`翻译路由切到 ${d.val}`);
-    }
-
-    I.store.refresh("prefs");
-    renderPanel();
-  }
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -714,7 +841,7 @@
     }
   });
 
-  // NOACTIVATE 下拿不到键盘焦点，右键先顶替主题开关（设置页有正式入口）
+  // NOACTIVATE 下拿不到键盘焦点，右键先顶替主题开关（设置窗有正式入口）
   bar.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     I.theme.toggle();
@@ -722,33 +849,40 @@
   });
 
   /* ── 快照变化 → 重绘 ─────────────────────────────────── */
-  /* 高度也要跟着重算：模块的内容是异步到的（日历要联网取假期表、Agent 要扫进程），
-     启动那一刻量到的只是"加载中"的矮骨架。不重算就会把后来的长内容裁掉。
-     节流 300ms：一批快照一起到只量一次，量的过程是往隐藏盒子灌 9 个模块的 HTML。 */
+  /* 只有**当前页**的模块快照变化才重绘并重量它的高度；别的模块变化最多碰一下长条。
+     重量节流 150ms：一批快照一起到只量一次，且只量当前这一页，不再灌全部 8 个模块。 */
   let measureTimer = 0;
   function scheduleMeasure() {
     if (measureTimer) return;
     measureTimer = setTimeout(() => {
       measureTimer = 0;
+      if (!S.expanded) return;
       const before = S.contentH;
-      measurePanel();
-      if (S.contentH !== before && S.expanded) syncSize();
-    }, 300);
+      layoutPanel(true);
+      if (S.contentH !== before) syncSize();
+    }, 150);
   }
 
   I.store.subscribe((id) => {
     if (id === null) {
       S.mods = activeModules();
-      measurePanel();
+      if (S.mods.length && S.idx >= S.mods.length) S.idx = 0;
+      HEIGHTS.clear();
       renderPanel();
+      layoutPanel(true);
       renderBar();
+      if (S.expanded) syncSize();
       return;
     }
     const cur = current();
-    if (cur && cur.id === id) renderPanel();
+    if (cur && cur.id === id) {
+      // 这个模块的内容变了：缓存高度作废，展开态下防抖重量；收起态等下次展开时量
+      forgetHeights(id);
+      renderPanel();
+      scheduleMeasure();
+    }
     // 长条上有的条目才重画，没有的就跳过（省事也不会闪）
     if (bar.querySelector(`.bi[data-item="${id}"]`)) renderBar();
-    scheduleMeasure();
   });
 
   /* ── 启动 ─────────────────────────────────────────────── */
@@ -763,15 +897,21 @@
         if (typeof e.payload === "string") gotoModule(e.payload);
       });
 
-      // 设置窗里点了芯片 → 后端改完配置广播过来 → 岛重读配置、重排长条、重量高度
+      // 任意窗口改了配置 → 后端广播过来 → 岛重读配置、重排长条、重量高度
       I.listen("atoll://cfg-changed", async () => {
         await I.cfg.load();
         I.theme.apply(); // 主题也是配置的一部分（设置窗里换主题，岛要立刻跟着换）
-        S.mods = activeModules();
-        renderBar();
-        measurePanel();
-        if (S.expanded) syncSize();
-        renderPanel();
+        HEIGHTS.clear();
+        try {
+          await I.store.reloadCatalog(); // 模块开关也跟着目录变（会触发 null 订阅重绘）
+        } catch (e) {
+          I.log(`reloadCatalog 失败：${e}`);
+          S.mods = activeModules();
+          renderBar();
+          renderPanel();
+          layoutPanel(true);
+          if (S.expanded) syncSize();
+        }
       });
     }
 
@@ -786,13 +926,23 @@
     I.log(`长条左 ${JSON.stringify(I.cfg.get().bar.left)} 右 ${JSON.stringify(I.cfg.get().bar.right)}`);
 
     renderBar();
-    measurePanel();
     renderPanel();
+    layoutPanel(true);
 
-    // 起窗：先按安静态宽度落位再显示，避免闪一下
+    // 起窗：先按安静态宽度落位再显示，避免闪一下。
+    // 参数错了不能让 boot 在这里断掉（否则后面的 show_atoll 永远走不到）。
     island.dataset.mode = "quiet";
-    await I.invoke("set_atoll_size", { width: S.quietW, height: BAR_H });
-    await I.invoke("show_atoll");
+    try {
+      await I.invoke("set_atoll_size", { width: S.w, height: BAR_H });
+    } catch (e) {
+      I.log(`首帧 set_atoll_size 失败：${e}`);
+    }
+    try {
+      await I.invoke("show_atoll");
+    } catch (e) {
+      I.log(`show_atoll 失败：${e}`);
+      island.style.visibility = "visible";
+    }
   }
 
   window.addEventListener("error", (e) => I.log(`JSERROR ${e.message} @${e.filename}:${e.lineno}`));
@@ -803,8 +953,12 @@
       if (typeof idx === "number" && idx >= 0) S.idx = idx;
       S.pinned = true;
       island.dataset.pinned = "1";
-      setExpanded(true);
+      if (!S.expanded) {
+        setExpanded(true);
+        return;
+      }
       renderPanel();
+      queueHeight(80);
     },
     collapse() {
       S.pinned = false;

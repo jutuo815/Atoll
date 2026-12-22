@@ -195,7 +195,7 @@ pub fn grab(
     let png = shot::to_png(&bgra, gw, gh)?;
     let dib = shot::to_dib(&bgra, gw, gh);
     let path = shot::save_png(&png, gw, gh)?;
-    let clip_err = shot::set_clipboard_dib(&dib).err();
+    let _ = shot::set_clipboard_dib(&dib);
 
     let bytes = png.len() as u64;
     Ok(ShotOut {
@@ -206,7 +206,7 @@ pub fn grab(
         path: path.display().to_string(),
         w: gw,
         h: gh,
-        bytes: if clip_err.is_some() { bytes } else { bytes },
+        bytes,
     })
 }
 
@@ -214,6 +214,64 @@ pub fn grab(
 pub fn thumb(name: &str) -> Result<String, String> {
     let path = shot::shots_dir().join(sanitize(name)?);
     shot::thumb_data_url(&path, 144)
+}
+
+/// 用系统默认程序打开路径（文件或目录）
+fn open_path(p: &std::path::Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let file = wide(&p.display().to_string());
+        let verb = wide("open");
+        let h = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if h.0 as isize <= 32 {
+            return Err(format!("系统没打开它（ShellExecute 返回 {}）", h.0 as isize));
+        }
+        Ok(format!("已打开：{}", p.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        Err("这个平台还没接打开文件".into())
+    }
+}
+
+/// 打开一张截图看大图（系统默认看图程序）
+pub fn open_shot(name: &str) -> Result<String, String> {
+    let path = shot::shots_dir().join(sanitize(name)?);
+    if !path.is_file() {
+        return Err("这张截图已经不在了".into());
+    }
+    open_path(&path)
+}
+
+/// 打开截图目录
+pub fn open_dir() -> Result<String, String> {
+    let dir = shot::shots_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
+    open_path(&dir)
+}
+
+/// 删除单张截图
+pub fn delete(name: &str) -> Result<String, String> {
+    let path = shot::shots_dir().join(sanitize(name)?);
+    if !path.is_file() {
+        return Err("这张截图已经不在了".into());
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("删除失败：{e}"))?;
+    Ok("已删除".into())
 }
 
 /// 「这张再复制一次」

@@ -34,7 +34,7 @@ impl Module for Demo {
         let n = self.hits.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(json!({
             "hits": n,
-            "at": clock::now().epoch_ms(),
+            "at": clock::unix_ms(),
             "note": "这就是一个新模块：Rust 两个函数 + 前端一份 descriptor",
         }))
     }

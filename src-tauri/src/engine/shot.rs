@@ -20,7 +20,27 @@ mod sys {
         DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
     };
 
+    struct ScreenDc(windows::Win32::Graphics::Gdi::HDC);
+    impl Drop for ScreenDc {
+        fn drop(&mut self) {
+            unsafe { ReleaseDC(HWND(std::ptr::null_mut()), self.0) };
+        }
+    }
+    struct MemDc(windows::Win32::Graphics::Gdi::HDC);
+    impl Drop for MemDc {
+        fn drop(&mut self) {
+            unsafe { let _ = DeleteDC(self.0); }
+        }
+    }
+    struct BitmapGuard(windows::Win32::Graphics::Gdi::HBITMAP);
+    impl Drop for BitmapGuard {
+        fn drop(&mut self) {
+            unsafe { let _ = DeleteObject(HGDIOBJ(self.0 .0)); }
+        }
+    }
+
     /// 抓屏幕矩形（物理像素，屏幕绝对坐标）。返回 top-down BGRA。
+    /// 三个 GDI 句柄全部走 RAII：中途任何一步失败都不会泄漏。
     pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<(Vec<u8>, u32, u32), String> {
         if w <= 0 || h <= 0 {
             return Err("选区是空的".into());
@@ -30,26 +50,36 @@ mod sys {
             if screen.is_invalid() {
                 return Err("拿不到屏幕 DC".into());
             }
+            let _screen = ScreenDc(screen);
+
             let mem = CreateCompatibleDC(screen);
+            if mem.is_invalid() {
+                return Err("建兼容 DC 失败".into());
+            }
+            let _mem = MemDc(mem);
+
             let bmp = CreateCompatibleBitmap(screen, w, h);
-            if mem.is_invalid() || bmp.is_invalid() {
-                ReleaseDC(HWND(std::ptr::null_mut()), screen);
+            if bmp.is_invalid() {
                 return Err("建兼容位图失败".into());
             }
+            let _bmp = BitmapGuard(bmp);
+
             let old = SelectObject(mem, HGDIOBJ(bmp.0));
 
             // CAPTUREBLT：把分层窗口（含我们自己的岛）也带上，否则截出来是个洞
             let copied = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT).is_ok();
 
             let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
-            let mut bi = BITMAPINFO::default();
-            bi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // 负数 = top-down，省一次自行翻转
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let mut bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // 负数 = top-down，省一次自行翻转
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let lines = if copied {
@@ -66,10 +96,8 @@ mod sys {
                 0
             };
 
+            // 先把原对象选回去，再让 guard 释放位图和 DC（顺序不能反）
             SelectObject(mem, old);
-            let _ = DeleteObject(HGDIOBJ(bmp.0));
-            let _ = DeleteDC(mem);
-            ReleaseDC(HWND(std::ptr::null_mut()), screen);
 
             if !copied {
                 return Err("BitBlt 失败（屏幕被独占？）".into());
@@ -97,16 +125,7 @@ mod sys {
         }
     }
 
-    /// 读一个 PNG 文件解成 BGRA（给「再复制一次」用）
-    pub fn decode_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
-        let (rgba, w, h) = crate::engine::shot::png_to_rgba(bytes)?;
-        let mut bgra = rgba;
-        for px in bgra.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
-        Ok((bgra, w, h))
     }
-}
 
 /// 抓一块屏幕。坐标与尺寸都是**物理像素**，调用方负责换算。
 pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<(Vec<u8>, u32, u32), String> {
@@ -271,14 +290,13 @@ fn prune(dir: &Path, keep: usize) {
     if files.len() <= keep {
         return;
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
     for (_, p) in files.into_iter().skip(keep) {
         let _ = std::fs::remove_file(p);
     }
 }
 
 pub struct ShotMeta {
-    pub path: PathBuf,
     pub name: String,
     pub w: u32,
     pub h: u32,
@@ -312,7 +330,6 @@ pub fn list(limit: usize) -> Vec<ShotMeta> {
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             Some(ShotMeta {
-                path,
                 name,
                 w,
                 h,
@@ -321,19 +338,37 @@ pub fn list(limit: usize) -> Vec<ShotMeta> {
             })
         })
         .collect();
-    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    out.sort_by_key(|s| std::cmp::Reverse(s.at_ms));
     out.truncate(limit);
     out
 }
 
+fn parse_dims(token: &str) -> Option<(u32, u32)> {
+    let (w, h) = token.split_once('x')?;
+    if w.is_empty() || h.is_empty() {
+        return None;
+    }
+    let w: u32 = w.parse().ok()?;
+    let h: u32 = h.parse().ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h))
+}
+
+/// 文件名约定：`<时间>_<W>x<H>[_<序号>].png`。
+/// 同一秒连按两次会带 `_2` 后缀，所以从右往左找第一个像尺寸的段。
 fn size_from_name(name: &str) -> (u32, u32) {
-    let stem = name.trim_end_matches(".png");
-    let mut it = stem.rsplit('_');
-    let dims = it.next().unwrap_or("");
-    let mut wh = dims.split('x');
-    let w = wh.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let h = wh.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    (w, h)
+    let stem = name
+        .strip_suffix(".png")
+        .or_else(|| name.strip_suffix(".PNG"))
+        .unwrap_or(name);
+    for token in stem.rsplit('_').take(2) {
+        if let Some(wh) = parse_dims(token) {
+            return wh;
+        }
+    }
+    (0, 0)
 }
 
 /// 缩略图（最长边 ≤ max_w），返回 data URL 直接塞进 <img>
@@ -378,7 +413,8 @@ pub fn copy_png_to_clipboard(path: &Path) -> Result<(), String> {
     set_clipboard_dib(&dib)
 }
 
-/// 从一块 BGRA 里裁出子矩形（都是 top-down）
+/// 从一块 BGRA 里裁出子矩形（都是 top-down）。目前只有单测直接用到。
+#[allow(dead_code)]
 pub fn crop(
     bgra: &[u8],
     w: u32,
@@ -463,6 +499,7 @@ mod tests {
     #[test]
     fn size_parsed_back_from_name() {
         assert_eq!(size_from_name("20261221_235501_1280x720.png"), (1280, 720));
+        assert_eq!(size_from_name("20261221_235501_1280x720_2.png"), (1280, 720));
         assert_eq!(size_from_name("weird.png"), (0, 0));
     }
 }

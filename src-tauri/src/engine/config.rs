@@ -44,7 +44,7 @@ pub struct AgentsCfg {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipCfg {
-    /// 全局热键。现在只认 `Alt+\`` 这一种写法（见 engine/hotkey.rs 的解析）
+    /// 全局热键，写法如 "Alt+`"、"Ctrl+Shift+S"（解析见 engine/hotkey.rs）
     pub hotkey: String,
     /// 翻译走哪条通道："magpie"（本机 Magpie 网关，免 key）或 "zen"（OpenCode Zen，要 key）
     pub route: String,
@@ -105,6 +105,8 @@ pub struct Config {
     pub clip: ClipCfg,
     /// 搜索小窗（热键）
     pub search: SearchCfg,
+    /// 额度备注里对账号（邮箱/手机号）脱敏，默认开
+    pub privacy: bool,
     /// 模块开关；没写就是模块自己的默认值
     pub modules: BTreeMap<String, bool>,
 }
@@ -130,6 +132,7 @@ impl Default for Config {
                 place: "塔城".into(),
             },
             modules: BTreeMap::new(),
+            privacy: true,
             agents: AgentsCfg::default(),
             clip: ClipCfg::default(),
             search: SearchCfg::default(),
@@ -158,12 +161,15 @@ impl Config {
         }
     }
 
+    /// 原子写：先写同目录临时文件，再 rename 覆盖（写到一半崩了不会留下半截 JSON）
     pub fn save(&self) -> Result<(), String> {
         let p = path();
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&p, text).map_err(|e| e.to_string())
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 }

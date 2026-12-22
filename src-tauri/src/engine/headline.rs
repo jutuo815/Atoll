@@ -72,6 +72,7 @@ impl Arbiter {
         }
     }
 
+    #[allow(dead_code)]
     pub fn current(&self) -> Option<&Shown> {
         self.shown.as_ref()
     }

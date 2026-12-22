@@ -28,10 +28,8 @@ pub fn data_dir() -> PathBuf {
         let base = appdata();
         let new = base.join(NAME);
         let old = base.join(LEGACY);
-        if !new.exists() && old.exists() {
-            if std::fs::rename(&old, &new).is_err() {
-                let _ = copy_tree(&old, &new);
-            }
+        if !new.exists() && old.exists() && std::fs::rename(&old, &new).is_err() {
+            let _ = copy_tree(&old, &new);
         }
         let _ = std::fs::create_dir_all(&new);
     });
@@ -62,12 +60,10 @@ pub fn quota_file() -> PathBuf {
     data_dir().join("quota.json")
 }
 
-/// 日志：数据目录下的 `atoll-debug.log`（`AToLL_LOG` 环境变量可以改到别处，调试用）
+/// 日志：数据目录下的 `atoll-debug.log`（`ATOLL_LOG` 环境变量可以改到别处，调试用）
 pub fn log_file() -> PathBuf {
-    if let Ok(p) = std::env::var("ATOLL_LOG") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
-        }
+    if let Some(p) = std::env::var("ATOLL_LOG").ok().filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
     }
     data_dir().join("atoll-debug.log")
 }

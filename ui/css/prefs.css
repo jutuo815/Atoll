@@ -107,3 +107,26 @@ body.pw::before {
 .pw-body .set-blk {
   max-width: none;
 }
+
+/* 小标题字号在设置窗里显式兜住，避免继承 body 字号跑偏（P0-5） */
+.pw-body .set-h2 {
+  margin: 12px 0 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pw-body .set-h2 .dim {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--t3);
+}
+
+.pw-body .set-in {
+  user-select: text;
+  -webkit-user-select: text;
+}

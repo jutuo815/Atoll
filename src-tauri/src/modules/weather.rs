@@ -55,7 +55,7 @@ fn describe(code: u32) -> (&'static str, &'static str) {
         66 | 67 => ("rain2", "冻雨"),
         71 | 73 | 75 => ("snow", "雪"),
         77 => ("snow", "米雪"),
-        80 | 81 | 82 => ("rain2", "阵雨"),
+        80..=82 => ("rain2", "阵雨"),
         85 | 86 => ("snow", "阵雪"),
         95 => ("thunder", "雷阵雨"),
         96 | 99 => ("thunder", "雷暴冰雹"),
@@ -97,6 +97,35 @@ fn level_text_snow(l: u8) -> &'static str {
 /// 这一小时下的是雪还是雨：天气码是雪码，或者气温到 0℃ 上下就算雪
 fn is_snow(code: f64, temp: f64) -> bool {
     matches!(code as u32, 71 | 73 | 75 | 77 | 85 | 86) || temp <= 0.5
+}
+
+/// Open-Meteo 预报地址。风速必须显式 `wind_speed_unit=ms`：
+/// 默认单位是 km/h，拿 km/h 的数去比 m/s 的 6 级风门槛（10.8 m/s）会天天误报大风。
+fn forecast_url(lat: f64, lon: f64) -> String {
+    format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
+         &current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m\
+         &hourly=precipitation,precipitation_probability,weather_code,temperature_2m\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum\
+         &wind_speed_unit=ms&forecast_days=7&timezone=auto"
+    )
+}
+
+/// 长条/徽章上用的天气码：降水达到中档（level ≥ 2）时跟着降水走；
+/// 下的是雪就返回 snow，不能把雪画成雨滴。
+fn hourly_code(base: &str, rain: &Option<Value>) -> String {
+    if let Some(r) = rain {
+        let level = r.get("level").and_then(|x| x.as_u64()).unwrap_or(1);
+        if level >= 2 {
+            let snow = r.get("snow").and_then(|x| x.as_bool()).unwrap_or(false);
+            return if snow {
+                "snow".to_string()
+            } else {
+                format!("rain{level}")
+            };
+        }
+    }
+    base.to_string()
 }
 
 fn arr(v: &Value, key: &str) -> Vec<f64> {
@@ -251,13 +280,7 @@ impl Module for Weather {
             (cfg.weather.lat, cfg.weather.lon, cfg.weather.place.clone())
         };
 
-        let url = format!(
-            "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
-             &current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m\
-             &hourly=precipitation,precipitation_probability,weather_code,temperature_2m\
-             &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum\
-             &forecast_days=7&timezone=auto"
-        );
+        let url = forecast_url(lat, lon);
 
         let body = ureq::AgentBuilder::new()
             .timeout(Duration::from_millis(6000))
@@ -412,18 +435,7 @@ impl Module for Weather {
             .map(|(lvl, name, why)| json!({ "level": lvl, "name": name, "why": why }))
             .collect();
 
-        let hourly_icon = if let Some(r) = &rain {
-            if r.get("level").and_then(|x| x.as_u64()).unwrap_or(1) >= 2 {
-                format!(
-                    "rain{}",
-                    r.get("level").and_then(|x| x.as_u64()).unwrap_or(1)
-                )
-            } else {
-                icon.to_string()
-            }
-        } else {
-            icon.to_string()
-        };
+        let hourly_icon = hourly_code(icon, &rain);
 
         // 今日最高/最低
         let daily_max = v
@@ -561,6 +573,27 @@ mod tests {
         assert_eq!(weekday_cn("2026-12-27"), "周日");
         // 解析不了就给空串，不猜
         assert_eq!(weekday_cn("2026/12/22"), "");
+    }
+
+    #[test]
+    fn forecast_url_requests_wind_in_meters_per_second() {
+        let u = forecast_url(46.7, 82.9);
+        assert!(u.contains("wind_speed_unit=ms"), "风速单位必须是 m/s：{u}");
+        assert!(u.contains("latitude=46.7"));
+        assert!(u.contains("longitude=82.9"));
+    }
+
+    #[test]
+    fn heavy_snow_stays_snow_on_the_badge() {
+        let snow = json!({ "level": 3, "snow": true });
+        let rain = json!({ "level": 3, "snow": false });
+        assert_eq!(hourly_code("snow", &Some(snow)), "snow");
+        assert_eq!(hourly_code("sun", &Some(rain)), "rain3");
+        assert_eq!(hourly_code("sun", &None), "sun");
+        assert_eq!(
+            hourly_code("sun", &Some(json!({ "level": 1, "snow": true }))),
+            "sun"
+        );
     }
 
     #[test]

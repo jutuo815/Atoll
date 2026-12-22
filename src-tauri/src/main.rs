@@ -43,16 +43,41 @@ fn place(window: &tauri::WebviewWindow, x: f64, y: f64) -> Result<(f64, f64), St
         .to_logical::<f64>(window.scale_factor().map_err(|e| e.to_string())?);
 
     let (mut nx, mut ny) = (x, y);
-    if let Some(monitor) = window.current_monitor().map_err(|e| e.to_string())? {
-        let scale = monitor.scale_factor();
-        let msize = monitor.size().to_logical::<f64>(scale);
-        let mpos = monitor.position().to_logical::<f64>(scale);
-        let min_x = mpos.x;
-        let max_x = mpos.x + msize.width - size.width;
-        let min_y = mpos.y;
-        let max_y = mpos.y + msize.height - size.height;
-        nx = nx.clamp(min_x, max_x.max(min_x));
-        ny = ny.clamp(min_y, max_y.max(min_y));
+    // 遍历全部显示器，取离目标位置最近的那块来夹取（副屏/多屏时不会用错显示器边界）
+    if let Ok(monitors) = window.available_monitors() {
+        let mut best: Option<(f64, (f64, f64, f64, f64))> = None;
+        for monitor in monitors {
+            let scale = monitor.scale_factor();
+            let msize = monitor.size().to_logical::<f64>(scale);
+            let mpos = monitor.position().to_logical::<f64>(scale);
+            let rect = (mpos.x, mpos.y, msize.width, msize.height);
+            let dx = if x < rect.0 {
+                rect.0 - x
+            } else if x > rect.0 + rect.2 {
+                x - (rect.0 + rect.2)
+            } else {
+                0.0
+            };
+            let dy = if y < rect.1 {
+                rect.1 - y
+            } else if y > rect.1 + rect.3 {
+                y - (rect.1 + rect.3)
+            } else {
+                0.0
+            };
+            let dist = dx * dx + dy * dy;
+            if best.as_ref().map_or(true, |(d, _)| dist < *d) {
+                best = Some((dist, rect));
+            }
+        }
+        if let Some((_, (mx, my, mw, mh))) = best {
+            let min_x = mx;
+            let max_x = mx + mw - size.width;
+            let min_y = my;
+            let max_y = my + mh - size.height;
+            nx = nx.clamp(min_x, max_x.max(min_x));
+            ny = ny.clamp(min_y, max_y.max(min_y));
+        }
     }
 
     window
@@ -129,9 +154,18 @@ fn show_atoll(window: tauri::WebviewWindow) -> Result<(), String> {
     window.set_always_on_top(true).map_err(|e| e.to_string())
 }
 
+/// 优雅退出：停掉全部模块线程 → 注销全局热键 → 退出进程
+pub fn shutdown(app: &tauri::AppHandle) {
+    if let Some(st) = app.try_state::<AtollState>() {
+        st.registry.stop_all();
+    }
+    engine::hotkey::unregister_all();
+    app.exit(0);
+}
+
 #[tauri::command]
 fn quit_atoll(app: tauri::AppHandle) {
-    app.exit(0);
+    shutdown(&app);
 }
 
 #[tauri::command]
@@ -149,11 +183,14 @@ fn save_config(
     state: State<'_, AtollState>,
     next: Config,
 ) -> Result<(), String> {
-    {
+    let hotkeys_changed = {
         let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        let changed =
+            cfg.clip.hotkey != next.clip.hotkey || cfg.search.hotkey != next.search.hotkey;
         *cfg = next.clone();
         cfg.save()?;
-    }
+        changed
+    };
 
     // 配置里的模块开关立刻生效（没写进 map 的模块保持现状，不动）
     for (id, on) in next.modules.iter() {
@@ -162,12 +199,15 @@ fn save_config(
         }
     }
 
-    // 设置窗改了配置，岛要跟着重排长条（两个 webview 各持一份副本，只能靠通知同步）
-    let _ = app.emit_to(
-        tauri::EventTarget::webview_window("atoll"),
-        "atoll://cfg-changed",
-        (),
-    );
+    // 只有热键真改了才注销旧绑定并重注册，避免拖长条/切主题反复折腾全局热键
+    if hotkeys_changed {
+        engine::hotkey::unregister_all();
+        setup_hotkeys(&app, &next);
+    }
+
+    // 设置窗改了配置，**所有窗口**（岛 + 搜索窗）都要跟着重排/换主题；
+    // 以前只 emit_to 岛，搜索窗主题和设置窗自己都停在旧副本上。
+    let _ = app.emit("atoll://cfg-changed", ());
     Ok(())
 }
 
@@ -265,7 +305,7 @@ async fn clip_begin(app: tauri::AppHandle) -> Result<(), String> {
 
 /// 框选结束：抓、存、进剪贴板。坐标是覆盖层里的 CSS 像素，`scale` 是它的 devicePixelRatio。
 #[tauri::command]
-fn clip_grab(
+async fn clip_grab(
     app: tauri::AppHandle,
     state: State<'_, AtollState>,
     x: f64,
@@ -274,7 +314,12 @@ fn clip_grab(
     h: f64,
     scale: f64,
 ) -> Result<crate::modules::clip::ShotOut, String> {
-    let out = crate::modules::clip::grab(&app, x, y, w, h, scale)?;
+    let app2 = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        crate::modules::clip::grab(&app2, x, y, w, h, scale)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     state.registry.refresh("clip");
     Ok(out)
 }
@@ -285,20 +330,43 @@ fn clip_cancel(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn clip_thumb(name: String) -> Result<String, String> {
-    crate::modules::clip::thumb(&name)
+async fn clip_thumb(name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::modules::clip::thumb(&name))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn clip_copy_shot(state: State<'_, AtollState>, name: String) -> Result<String, String> {
-    let msg = crate::modules::clip::copy(&name)?;
+async fn clip_copy_shot(state: State<'_, AtollState>, name: String) -> Result<String, String> {
+    let msg = tauri::async_runtime::spawn_blocking(move || crate::modules::clip::copy(&name))
+        .await
+        .map_err(|e| e.to_string())??;
     state.registry.refresh("clip");
     Ok(msg)
 }
 
 #[tauri::command]
-fn clip_translate(name: String) -> Result<serde_json::Value, String> {
-    crate::modules::clip::translate(&name)
+async fn clip_translate(name: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::modules::clip::translate(&name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn clip_open_shot(name: String) -> Result<String, String> {
+    crate::modules::clip::open_shot(&name)
+}
+
+#[tauri::command]
+fn clip_open_dir() -> Result<String, String> {
+    crate::modules::clip::open_dir()
+}
+
+#[tauri::command]
+fn clip_delete_shot(state: State<'_, AtollState>, name: String) -> Result<String, String> {
+    let msg = crate::modules::clip::delete(&name)?;
+    state.registry.refresh("clip");
+    Ok(msg)
 }
 
 /// 把译文放回剪贴板：截图的「译」完了直接能粘，省一次选中复制
@@ -329,10 +397,21 @@ fn search_seed() -> String {
     crate::modules::search::take_seed()
 }
 
-/// 在索引里按文件名找；只读索引文件，不碰磁盘内容
+/// 在索引里按文件名找；只读索引文件，不碰磁盘内容。
+/// 用 async + spawn_blocking：查询进入后端单线程队列串行执行，不占主线程。
 #[tauri::command]
-fn search_query(q: String, limit: Option<usize>) -> Vec<serde_json::Value> {
-    crate::modules::search::query(&q, limit.unwrap_or(60).min(200))
+async fn search_query(q: String, limit: Option<usize>) -> Result<Vec<serde_json::Value>, String> {
+    let lim = limit.unwrap_or(60).min(200);
+    tauri::async_runtime::spawn_blocking(move || crate::modules::search::query_async(&q, lim))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 把命中文件的路径复制进剪贴板（搜索窗快捷键 / 按钮用）
+#[tauri::command]
+fn search_copy_path(path: String) -> Result<String, String> {
+    crate::modules::clipboard::set_text(&path)?;
+    Ok("路径已复制".into())
 }
 
 /// 打开命中的文件 / 在资源管理器里定位它
@@ -353,6 +432,12 @@ pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("prefs") {
         win.show().map_err(|e| e.to_string())?;
         let _ = win.set_focus();
+        // 岛/搜索窗可能改过配置（如隐藏模块、换主题），重开设置窗先让它重读一遍
+        let _ = app.emit_to(
+            tauri::EventTarget::webview_window("prefs"),
+            "atoll://cfg-changed",
+            (),
+        );
         return Ok(());
     }
 
@@ -363,7 +448,8 @@ pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
         .decorations(false)
         .transparent(true)
         .shadow(true)
-        .always_on_top(true)
+        // 设置窗不再强制置顶：用户切到别的窗口时要能被正常盖住
+        .always_on_top(false)
         .skip_taskbar(false)
         .resizable(true)
         .visible(false)
@@ -414,24 +500,63 @@ async fn tr_routes() -> serde_json::Value {
     crate::modules::clip::routes()
 }
 
+/// 日历翻月 / 回到今天（面板上的 ‹ › 和「今天」）
+#[tauri::command]
+fn calendar_shift(state: State<'_, AtollState>, delta: i32) -> Result<(), String> {
+    crate::modules::calendar::shift(delta);
+    state.registry.refresh("calendar");
+    Ok(())
+}
+
+#[tauri::command]
+fn calendar_reset(state: State<'_, AtollState>) -> Result<(), String> {
+    crate::modules::calendar::reset();
+    state.registry.refresh("calendar");
+    Ok(())
+}
+
 /// 临时调试出口：前端写，Rust 也写（同一份日志，方便对时间线）。
+/// 正式版默认关闭，只有 `ATOLL_DEBUG=1` 时才写。
 #[tauri::command]
 fn dbg_log(msg: String) {
-    log_line(&format!("[ui] {msg}"));
+    if debug_enabled() {
+        log_line(&format!("[ui] {msg}"));
+    }
 }
+
+/// 是否开调试日志：debug 构建默认开，release 要显式 `ATOLL_DEBUG=1`
+fn debug_enabled() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("ATOLL_DEBUG").is_some()
+}
+
+/// 日志：全局串行、带时间戳、单文件上限 2MB 滚动成 `.log.1`（旧方案只增不减且无锁，
+/// 多条线程同时写会交错，长期运行把磁盘写满）。
+static LOG_LOCK: Mutex<()> = Mutex::new(());
+const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 fn log_line(msg: &str) {
     use std::io::Write;
+    let _g = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::engine::paths::log_file();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    if let Ok(m) = std::fs::metadata(&path) {
+        if m.len() > LOG_MAX_BYTES {
+            let _ = std::fs::rename(&path, path.with_extension("log.1"));
+        }
+    }
+    let t = crate::engine::clock::now();
+    let ts = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.year, t.month, t.day, t.hour, t.minute, t.second, t.millis
+    );
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
     {
-        let _ = writeln!(f, "{msg}");
+        let _ = writeln!(f, "{ts} {msg}");
     }
 }
 
@@ -462,10 +587,12 @@ fn cursor_inside(window: tauri::WebviewWindow) -> bool {
             }
         }
         let inside = pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
-        log_line(&format!(
-            "[cursor] pt=({},{}) rect=({},{})-({},{}) inside={inside}",
-            pt.x, pt.y, rc.left, rc.top, rc.right, rc.bottom
-        ));
+        if debug_enabled() {
+            log_line(&format!(
+                "[cursor] pt=({},{}) rect=({},{})-({},{}) inside={inside}",
+                pt.x, pt.y, rc.left, rc.top, rc.right, rc.bottom
+            ));
+        }
         inside
     }
     #[cfg(not(windows))]
@@ -499,6 +626,51 @@ fn apply_no_activate(win: &tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+/// 注册全部全局热键（启动时 + 配置改动后重新注册）。
+/// 每个热键一条专用线程，互不影响：一个被别的程序占用不该拖累另一个。
+fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
+    // 截图热键：默认 Alt+`
+    let clip_key = cfg.clip.hotkey.clone();
+    let app_clip = app.clone();
+    match engine::hotkey::setup(&clip_key, move || {
+        let h = app_clip.clone();
+        // 热键线程里别干重活：开窗口这种要主线程做的事丢回去
+        let _ = h.emit_to(
+            tauri::EventTarget::webview_window("atoll"),
+            "atoll://hotkey",
+            "clip",
+        );
+        if let Err(e) = crate::modules::clip::begin(&h) {
+            log_line(&format!("[hotkey] 开框选失败 {e}"));
+        }
+    }) {
+        Ok(b) => log_line(&format!(
+            "[hotkey] 注册成功 {}（mods={:#x} vk={:#x}）",
+            clip_key, b.modifiers, b.vk
+        )),
+        Err(e) => {
+            log_line(&format!("[hotkey] 注册失败：{e}"));
+            eprintln!("[atoll] 热键：{e}");
+        }
+    }
+
+    // 搜索窗热键：默认 Alt+S
+    let search_key = cfg.search.hotkey.clone();
+    let app_search = app.clone();
+    match engine::hotkey::setup(&search_key, move || {
+        let h = app_search.clone();
+        if let Err(e) = crate::modules::search::open(&h, "") {
+            log_line(&format!("[hotkey] 开搜索窗失败 {e}"));
+        }
+    }) {
+        Ok(b) => log_line(&format!(
+            "[hotkey] 搜索窗 {}（mods={:#x} vk={:#x}）",
+            search_key, b.modifiers, b.vk
+        )),
+        Err(e) => log_line(&format!("[hotkey] 搜索窗注册失败：{e}")),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -526,11 +698,17 @@ fn main() {
             clip_copy_shot,
             clip_translate,
             clip_set_text,
+            clip_open_shot,
+            clip_open_dir,
+            clip_delete_shot,
+            calendar_shift,
+            calendar_reset,
             search_open,
             search_close,
             search_seed,
             search_query,
             search_hit,
+            search_copy_path,
             clip_text,
             prefs_open,
             prefs_close,
@@ -576,20 +754,12 @@ fn main() {
                 store.clone(),
                 notify,
             ));
-            registry.start_all();
-
-            // 配置里显式关掉的模块，启动时就不起线程
-            {
+            let cfg_snapshot = {
                 let c = cfg.lock().unwrap_or_else(|e| e.into_inner());
-                for (id, on) in c.modules.iter() {
-                    if !*on && registry.module(id).is_some() {
-                        registry.set_enabled(id, false);
-                    }
-                }
-            }
-
-            // 热键线程要读一次配置；cfg 本体马上要交给 State 托管，先留个把手
-            let cfg_for_hotkey = cfg.clone();
+                c.clone()
+            };
+            // 按配置直接启动：显式关掉的模块从头到尾不起线程，不再「全启 → 逐个禁」地抖一下
+            registry.start_configured(&cfg_snapshot.modules);
 
             app.manage(AtollState {
                 registry,
@@ -603,58 +773,8 @@ fn main() {
                 log_line(&format!("[tray] 创建失败 {err}"));
             }
 
-            // 全局热键：默认 Alt+`（可在配置 clip.hotkey 改）。
-            // 注册在专用线程里，所以这里只关心"成没成"，不占主线程。
-            {
-                let hotkey = {
-                    let c = cfg_for_hotkey.lock().unwrap_or_else(|e| e.into_inner());
-                    c.clip.hotkey.clone()
-                };
-                let handle2 = app.handle().clone();
-                match engine::hotkey::setup(&hotkey, move || {
-                    let h = handle2.clone();
-                    // 热键线程里别干重活：开窗口这种要主线程做的事丢回去
-                    let _ = h.emit_to(
-                        tauri::EventTarget::webview_window("atoll"),
-                        "atoll://hotkey",
-                        "clip",
-                    );
-                    if let Err(e) = crate::modules::clip::begin(&h) {
-                        log_line(&format!("[hotkey] 开框选失败 {e}"));
-                    }
-                }) {
-                    Ok(b) => log_line(&format!(
-                        "[hotkey] 注册成功 {}（mods={:#x} vk={:#x}）",
-                        hotkey, b.modifiers, b.vk
-                    )),
-                    Err(e) => {
-                        log_line(&format!("[hotkey] 注册失败：{e}"));
-                        eprintln!("[atoll] 热键：{e}");
-                    }
-                }
-            }
-
-            // 第二个热键：叫出可激活的搜索小窗（默认 Alt+S，配置 search.hotkey）
-            // 右边那个 run 是独立的注册线程，两个热键互不影响：一个被占用不该拖累另一个。
-            {
-                let hotkey = {
-                    let c = cfg_for_hotkey.lock().unwrap_or_else(|e| e.into_inner());
-                    c.search.hotkey.clone()
-                };
-                let handle3 = app.handle().clone();
-                match engine::hotkey::setup(&hotkey, move || {
-                    let h = handle3.clone();
-                    if let Err(e) = crate::modules::search::open(&h, "") {
-                        log_line(&format!("[hotkey] 开搜索窗失败 {e}"));
-                    }
-                }) {
-                    Ok(b) => log_line(&format!(
-                        "[hotkey] 搜索窗 {}（mods={:#x} vk={:#x}）",
-                        hotkey, b.modifiers, b.vk
-                    )),
-                    Err(e) => log_line(&format!("[hotkey] 搜索窗注册失败：{e}")),
-                }
-            }
+            // 全局热键（截图 + 搜索窗）：独立线程注册，这里只关心成没成
+            setup_hotkeys(app.handle(), &cfg_snapshot);
 
             Ok(())
         })

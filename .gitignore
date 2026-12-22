@@ -1,8 +1,14 @@
 target/
 _edgeprofile/
 *.log
-shot-*.png
-!docs/*.png
+*.tmp
+*.json.tmp
+*.json.broken
 
-# 临时放大自检图（tools 里随手 Crop 出来的）
+# 临时截图 / 自检图（仓库里只留 docs/ 下的正式资产）
+shot-*.png
 _z*.png
+_*.png
+_*.txt
+_*.json
+!docs/*.png

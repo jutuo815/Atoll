@@ -140,11 +140,19 @@ impl Module for Agents {
             .clone();
 
         // 只看读得到的事实：进程在不在、有没有窗口、窗口标题是什么。
+        // 一轮快照把所有应用一起采（进程表/窗口表各只扫一遍，CPU 基线不 sleep）。
+        let keys: Vec<String> = srcs
+            .iter()
+            .map(|s| s.process.unwrap_or(s.app).to_ascii_lowercase())
+            .collect();
+        let probes = crate::engine::activate::probe_apps(&keys);
+
         let mut running = 0usize;
         let mut rows: Vec<Value> = Vec::new();
         for s in srcs.iter() {
-            let key = s.app.to_ascii_lowercase();
-            let is_up = crate::engine::activate::is_running(&key);
+            let key = s.process.unwrap_or(s.app).to_ascii_lowercase();
+            let probe = probes.get(&key).cloned().unwrap_or_default();
+            let is_up = probe.running;
             if is_up {
                 running += 1;
             }
@@ -152,8 +160,8 @@ impl Module for Agents {
             let (mut activity, window) = if !is_up {
                 ("没在运行".to_string(), Value::Null)
             } else {
-                match crate::engine::activate::peek_app(&key) {
-                    Ok(title) if !title.trim().is_empty() => {
+                match probe.window.clone() {
+                    Some(title) if !title.trim().is_empty() => {
                         (clip(&title, 34), Value::String(title))
                     }
                     _ => ("在跑（没有窗口）".to_string(), Value::Null),
@@ -169,8 +177,8 @@ impl Module for Agents {
             let is_acked = !need_id.is_empty() && acked.contains(&need_id);
             let needs_action = !need_id.is_empty() && !is_acked;
 
-            // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::busy_pct），不是猜的
-            let busy = is_up && crate::engine::activate::busy_pct(&key) >= crate::engine::activate::BUSY_PCT;
+            // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::probe_apps），不是猜的
+            let busy = is_up && probe.busy_pct >= crate::engine::activate::BUSY_PCT;
 
             if needs_action {
                 activity = need_text.clone();

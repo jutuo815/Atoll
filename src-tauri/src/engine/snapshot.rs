@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-use super::clock::LocalTime;
+use super::clock::{self, LocalTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,12 +50,13 @@ impl Snapshot {
         }
     }
 
-    pub fn ok(id: &'static str, data: Value, now: &LocalTime, took_ms: u64) -> Self {
+    /// `_now` 保留参数位只为调用方少改；时间戳统一取真实 UTC Unix 毫秒。
+    pub fn ok(id: &'static str, data: Value, _now: &LocalTime, took_ms: u64) -> Self {
         Self {
             id: id.to_string(),
             status: Status::Ok,
             data,
-            updated_at: now.epoch_ms(),
+            updated_at: clock::unix_ms(),
             took_ms,
             error: None,
             seq: 0,
@@ -102,7 +103,9 @@ impl Store {
         Self::default()
     }
 
-    pub fn put(&self, mut snap: Snapshot) {
+    /// 落库并返回**带正确 seq 的快照副本**：调用方拿返回值去 notify，
+    /// 否则广播出去的 seq 恒为 0，前端无法判断新旧。
+    pub fn put(&self, mut snap: Snapshot) -> Snapshot {
         let mut map = match self.map.write() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -110,9 +113,10 @@ impl Store {
         let id = snap.id.clone();
         let prev_seq = map.get(&id).map(|s| s.seq).unwrap_or(0);
         snap.seq = prev_seq + 1;
-        // 顺手记一笔健康状态：agents 里「豆包」那一格靠它说"哪个模块取不到数据"
-        crate::engine::health::note(&id, snap.status == Status::Ok);
-        map.insert(id, snap);
+        // 只把真正的 Error 记为故障：Todo（还没接）和正常都不算坏（见 health.rs 约定）
+        crate::engine::health::note(&id, snap.status != Status::Error);
+        map.insert(id, snap.clone());
+        snap
     }
 
     pub fn get(&self, id: &str) -> Option<Snapshot> {

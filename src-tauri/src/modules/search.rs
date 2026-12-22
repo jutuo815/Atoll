@@ -11,13 +11,20 @@
 //     （早期版本是把整个目录重新排队，结果同一个目录被扫很多遍，文件数虚高、索引翻倍。）
 //   · 索引格式：目录写一行 `#完整路径`，底下是它的文件 `mtime<TAB>size<TAB>名字`。
 //     路径只写一遍，几百万文件也不会把索引写成几百 MB。
+//   · 启动复用（P1-1）：上次建完会写 `meta.json`；下次启动若 meta 完整且各盘 .idx 都在，
+//     直接以**已完成**状态启动并续写（append），不再全盘重扫 40 秒。
+//   · 建完后轮询间隔自动从 500ms 降到 60s。
+//   · 搜索查询进单线程队列串行执行 + 合并（只算最新的那条），杜绝并发读同一批索引文件。
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::engine::clock;
@@ -27,6 +34,7 @@ use crate::engine::module::{Cost, Module};
 const CHUNK: Duration = Duration::from_millis(300);
 /// 最近改动只留这么多条
 const RECENT: usize = 8;
+const META_VERSION: u32 = 1;
 
 /// 扫了只有噪音的目录：系统还原、包缓存、版本库内部、系统更新备份
 const SKIP: &[&str] = &[
@@ -69,6 +77,21 @@ enum Job {
 
 struct Search {
     state: Mutex<State>,
+    /// 建完后让调度器降频
+    done: AtomicBool,
+}
+
+/// 索引完成时落盘的元数据（下次启动直接复用）
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    version: u32,
+    counts: BTreeMap<String, u64>,
+    bytes: BTreeMap<String, u64>,
+    dirs: u64,
+    skipped: u64,
+    denied: u64,
+    started_ms: i64,
+    recent: Vec<(i64, String)>,
 }
 
 struct State {
@@ -129,7 +152,7 @@ fn roots() -> Vec<String> {
 }
 
 fn now_ms() -> i64 {
-    clock::now().epoch_ms()
+    clock::unix_ms()
 }
 
 fn mtime_ms(md: &std::fs::Metadata) -> i64 {
@@ -141,18 +164,71 @@ fn mtime_ms(md: &std::fs::Metadata) -> i64 {
 }
 
 impl State {
+    /// 在生产目录里用系统固定磁盘启动（测试请用 `new_in` 注入临时目录）
     fn new() -> Self {
-        let dir = index_dir();
+        Self::new_in(index_dir(), roots())
+    }
+
+    /// 读取上次完成的索引元数据；校验通过就复用（返回已完成的 State）
+    fn try_reuse(dir: &Path) -> Option<Meta> {
+        let text = std::fs::read_to_string(dir.join("meta.json")).ok()?;
+        let meta: Meta = serde_json::from_str(&text).ok()?;
+        if meta.version != META_VERSION {
+            return None;
+        }
+        // 每个有记录的盘都要有对应 .idx 文件，否则当作没有缓存
+        for drive in meta.counts.keys() {
+            let p = dir.join(format!("{}.idx", drive.replace(':', "")));
+            if !p.is_file() {
+                return None;
+            }
+        }
+        Some(meta)
+    }
+
+    /// 用指定目录和根列表初始化状态。
+    /// 若目录里已有完整 meta + .idx → 直接复用，finished = true，队列为空。
+    fn new_in(dir: PathBuf, roots: Vec<String>) -> Self {
         let _ = std::fs::create_dir_all(&dir);
+
+        if let Some(meta) = Self::try_reuse(&dir) {
+            let mut writers = BTreeMap::new();
+            let mut last_dir = BTreeMap::new();
+            for drive in meta.counts.keys() {
+                let path = dir.join(format!("{}.idx", drive.replace(':', "")));
+                match OpenOptions::new().create(true).append(true).open(&path) {
+                    Ok(f) => {
+                        writers.insert(drive.clone(), BufWriter::new(f));
+                    }
+                    Err(e) => eprintln!("[atoll] 索引文件打不开 {}：{e}", path.display()),
+                }
+                last_dir.insert(drive.clone(), String::new());
+            }
+            return Self {
+                queue: VecDeque::new(),
+                dirs: meta.dirs,
+                counts: meta.counts,
+                current: String::new(),
+                recent: meta.recent,
+                skipped: meta.skipped,
+                denied: meta.denied,
+                started_ms: meta.started_ms,
+                finished: true,
+                writers,
+                last_dir,
+                dir,
+                bytes: meta.bytes,
+            };
+        }
+
         let mut queue = VecDeque::new();
         let mut counts = BTreeMap::new();
         let mut writers = BTreeMap::new();
         let mut bytes = BTreeMap::new();
         let mut last_dir = BTreeMap::new();
 
-        for root in roots() {
-            let name = root[..2].to_string(); // "C:"
-                                              // 每次启动重建：同名文件覆盖（先要"说得清"，增量差异以后再说）
+        for root in roots {
+            let name = root[..2.min(root.len())].to_string(); // "C:"（或 "/"）
             let path = dir.join(format!("{}.idx", name.replace(':', "")));
             match OpenOptions::new()
                 .create(true)
@@ -199,7 +275,7 @@ impl State {
             return;
         }
         self.recent.push((at, path.to_string()));
-        self.recent.sort_by(|a, b| b.0.cmp(&a.0));
+        self.recent.sort_by_key(|r| std::cmp::Reverse(r.0));
         self.recent.truncate(RECENT);
     }
 
@@ -233,10 +309,30 @@ impl State {
     }
 
     fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
         self.finished = true;
         self.current.clear();
         for w in self.writers.values_mut() {
             let _ = w.flush();
+        }
+        // 写 meta：下次启动直接复用，不必全盘重扫
+        let meta = Meta {
+            version: META_VERSION,
+            counts: self.counts.clone(),
+            bytes: self.bytes.clone(),
+            dirs: self.dirs,
+            skipped: self.skipped,
+            denied: self.denied,
+            started_ms: self.started_ms,
+            recent: self.recent.clone(),
+        };
+        if let Ok(text) = serde_json::to_string(&meta) {
+            let tmp = self.dir.join("meta.json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, self.dir.join("meta.json"));
+            }
         }
     }
 
@@ -321,8 +417,12 @@ impl Module for Search {
         "本地搜索"
     }
     fn interval(&self) -> Duration {
-        // 边建边报：500ms 一次；扫完以后这个间隔只剩读内存
-        Duration::from_millis(500)
+        // 边建边报：500ms 一次；扫完以后降到 60s（只是读内存，不需要高频）
+        if self.done.load(Ordering::Relaxed) {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_millis(500)
+        }
     }
     fn cost(&self) -> Cost {
         Cost::THREAD
@@ -340,6 +440,7 @@ impl Module for Search {
         if !st.finished {
             st.step();
         }
+        self.done.store(st.finished, Ordering::Relaxed);
 
         let drives: Vec<Value> = st
             .counts
@@ -401,6 +502,7 @@ impl Module for Search {
 pub fn module() -> Box<dyn Module> {
     Box::new(Search {
         state: Mutex::new(State::new()),
+        done: AtomicBool::new(false),
     })
 }
 
@@ -430,9 +532,6 @@ pub fn take_seed() -> String {
         .map(|p| p.clone())
         .unwrap_or_else(|e| e.into_inner().clone())
 }
-
-use std::io::{BufRead, BufReader};
-use std::sync::OnceLock;
 
 /// 打开/前置搜索窗（命令必须是 async，见 docs/MODULE.md §3.8）
 pub fn open(app: &tauri::AppHandle, q: &str) -> Result<(), String> {
@@ -524,15 +623,14 @@ fn noisy(path: &str) -> bool {
 ///
 /// 排序：完全相等 > 前缀命中 > 中间命中；同一档里名字短的先、再按修改时间新的先。
 /// 只返回前 `limit` 条——搜索窗是个启动器，不是文件管理器。
-pub fn query(needle: &str, limit: usize) -> Vec<Value> {
+pub fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
     let q = needle.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
 
     let mut hits: Vec<(u8, usize, usize, i64, Value)> = Vec::new();
-    let dir = index_dir();
-    let Ok(rd) = std::fs::read_dir(&dir) else {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
 
@@ -599,6 +697,55 @@ pub fn query(needle: &str, limit: usize) -> Vec<Value> {
     hits.into_iter().map(|(_, _, _, _, v)| v).collect()
 }
 
+/// 直接查（给定索引目录；测试用）
+#[allow(dead_code)]
+pub fn query(needle: &str, limit: usize) -> Vec<Value> {
+    query_in(&index_dir(), needle, limit)
+}
+
+struct QJob {
+    q: String,
+    limit: usize,
+    reply: Sender<Result<Vec<Value>, String>>,
+}
+
+fn query_tx() -> &'static Mutex<Sender<QJob>> {
+    static TX: OnceLock<Mutex<Sender<QJob>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<QJob>();
+        let _ = std::thread::Builder::new()
+            .name("atoll-search-query".into())
+            .spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    // 合并：排队中的旧查询直接回"被取代"，只算最新一条
+                    while let Ok(next) = rx.try_recv() {
+                        let _ = job.reply.send(Err("superseded".into()));
+                        job = next;
+                    }
+                    let res = query_in(&index_dir(), &job.q, job.limit);
+                    let _ = job.reply.send(Ok(res));
+                }
+            });
+        Mutex::new(tx)
+    })
+}
+
+/// 搜索查询的公开入口：进单线程队列串行执行，调用方（IPC 命令）在自己的线程里等结果。
+/// 同一时刻只有一个查询在读索引文件，不会并发打同一批 .idx。
+pub fn query_async(q: &str, limit: usize) -> Result<Vec<Value>, String> {
+    let (tx, rx) = mpsc::channel();
+    query_tx()
+        .lock()
+        .map_err(|_| "搜索队列锁坏了".to_string())?
+        .send(QJob {
+            q: q.to_string(),
+            limit,
+            reply: tx,
+        })
+        .map_err(|_| "搜索线程没起来".to_string())?;
+    rx.recv().map_err(|_| "搜索线程没回话".to_string())?
+}
+
 /// 用系统默认程序打开一个文件 / 在资源管理器里定位它
 pub fn hit(path: &str, reveal: bool) -> Result<String, String> {
     #[cfg(windows)]
@@ -661,6 +808,13 @@ pub fn hit(path: &str, reveal: bool) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn temp_index(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("atoll_search_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
     #[test]
     fn skip_matches_by_name_and_path() {
         assert!(skip_dir("node_modules", "C:\\a\\node_modules"));
@@ -672,7 +826,8 @@ mod tests {
 
     #[test]
     fn recent_keeps_newest_and_drops_noise() {
-        let mut st = State::new();
+        let dir = temp_index("recent");
+        let mut st = State::new_in(dir.clone(), Vec::new());
         st.recent.clear();
         for i in 0..20 {
             st.push_recent(1000 + i, &format!("C:\\Users\\x\\Desktop\\f{i}.txt"));
@@ -688,6 +843,7 @@ mod tests {
             "C:\\Users\\x\\AppData\\Local\\EBWebView\\Default\\Cookies",
         );
         assert!(st.recent.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -707,6 +863,21 @@ mod tests {
     }
 
     #[test]
+    fn query_in_reads_injected_index_only() {
+        let dir = temp_index("qin");
+        std::fs::write(
+            dir.join("C.idx"),
+            "#C:\\Users\\x\\Desktop\n1700000000000\t12\tReport-2026.md\n1700000000000\t5\tnotes.txt\n",
+        )
+        .unwrap();
+        let hits = query_in(&dir, "report", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["name"], "Report-2026.md");
+        assert_eq!(hits[0]["path"], "C:\\Users\\x\\Desktop\\Report-2026.md");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn hit_noise_drops_browser_caches() {
         assert!(noisy(
             "C:\\Users\\x\\AppData\\Local\\com.workxingyao.atoll\\EBWebView\\Default\\README"
@@ -719,18 +890,61 @@ mod tests {
     /// 续扫不能重复计数：同一条被 skip 掉之后就不该再记账
     #[test]
     fn resume_skips_already_seen_entries() {
-        let dir = std::env::temp_dir().join("atoll_resume_test");
+        let idx = temp_index("resume_idx");
+        let dir = std::env::temp_dir().join(format!("atoll_resume_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..5 {
             std::fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
         }
-        let mut st = State::new();
+        let mut st = State::new_in(idx.clone(), Vec::new());
         st.counts.clear();
         st.counts.insert("C:".into(), 0);
         let t0 = Instant::now();
         st.scan_dir(dir.clone(), 3, t0); // 假装前 3 条已经扫过
         assert_eq!(st.counts.get("C:"), Some(&2), "只该记后 2 条");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&idx);
+    }
+
+    #[test]
+    fn finished_index_is_reused_on_restart() {
+        let dir = temp_index("reuse");
+        let mut st = State::new_in(dir.clone(), vec!["C:\\".to_string()]);
+        // 不真的扫全盘：手工往索引里记两条并写完
+        st.counts.insert("C:".into(), 2);
+        st.write_entry(
+            "C:\\Users\\x\\Desktop",
+            "a.txt",
+            1_700_000_000_000,
+            3,
+            "C:\\Users\\x\\Desktop\\a.txt",
+        );
+        st.write_entry(
+            "C:\\Users\\x\\Desktop",
+            "b.txt",
+            1_700_000_000_100,
+            4,
+            "C:\\Users\\x\\Desktop\\b.txt",
+        );
+        st.counts.insert("C:".into(), 2);
+        st.finish();
+        assert!(dir.join("meta.json").is_file());
+        drop(st);
+
+        // 再次启动：直接完成态，计数/字节/最近都还在，不需要重新扫描
+        let st2 = State::new_in(dir.clone(), vec!["C:\\".to_string()]);
+        assert!(st2.finished, "有完整索引时应直接复用");
+        assert!(st2.queue.is_empty());
+        assert_eq!(st2.counts.get("C:"), Some(&2));
+        assert!(st2.bytes.get("C:").copied().unwrap_or(0) > 0);
+        assert_eq!(st2.recent.len(), 2);
+
+        // 索引文件被人删了 → 不复用，重扫
+        std::fs::remove_file(dir.join("C.idx")).unwrap();
+        let st3 = State::new_in(dir.clone(), vec!["C:\\".to_string()]);
+        assert!(!st3.finished, ".idx 缺失时必须重建");
+        assert!(!st3.queue.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

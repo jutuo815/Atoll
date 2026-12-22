@@ -131,19 +131,42 @@ pub fn icon_data_url(src: &Source) -> Option<String> {
     None
 }
 
-/// 全部已知应用 → data URL（取不到的没有这一项）。只算一次，进程内共享。
-pub fn cached_map() -> &'static std::collections::HashMap<String, String> {
-    static MAP: std::sync::OnceLock<std::collections::HashMap<String, String>> =
-        std::sync::OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut m = std::collections::HashMap::new();
-        for src in known() {
-            if let Some(url) = icon_data_url(&src) {
-                m.insert(src.app.to_string(), url);
+/// 全部已知应用 → data URL（取不到的没有这一项）。
+/// 进程内缓存；但缓存里缺的条目会在下次调用时**再尝试抽取并补进去**——
+/// 应用在启动之后才打开时，图标不需要重启岛也能出现。
+pub fn cached_map() -> std::collections::HashMap<String, String> {
+    use std::sync::{OnceLock, RwLock};
+    static MAP: OnceLock<RwLock<std::collections::HashMap<String, String>>> = OnceLock::new();
+    let lock = MAP.get_or_init(|| RwLock::new(std::collections::HashMap::new()));
+
+    let sources = known();
+    let missing = {
+        let g = lock.read().unwrap_or_else(|e| e.into_inner());
+        sources
+            .iter()
+            .any(|s| !s.app.is_empty() && !g.contains_key(s.app))
+    };
+    if missing {
+        let mut made = Vec::new();
+        for src in &sources {
+            let already = {
+                let g = lock.read().unwrap_or_else(|e| e.into_inner());
+                g.contains_key(src.app)
+            };
+            if !already {
+                if let Some(url) = icon_data_url(src) {
+                    made.push((src.app.to_string(), url));
+                }
             }
         }
-        m
-    })
+        if !made.is_empty() {
+            let mut g = lock.write().unwrap_or_else(|e| e.into_inner());
+            for (k, v) in made {
+                g.insert(k, v);
+            }
+        }
+    }
+    lock.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// 从 exe 抽图标（带缓存）
@@ -191,13 +214,12 @@ fn exe_of_running(key: &str) -> Option<PathBuf> {
     let mut found: Option<PathBuf> = None;
 
     while more && found.is_none() {
-        let name: String = entry
+        let end = entry
             .szExeFile
             .iter()
-            .take_while(|c| **c != 0)
-            .map(|c| *c as u8 as char)
-            .collect::<String>()
-            .to_ascii_lowercase();
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
         let stem = name.trim_end_matches(".exe");
 
         if stem == key || stem.starts_with(&key) {
@@ -268,6 +290,23 @@ fn cached_or_make(
     }
     std::fs::create_dir_all(&dir).ok()?;
     let _ = std::fs::write(&target, &bytes);
+    // 同一个应用旧版本戳的缓存文件没用了：清掉，别让目录越积越多
+    let prefix = format!("{}-", app.to_ascii_lowercase().replace(' ', "-"));
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let path = e.path();
+            if path != target
+                && name.starts_with(&prefix)
+                && name.ends_with(".png")
+                && name[prefix.len()..name.len() - 4]
+                    .chars()
+                    .all(|c| c.is_ascii_digit())
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
     Some(data_url_of(&bytes))
 }
 

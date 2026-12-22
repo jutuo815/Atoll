@@ -18,7 +18,7 @@
       ${I.badge(spec.tint, spec.icon)}
       <span class="ttl">${I.esc(spec.title)}</span>
       ${tags.join("")}
-      <span class="more">⋯</span>
+      <button class="more" data-mod-more="${I.esc(spec.id)}" title="模块菜单：刷新 / 隐藏 / 设置">⋯</button>
     </div>`;
   }
 

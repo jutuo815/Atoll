@@ -182,10 +182,6 @@ body {
 .agn.wait b {
   font-weight: 600;
 }
-  50% {
-    opacity: 1;
-  }
-}
 
 .clock {
   font-size: 15px;
@@ -322,6 +318,8 @@ body {
   overflow: hidden;
   /* 这 8px 是给悬停底色、状态色环留的出血位（行用 margin -8 抵回来） */
   padding: 0 8px;
+  /* 翻页时高度平滑过渡（由 app.js 在 80ms 防抖后设新高度） */
+  transition: height 0.18s ease;
 }
 
 /* noMeasure 的页面（设置）：高度跟别人一样，内容多了自己滚 */
@@ -349,8 +347,24 @@ body {
 
 .phead .more {
   margin-left: auto;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--t3);
   letter-spacing: 1px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.phead .more:hover,
+.phead .more.menu-open {
+  background: var(--hover);
+  color: var(--t1);
 }
 
 .edge {
@@ -562,7 +576,8 @@ body {
   margin-left: 2px;
 }
 
-.muted {
+.muted,
+.dim {
   color: var(--t3);
 }
 
@@ -645,6 +660,44 @@ body {
   font-size: 12px;
   color: var(--t3);
   font-variant-numeric: tabular-nums;
+}
+
+/* 翻月：‹ › + 回到今天 */
+.cal-nav {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cal-arrow,
+.cal-today {
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cal-arrow {
+  width: 24px;
+  font-size: 15px;
+}
+
+.cal-today {
+  padding: 0 8px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--t2);
+}
+
+.cal-arrow:hover,
+.cal-today:hover {
+  background: var(--hover);
+  color: var(--t1);
 }
 
 .cal-sub {
@@ -1110,6 +1163,96 @@ body {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--t2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.set-h2 .dim {
+  color: var(--t3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* 设置窗里的真实输入框（可激活窗口才有键盘，P2-3） */
+.set-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0;
+}
+
+.set-lbl {
+  flex: 0 0 auto;
+  width: 34px;
+  font-size: 12px;
+  color: var(--t3);
+}
+
+.set-in {
+  min-width: 0;
+  width: 150px;
+  height: 26px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--t1);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+
+.set-in.grow {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.set-in.num {
+  width: 76px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-in::placeholder {
+  color: var(--t3);
+}
+
+.set-in:focus {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--line));
+}
+
+.chip.mini {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* 轻提示（I.toast） */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 90;
+  transform: translate(-50%, 6px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--t1);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 30%), inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.toast.on {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 
 .pfoot {
@@ -1315,9 +1458,12 @@ body {
   font-weight: 600;
 }
 
-/* 一句话连起来读：「现在就在下」+「小雪，约 13 小时」，中间不插空格 */
+/* 一句话连起来读：「现在就在下」+「小雪，约 13 小时」，中间留 4px 呼吸位 */
 .wx-rain-t {
-  display: inline;
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -1338,16 +1484,22 @@ body {
   box-shadow: 0 0 0 2px color-mix(in srgb, #1f63d6 22%, transparent);
 }
 
-/* 长条上的"几小时后有雨"小标 */
+/* 长条上的"现在有雨雪 / 几小时后有雨"小标：字号和留白要够，别糊成色块 */
 .wx .wx-drop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-style: normal;
   font-size: 10px;
-  line-height: 1;
-  padding: 1px 4px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 5px;
+  min-width: 16px;
+  box-sizing: border-box;
   /* 胶囊而不是方块角：这是「现在就在下雪」那种小标，跟着整体全圆的调子 */
   border-radius: 999px;
   color: #2f7ef0;
-  background: color-mix(in srgb, #2f7ef0 14%, transparent);
+  background: color-mix(in srgb, #2f7ef0 16%, transparent);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1355,6 +1507,18 @@ body {
 .wx .wx-drop.l4 {
   color: #fff;
   background: #1f63d6;
+}
+
+/* 下雪用青蓝，和雨的蓝区分开一点 */
+.wx .wx-drop.snow {
+  color: #3aa8d8;
+  background: color-mix(in srgb, #3aa8d8 18%, transparent);
+}
+
+.wx .wx-drop.snow.l3,
+.wx .wx-drop.snow.l4 {
+  color: #fff;
+  background: #2b8fc0;
 }
 
 /* ── 设置页（prefs 模块） ─────────────────────────────────
@@ -1634,6 +1798,31 @@ body {
 .sh-act.tr:hover {
   color: var(--amber);
   border-color: color-mix(in srgb, var(--amber) 55%, var(--line));
+}
+
+.sh-act.del:hover {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 55%, var(--line));
+}
+
+.sh-dir {
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--t2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sh-dir:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+/* 缩略图可点开大图 */
+.sh-thumb {
+  cursor: zoom-in;
 }
 
 /* 未来 7 天：一天一格竖着排（周几 / 图标 / 高低温 / 概率），一行七格不折行 */

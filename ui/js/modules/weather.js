@@ -100,7 +100,7 @@
       return `<span class="wx" title="${I.esc(
         (data.desc || "") + (r ? ` · ${r.start_h === 0 ? "正在下" : `${r.start_h} 小时后`}${r.level_text}` : "")
       )}">${iconOf(data.code)}<b>${data.temp_c}°</b>${
-        wet ? `<i class="wx-drop l${r.level}">${tag}</i>` : ""
+        wet ? `<i class="wx-drop l${r.level}${r.snow ? " snow" : ""}">${tag}</i>` : ""
       }</span>`;
     },
   });

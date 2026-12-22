@@ -19,38 +19,18 @@ impl LocalTime {
     pub fn weekday_mon0(&self) -> u16 {
         (self.weekday + 6) % 7
     }
-
-    /// 当月天数
-    pub fn days_in_month(&self) -> u16 {
-        days_in_month(self.year, self.month)
-    }
-
-    /// 从 1970-01-01 起的天数（本机时区），用于算「还有几天」
-    pub fn epoch_day(&self) -> i64 {
-        days_from_civil(self.year as i64, self.month as i64, self.day as i64)
-    }
-
-    pub fn epoch_ms(&self) -> i64 {
-        self.epoch_day() * 86_400_000
-            + (self.hour as i64) * 3_600_000
-            + (self.minute as i64) * 60_000
-            + (self.second as i64) * 1000
-            + self.millis as i64
-    }
 }
 
-pub fn days_in_month(year: u16, month: u16) -> u16 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap(year) => 29,
-        2 => 28,
-        _ => 30,
-    }
-}
-
-pub fn is_leap(year: u16) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+/// 真实 UTC Unix 毫秒（与前端 `Date.now()`、文件 mtime 同一个坐标系）。
+///
+/// 以前这里把本地时间当 UTC 算（`epoch_day()*86400000 + 本地时分`），东八区会比真实
+/// Unix 时间戳大 8 小时，导致「8 小时前」「刚刚」这类相对时间全部错位。
+/// 所有对外暴露的时间戳（快照 updated_at、剪贴板 at、索引时间）统一走这一个函数。
+pub fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Howard Hinnant 的 civil_from_days / days_from_civil（公有域算法）。
@@ -110,8 +90,6 @@ mod tests {
             days_from_civil(2026, 12, 21) - days_from_civil(1970, 1, 1),
             20808
         );
-        assert_eq!(days_in_month(2026, 2), 28);
-        assert_eq!(days_in_month(2028, 2), 29);
     }
 
     #[test]

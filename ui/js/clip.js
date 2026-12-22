@@ -16,6 +16,7 @@
   const body = document.body;
 
   let dragging = false;
+  let closing = false;
   let sx = 0;
   let sy = 0;
   let rect = null;
@@ -56,6 +57,7 @@
 
   function reset() {
     dragging = false;
+    closing = false;
     rect = null;
     paint(null);
     body.classList.remove("done");
@@ -63,7 +65,7 @@
   }
 
   window.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || closing) return;
     dragging = true;
     sx = e.clientX;
     sy = e.clientY;
@@ -98,9 +100,13 @@
         scale: window.devicePixelRatio || 1,
       });
     } catch (err) {
+      // 失败提示后自动关掉覆盖层（P2-3），别把用户卡在一层灰幕里
+      closing = true;
       hint.innerHTML = `截失败：<b>${String(err).slice(0, 60)}</b>`;
       hint.style.opacity = "1";
-      setTimeout(reset, 1800);
+      setTimeout(() => {
+        invoke("clip_cancel").catch(() => {});
+      }, 1300);
       return;
     }
     reset();

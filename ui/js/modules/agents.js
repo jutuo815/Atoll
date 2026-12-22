@@ -89,7 +89,11 @@
           ${tail}
           <span class="grow"></span>
           ${when}
-          <button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>
+          ${
+            r.self
+              ? ""
+              : `<button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>`
+          }
         </div>`;
         })
         .join("");

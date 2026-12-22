@@ -9,8 +9,9 @@
   <body>
     <!-- 可激活的小窗：岛本体收不到键盘，打字只能在这里 -->
     <div class="s">
-      <div class="s-top">
-        <span class="s-ico">
+      <!-- 顶部栏非输入区可拖动窗口（data-tauri-drag-region） -->
+      <div class="s-top" data-tauri-drag-region>
+        <span class="s-ico" data-tauri-drag-region>
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
         </span>
         <input
@@ -21,7 +22,7 @@
           autocomplete="off"
           placeholder="按文件名搜全盘（只搜名称，不读内容）"
         />
-        <span class="s-count" id="count"></span>
+        <span class="s-count" id="count" data-tauri-drag-region></span>
         <button class="s-x" id="close" title="关闭（Esc）">✕</button>
       </div>
 
@@ -29,7 +30,7 @@
 
       <div class="s-foot">
         <span class="s-keys">
-          <b>↑↓</b> 选 · <b>↵</b> 打开 · <b>Ctrl+↵</b> 定位 · <b>Esc</b> 关
+          <b>↑↓</b> 选 · <b>↵</b> 打开 · <b>Ctrl+↵</b> 定位 · <b>Ctrl+C</b> 复制路径 · <b>Esc</b> 关
         </span>
         <button class="s-clip" id="fromClip" title="把剪贴板里的文字填进来搜（Alt+V）">搜剪贴板</button>
       </div>

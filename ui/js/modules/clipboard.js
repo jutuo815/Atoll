@@ -37,8 +37,9 @@
           const meta =
             it.kind === "text" ? `${it.chars} 字 · ${ago(it.at)}` : `${kind} · ${ago(it.at)}`;
           const tag = it.copyable ? `<i class="cp">复制</i>` : `<i class="cp off">不可复制</i>`;
-          return `<div class="clip-row${i === 0 ? " fresh" : ""}" data-clip="${it.copyable ? it.seq : ""}"${
-            it.copyable ? ` data-tip="点一下复制回剪贴板"` : ""
+          // 不可复制项（文件/图片）不挂 data-clip：挂了点击会调 clip_copy(0) 报错
+          return `<div class="clip-row${i === 0 ? " fresh" : ""}${it.copyable ? "" : " nocopy"}"${
+            it.copyable ? ` data-clip="${it.seq}" data-tip="点一下复制回剪贴板"` : ""
           }>
             <span class="clip-kind k-${I.esc(it.kind)}">${I.esc(kind)}</span>
             <span class="clip-txt">${I.esc(it.preview || "(空)")}</span>

@@ -1,13 +1,14 @@
 /* 截图（模块 id: clip）—— 数据来自后端 clip.rs
  *
- * 这一页做四件事：列最近的截图、再复制一次、翻译（默认走本机 Magpie 网关，点了才调）、开框选。
+ * 这一页做这些事：列最近的截图、点缩略图打开大图、再复制一次、翻译（默认走本机
+ * Magpie 网关，点了才调）、删除单张、打开截图目录、开框选。
  * 缩略图是**异步补进来的**：render 会被反复调用来量高度，所以在 onMount 里
  * 按文件名去要 data URL，拿到一张填一张，不重画整页。
  */
 (function (I) {
   const S = {
     thumbs: new Map(), // name -> data URL
-    trans: new Map(), // name -> { ok, text }
+    trans: new Map(), // name -> { ok, text, copied }
     busy: new Set(), // 正在翻译的 name
   };
 
@@ -25,7 +26,7 @@
     return `${Math.floor(d / 86_400_000)} 天前`;
   }
 
-  /** 拉缩略图：同一张只请求一次 */
+  /** 拉缩略图：同一张只请求一次（删掉后清缓存重拉） */
   async function ensureThumb(name) {
     if (S.thumbs.has(name)) return S.thumbs.get(name);
     const url = await I.invoke("clip_thumb", { name });
@@ -46,10 +47,22 @@
     }
   }
 
+  /** 「已进剪贴板」标签：同一行只留一个，重复点不会越叠越多（P1-7） */
+  function markCopied(box) {
+    if (!box) return;
+    if (box.querySelector(".sh-tr-c")) return;
+    const tag = Object.assign(document.createElement("span"), { className: "sh-tr-c", textContent: "已进剪贴板" });
+    box.appendChild(tag);
+  }
+
+  function toast(msg) {
+    if (I.toast) I.toast(msg);
+  }
+
   async function translate(name, row) {
     if (S.busy.has(name)) return;
     S.busy.add(name);
-    const box = row.querySelector(".sh-tr");
+    const box = row && row.querySelector(".sh-tr");
     if (box) box.innerHTML = `<span class="dim">正在译…（要点时间，别关面板）</span>`;
     try {
       const r = await I.invoke("clip_translate", { name });
@@ -92,9 +105,11 @@
 
       const btn = `<button class="sh-new" data-shot-new title="框选一块区域（${I.esc(hot)}）">
         <b>截一张</b><span>${I.esc(hot)}</span></button>`;
+      const dirBtn = `<button class="sh-dir" data-shot-dir title="打开截图保存目录">打开目录</button>`;
 
       if (!shots.length) {
-        return `<div class="sh-top">${btn}</div>
+        return `<div class="sh-top">${btn}${dirBtn}
+          <span class="sh-count">还没有截图</span></div>
           <div class="state"><div class="state-txt">
             <b>还没截过</b>
             <span class="dim">按 ${I.esc(hot)}（或点上面那个按钮）拉一块区域，截完自动进剪贴板，也留在这里</span>
@@ -112,7 +127,9 @@
               : `<span class="sh-tr-e">${I.esc(tr.text)}</span>`
             : "";
           return `<div class="sh-row" data-shot-row="${I.esc(s.name)}">
-            <div class="sh-thumb"><img data-thumb="${I.esc(s.name)}" alt="" /></div>
+            <div class="sh-thumb" data-shot-open="${I.esc(s.name)}" title="点一下打开大图"><img data-thumb="${I.esc(
+              s.name
+            )}" alt="" /></div>
             <div class="sh-main">
               <div class="sh-line">
                 <span class="sh-dim">${s.w}×${s.h}</span>
@@ -121,16 +138,18 @@
               <div class="sh-tr">${trHtml}</div>
             </div>
             <div class="sh-acts">
-              <button class="sh-act" data-shot-copy="${I.esc(s.name)}">复制</button>
+              <button class="sh-act" data-shot-copy="${I.esc(s.name)}" title="再复制一次到剪贴板">复制</button>
               <button class="sh-act tr" data-shot-tr="${I.esc(s.name)}" title="${
                 d.can_translate ? `译成${I.esc(d.to || "中文")}（${I.esc(d.channel || "Magpie 网关")}）` : "这条通道还没配 key"
               }">译</button>
+              <button class="sh-act" data-shot-open="${I.esc(s.name)}" title="用系统看图程序打开">打开</button>
+              <button class="sh-act del" data-shot-del="${I.esc(s.name)}" title="删除这张截图">删除</button>
             </div>
           </div>`;
         })
         .join("");
 
-      return `<div class="sh-top">${btn}<span class="sh-count">${d.total || shots.length} 张 · 留最近 60 张</span></div>
+      return `<div class="sh-top">${btn}${dirBtn}<span class="sh-count">${d.total || shots.length} 张 · 留最近 60 张</span></div>
         <div class="sh-list">${rows}</div>`;
     },
 
@@ -150,18 +169,51 @@
       if (root.dataset.shBound === "1") return;
       root.dataset.shBound = "1";
       root.addEventListener("click", async (ev) => {
-        const t = ev.target.closest("[data-shot-new],[data-shot-copy],[data-shot-tr],[data-shot-copytr]");
+        const t = ev.target.closest(
+          "[data-shot-new],[data-shot-copy],[data-shot-tr],[data-shot-copytr],[data-shot-open],[data-shot-del],[data-shot-dir]"
+        );
         if (!t) return;
         ev.stopPropagation();
+        if (t.dataset.shotDir !== undefined) {
+          try {
+            await I.invoke("clip_open_dir");
+          } catch (e) {
+            toast(`打不开目录：${e}`);
+          }
+          return;
+        }
+        if (t.dataset.shotOpen) {
+          try {
+            await I.invoke("clip_open_shot", { name: t.dataset.shotOpen });
+          } catch (e) {
+            toast(`打不开这张图：${e}`);
+          }
+          return;
+        }
+        if (t.dataset.shotDel) {
+          const name = t.dataset.shotDel;
+          t.disabled = true;
+          try {
+            await I.invoke("clip_delete_shot", { name });
+            S.thumbs.delete(name);
+            S.trans.delete(name);
+            toast("已删除截图");
+            I.store.refresh("clip");
+          } catch (e) {
+            t.disabled = false;
+            toast(`删除失败：${e}`);
+          }
+          return;
+        }
         if (t.dataset.shotCopytr) {
           const tr = S.trans.get(t.dataset.shotCopytr);
           if (!tr || !tr.ok) return;
           try {
             await I.invoke("clip_set_text", { text: tr.text });
             tr.copied = true;
-            t.after(Object.assign(document.createElement("span"), { className: "sh-tr-c", textContent: "已进剪贴板" }));
+            markCopied(t.closest(".sh-tr"));
           } catch (e) {
-            I.toast && I.toast(`复制失败：${e}`);
+            toast(`复制失败：${e}`);
           }
           return;
         }
@@ -169,7 +221,7 @@
           try {
             await I.invoke("clip_begin");
           } catch (e) {
-            I.toast && I.toast(`开不了框选：${e}`);
+            toast(`开不了框选：${e}`);
           }
           return;
         }

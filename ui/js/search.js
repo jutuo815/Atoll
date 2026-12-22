@@ -3,8 +3,8 @@
  * 为什么单独一页、单独一份脚本：岛本体是 WS_EX_NOACTIVATE，点它不成为前台窗口，
  * 所以**永远收不到键盘**（方案 §3.5）。要「能打字搜」只能另开一个正常的可激活窗口。
  *
- * 这一页只做四件事：输入 → 让 Rust 去索引里找 → 列出 → 回车打开。
- * 索引和打开文件都在 Rust 侧（modules/search.rs），这里不碰文件系统。
+ * 这一页只做几件事：输入 → 让 Rust 去索引里找 → 列出（加载态）→ 回车打开 /
+ * Ctrl+C 或点按钮复制路径。索引和打开文件都在 Rust 侧（modules/search.rs），这里不碰文件系统。
  */
 (function () {
   const T = window.__TAURI__ || null;
@@ -21,6 +21,8 @@
   let sel = 0;
   let debounce = 0;
   let seq = 0;
+  let loading = false;
+  let flashTimer = 0;
 
   const esc = (s) =>
     String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -66,33 +68,60 @@
     return i > 0 ? String(name).slice(i + 1, i + 4) : "";
   }
 
+  function rowHtml(it, i, q) {
+    return `<div class="s-row${i === sel ? " on" : ""}" data-i="${i}" title="${esc(it.path)}">
+      <span class="s-ext${extOf(it.name) ? "" : " doc"}">${extOf(it.name) ? esc(extOf(it.name)) : FILE_GLYPH}</span>
+      <span class="s-main">
+        <span class="s-name">${mark(it.name, q)}</span>
+        <span class="s-dir">${esc(it.dir)}</span>
+      </span>
+      <button class="s-copy" data-copy="${i}" title="复制完整路径（Ctrl+C）">复制路径</button>
+      <span class="s-meta">${esc(size(it.size))} · ${esc(ago(it.mtime))}</span>
+    </div>`;
+  }
+
+  function flash(msg) {
+    clearTimeout(flashTimer);
+    countEl.textContent = msg;
+    flashTimer = setTimeout(() => {
+      if (loading) return;
+      countEl.textContent = items.length ? `${items.length} 条` : "";
+    }, 1200);
+  }
+
   function paint() {
+    const q = qEl.value.trim();
+    if (loading && !items.length) {
+      listEl.innerHTML = `<div class="s-empty"><b>搜索中…</b>正在读索引，稍等一下</div>`;
+      countEl.textContent = "搜索中…";
+      return;
+    }
     if (!items.length) {
-      const q = qEl.value.trim();
       listEl.innerHTML = q
         ? `<div class="s-empty"><b>没找到文件名带「${esc(q)}」的</b>只搜名称与路径，不读文件内容 · 索引可能还在建（面板「本地搜索」能看进度）</div>`
         : `<div class="s-empty"><b>打个文件名试试</b>全盘只索引了名称与路径 · 点「搜剪贴板」可以把刚复制的文字填进来</div>`;
       countEl.textContent = "";
       return;
     }
-    listEl.innerHTML = items
-      .map(
-        (it, i) => `<div class="s-row${i === sel ? " on" : ""}" data-i="${i}" title="${esc(it.path)}">
-        <span class="s-ext${extOf(it.name) ? "" : " doc"}">${extOf(it.name) ? esc(extOf(it.name)) : FILE_GLYPH}</span>
-        <span class="s-main">
-          <span class="s-name">${mark(it.name, qEl.value.trim())}</span>
-          <span class="s-dir">${esc(it.dir)}</span>
-        </span>
-        <span class="s-meta">${esc(size(it.size))} · ${esc(ago(it.mtime))}</span>
-      </div>`
-      )
-      .join("");
+    listEl.innerHTML = items.map((it, i) => rowHtml(it, i, q)).join("");
     countEl.textContent = `${items.length} 条`;
   }
 
-  function scrollToSel() {
+  /** 键盘切换只改两条 DOM 的 .on 类，不重建整列 innerHTML（P2-3） */
+  function setSel(next, scroll) {
+    if (!items.length) return;
+    const n = items.length;
+    const ni = ((next % n) + n) % n;
+    if (ni !== sel) {
+      const old = listEl.querySelector(".s-row.on");
+      if (old) old.classList.remove("on");
+    }
+    sel = ni;
     const row = listEl.querySelector(`.s-row[data-i="${sel}"]`);
-    if (row) row.scrollIntoView({ block: "nearest" });
+    if (row) {
+      row.classList.add("on");
+      if (scroll !== false) row.scrollIntoView({ block: "nearest" });
+    }
   }
 
   async function run() {
@@ -100,24 +129,46 @@
     if (!q) {
       items = [];
       sel = 0;
+      loading = false;
       paint();
       return;
     }
     const mine = ++seq;
+    loading = true;
+    if (items.length) countEl.textContent = "搜索中…";
+    else paint();
     try {
       const got = await invoke("search_query", { q, limit: 80 });
       if (mine !== seq) return; // 打得太快：只认最后一次
+      loading = false;
       items = got || [];
       sel = 0;
       paint();
     } catch (e) {
-      listEl.innerHTML = `<div class="s-empty"><b>搜索失败</b>${esc(String(e))}</div>`;
+      if (mine !== seq) return;
+      loading = false;
+      const msg = String(e && e.message ? e.message : e);
+      if (/superseded/i.test(msg)) return; // 被更新的查询取代：静默，不闪错误
+      items = [];
+      countEl.textContent = "";
+      listEl.innerHTML = `<div class="s-empty"><b>搜索失败</b>${esc(msg)}</div>`;
     }
   }
 
   function schedule() {
     clearTimeout(debounce);
     debounce = setTimeout(run, 110);
+  }
+
+  async function copyPath(i) {
+    const it = items[i];
+    if (!it) return;
+    try {
+      await invoke("search_copy_path", { path: it.path });
+      flash("已复制路径");
+    } catch (e) {
+      flash("复制失败");
+    }
   }
 
   async function act(i, reveal) {
@@ -130,9 +181,7 @@
     } catch (e) {
       listEl.insertAdjacentHTML(
         "afterbegin",
-        `<div class="s-empty" style="padding:6px 10px;text-align:left"><b>没打开</b>${esc(
-          String(e)
-        )}</div>`
+        `<div class="s-empty" style="padding:6px 10px;text-align:left"><b>没打开</b>${esc(String(e))}</div>`
       );
     }
   }
@@ -140,6 +189,12 @@
   qEl.addEventListener("input", schedule);
 
   listEl.addEventListener("click", (e) => {
+    const copy = e.target.closest("[data-copy]");
+    if (copy) {
+      e.stopPropagation();
+      copyPath(Number(copy.dataset.copy));
+      return;
+    }
     const row = e.target.closest(".s-row");
     if (row) act(Number(row.dataset.i), false);
   });
@@ -163,22 +218,31 @@
       fromClip();
       return;
     }
+    // Ctrl+C：输入框里选中了文字就正常复制文字；否则复制当前选中结果的完整路径
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "c" || e.key === "C")) {
+      const hasSel = qEl.selectionStart !== qEl.selectionEnd;
+      if (document.activeElement === qEl && hasSel) return;
+      if (items.length) {
+        e.preventDefault();
+        copyPath(sel);
+      }
+      return;
+    }
+    if (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C")) {
+      if (items.length) {
+        e.preventDefault();
+        copyPath(sel);
+      }
+      return;
+    }
     if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
       e.preventDefault();
-      if (items.length) {
-        sel = (sel + 1) % items.length;
-        paint();
-        scrollToSel();
-      }
+      if (items.length) setSel(sel + 1);
       return;
     }
     if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) {
       e.preventDefault();
-      if (items.length) {
-        sel = (sel - 1 + items.length) % items.length;
-        paint();
-        scrollToSel();
-      }
+      if (items.length) setSel(sel - 1);
       return;
     }
     if (e.key === "Enter") {
@@ -213,15 +277,35 @@
       qEl.focus();
       qEl.select();
     });
+
+    // 设置窗/岛上改了主题或配置 → 后端广播 → 搜索窗主题跟着换
+    listen("atoll://cfg-changed", async () => {
+      try {
+        const cfg = await invoke("get_config");
+        applyTheme(cfg && cfg.theme);
+      } catch (e) {
+        /* 读不到就保持当前主题 */
+      }
+    });
   }
 
-  // 主题跟岛走（同一个 config，不改这里就各亮各的）
+  // 主题跟配置走；配置 theme=null 时跟随系统（同一套口径：ink/porcelain）
+  let cfgTheme = null;
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  function applyTheme(theme) {
+    cfgTheme = theme || null;
+    document.documentElement.dataset.theme = cfgTheme || (media.matches ? "ink" : "porcelain");
+  }
+  media.addEventListener("change", () => {
+    if (!cfgTheme) applyTheme(null);
+  });
+
   (async () => {
     try {
       const cfg = await invoke("get_config");
-      document.documentElement.dataset.theme = (cfg && cfg.theme) || "ink";
+      applyTheme(cfg && cfg.theme);
     } catch (e) {
-      /* 读不到就用 ink */
+      applyTheme(null);
     }
     try {
       const seed = await invoke("search_seed");

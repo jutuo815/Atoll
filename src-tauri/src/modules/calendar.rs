@@ -4,23 +4,49 @@
 //   { "year": 2026, "days": [ { "name":"春节", "date":"2026-02-15", "isOffDay":true }, ... ] }
 // 一条一天：isOffDay=true 是放假，false 是调休补班（周末要上班）。
 //
-// 取数策略：先联网；失败退 `%APPDATA%\atoll\holiday\<年>.json` 的缓存；
-// 缓存也没有就诚实报 null，面板写清原因，不拿估算值冒充。
+// 取数策略（P1-6）：**先看本地缓存**。
+//   · 缓存文件 7 天内有效 → 直接用，不联网（避免每次启动等 6s 网络）；
+//   · 缓存过期或缺失 → 联网拉取并写缓存；失败退回过期缓存；
+//   · 都没有就诚实报 null，面板写清原因，不拿估算值冒充。
+//
+// 跨零点：interval 设为「到下一个本地零点 + 5 秒」，零点后重算今日高亮。
+// 翻月：面板上的 ‹ › 调 calendar_shift(delta)，「今天」调 calendar_reset()。
 //
 // 农历 / 节气仍要年度数据源（§9.4），继续给 null。
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
-use crate::engine::clock::{self, days_from_civil};
+use crate::engine::clock::{self, days_from_civil, LocalTime};
 use crate::engine::module::{Cost, Module};
 
 const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 const SRC: &str = "holiday-cn";
 const URL: &str = "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master";
+/// 缓存有效期：节假日表一年才变，7 天内不重复联网
+const CACHE_TTL_SECS: u64 = 7 * 86_400;
 
-struct Calendar;
+/// 面板当前查看的月份相对今天的偏移（0 = 本月）
+static CAL_OFFSET: AtomicI32 = AtomicI32::new(0);
+
+struct Calendar {
+    /// 下一轮间隔（毫秒），每轮 fetch 末尾按「距下一个零点」更新
+    next_ms: AtomicU64,
+}
+
+/// 翻月（delta = ±1），夹在 ±24 个月内
+pub fn shift(delta: i32) {
+    let cur = CAL_OFFSET.load(Ordering::SeqCst);
+    CAL_OFFSET.store((cur + delta).clamp(-24, 24), Ordering::SeqCst);
+}
+
+/// 回到今天（本月）
+pub fn reset() {
+    CAL_OFFSET.store(0, Ordering::SeqCst);
+}
 
 /// 一天假期数据
 #[derive(Clone, Debug)]
@@ -48,10 +74,6 @@ fn cache_dir() -> PathBuf {
     crate::engine::paths::holiday_dir()
 }
 
-fn cache_path(year: u16) -> PathBuf {
-    cache_dir().join(format!("{year}.json"))
-}
-
 fn parse_date(s: &str) -> Option<i64> {
     let mut it = s.split('-');
     let y: i64 = it.next()?.trim().parse().ok()?;
@@ -75,7 +97,8 @@ fn parse_days(text: &str) -> Option<Vec<Day>> {
     Some(out)
 }
 
-fn from_net(year: u16) -> Result<Vec<Day>, String> {
+/// 联网拿一年的原始响应体
+fn from_net(year: u16) -> Result<(Vec<Day>, String), String> {
     let url = format!("{URL}/{year}.json");
     let body = ureq::AgentBuilder::new()
         .timeout(Duration::from_millis(6000))
@@ -86,27 +109,47 @@ fn from_net(year: u16) -> Result<Vec<Day>, String> {
         .into_string()
         .map_err(|e| format!("读取响应失败：{e}"))?;
     let days = parse_days(&body).ok_or_else(|| "响应不是假期表格式".to_string())?;
-    // 写缓存，下次断网也能用
-    if std::fs::create_dir_all(cache_dir()).is_ok() {
-        let _ = std::fs::write(cache_path(year), &body);
+    Ok((days, body))
+}
+
+fn cache_age(path: &Path, now: SystemTime) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    let modified = m.modified().ok()?;
+    now.duration_since(modified).ok().map(|d| d.as_secs())
+}
+
+/// 缓存优先的一年之数据。抽出来便于测试：传入目录、当前时间和假网络。
+fn load_year_in(
+    dir: &Path,
+    year: u16,
+    now: SystemTime,
+    net: impl FnOnce() -> Result<(Vec<Day>, String), String>,
+) -> (Option<Vec<Day>>, &'static str) {
+    let path = dir.join(format!("{year}.json"));
+    let cached = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| parse_days(&t));
+    if let (Some(days), Some(age)) = (&cached, cache_age(&path, now)) {
+        if age <= CACHE_TTL_SECS {
+            return (Some(days.clone()), "cache"); // 缓存还新鲜：不联网
+        }
     }
-    Ok(days)
-}
-
-fn from_cache(year: u16) -> Option<Vec<Day>> {
-    let text = std::fs::read_to_string(cache_path(year)).ok()?;
-    parse_days(&text)
-}
-
-/// 某一年：联网优先，失败退缓存
-fn load_year(year: u16) -> (Option<Vec<Day>>, &'static str) {
-    match from_net(year) {
-        Ok(d) => (Some(d), "net"),
-        Err(_) => match from_cache(year) {
+    match net() {
+        Ok((days, body)) => {
+            if std::fs::create_dir_all(dir).is_ok() {
+                let _ = std::fs::write(&path, &body);
+            }
+            (Some(days), "net")
+        }
+        Err(_) => match cached {
             Some(d) => (Some(d), "cache"),
             None => (None, "none"),
         },
     }
+}
+
+fn load_year(year: u16) -> (Option<Vec<Day>>, &'static str) {
+    load_year_in(&cache_dir(), year, SystemTime::now(), || from_net(year))
 }
 
 /// 连续 off=true 且同名的日子归成一段
@@ -132,9 +175,32 @@ fn md(epoch: i64) -> String {
 
 /// 周几（周一起算）用来在文案里带上「周六」
 fn wd_text(epoch: i64) -> String {
-    // 1970-01-01 是周四：epoch % 7 == 0 → 周四（周一算 0 时是 3）
-    let idx = ((epoch % 7 + 7) % 7 + 3) % 7;
-    format!("周{}", WEEKDAYS[idx as usize])
+    let idx = (epoch + 3).rem_euclid(7) as usize;
+    format!("周{}", WEEKDAYS[idx])
+}
+
+fn weekday_mon0(epoch: i64) -> u32 {
+    ((epoch + 3).rem_euclid(7)) as u32
+}
+
+fn is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+fn days_in_month(y: i64, m: i64) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap(y) => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+
+/// 到下一个本地零点还有多少秒（+5 秒余量，保证零点已经过去）
+fn secs_to_next_midnight(t: &LocalTime) -> u64 {
+    let passed = t.hour as u64 * 3600 + t.minute as u64 * 60 + t.second as u64;
+    (86_400 - passed).max(1) + 5
 }
 
 impl Module for Calendar {
@@ -145,8 +211,13 @@ impl Module for Calendar {
         "万年历"
     }
     fn interval(&self) -> Duration {
-        // 假期表一年才变；网断了每分钟重试也没意义，一小时一次足够
-        Duration::from_secs(3600)
+        // fetch 末尾会按「距下一个本地零点」更新；还没跑过时先给一小时兜底
+        let ms = self.next_ms.load(Ordering::SeqCst);
+        if ms == 0 {
+            Duration::from_secs(3600)
+        } else {
+            Duration::from_millis(ms)
+        }
     }
     fn cost(&self) -> Cost {
         Cost::THREAD
@@ -160,15 +231,23 @@ impl Module for Calendar {
         let t = clock::now();
         let today = days_from_civil(t.year as i64, t.month as i64, t.day as i64);
 
-        // 只取用得上的年份：今年必取；12 月还要看明年（跨年的假期会显示在网格里）
-        let mut years = vec![t.year];
-        if t.month == 12 {
-            years.push(t.year + 1);
+        // 当前查看的月份 = 本月 + offset 个月
+        let offset = CAL_OFFSET.load(Ordering::SeqCst);
+        let total = (t.year as i32) * 12 + (t.month as i32 - 1) + offset;
+        let vy = total.div_euclid(12) as i64;
+        let vm = (total.rem_euclid(12) + 1) as i64;
+
+        // 用得上的年份：本月/查看月所在年必取；任一是 12 月还要看明年（跨年假期会出现在网格里）
+        let mut year_set: BTreeSet<u16> = BTreeSet::new();
+        year_set.insert(t.year);
+        year_set.insert(vy as u16);
+        if t.month == 12 || vm == 12 {
+            year_set.insert(t.year + 1);
         }
         let mut days: Vec<Day> = Vec::new();
         let mut state = "none";
         let mut got_years: Vec<u16> = Vec::new();
-        for y in years {
+        for y in year_set {
             let (got, how) = load_year(y);
             if let Some(mut d) = got {
                 got_years.push(y);
@@ -185,20 +264,21 @@ impl Module for Calendar {
         let find = |epoch: i64| days.iter().find(|d| d.epoch == epoch).cloned();
 
         // 网格：周一开头，1 号前的格子补齐，凑满整周
-        let month_days = t.days_in_month();
-        let lead = (((t.weekday_mon0() as i64 - (t.day as i64 - 1)) % 7) + 7) % 7;
-        let first = today - (t.day as i64 - 1) - lead;
-        let mut total = lead + month_days as i64;
-        if total % 7 != 0 {
-            total += 7 - total % 7;
+        let month_days = days_in_month(vy, vm);
+        let first_day = days_from_civil(vy, vm, 1);
+        let lead = weekday_mon0(first_day) as i64;
+        let first = first_day - lead;
+        let mut total_cells = lead + month_days as i64;
+        if total_cells % 7 != 0 {
+            total_cells += 7 - total_cells % 7;
         }
-        let mut cells = Vec::with_capacity(total as usize);
+        let mut cells = Vec::with_capacity(total_cells as usize);
         let mut month_rest = 0;
         let mut month_work = 0;
-        for k in 0..total {
+        for k in 0..total_cells {
             let epoch = first + k;
-            let (_, m, d) = clock::civil_from_days(epoch);
-            let out = m != t.month as i64;
+            let (cy, cm, cd) = clock::civil_from_days(epoch);
+            let out = cm != vm || cy != vy;
             let hit = find(epoch);
             let mark = match &hit {
                 Some(x) if x.off => {
@@ -216,7 +296,7 @@ impl Module for Calendar {
                 None => "",
             };
             cells.push(json!({
-                "n": d,
+                "n": cd,
                 "out": out,
                 "today": epoch == today,
                 "mark": mark,
@@ -267,10 +347,17 @@ impl Module for Calendar {
             )
         };
 
+        // 下一轮在下一个本地零点之后：跨零点自动重算今日高亮
+        self.next_ms.store(
+            secs_to_next_midnight(&t).saturating_mul(1000),
+            Ordering::SeqCst,
+        );
+
         Ok(json!({
-            "year": t.year,
-            "month": t.month,
+            "year": vy,
+            "month": vm,
             "today": t.day,
+            "offset": offset,
             "weekday": t.weekday_mon0(),
             "weekday_text": WEEKDAYS[t.weekday_mon0() as usize],
             "month_days": month_days,
@@ -289,7 +376,9 @@ impl Module for Calendar {
 }
 
 pub fn module() -> Box<dyn Module> {
-    Box::new(Calendar)
+    Box::new(Calendar {
+        next_ms: AtomicU64::new(0),
+    })
 }
 
 #[cfg(test)]
@@ -331,6 +420,86 @@ mod tests {
         assert_eq!(md(e), "12/21");
         // 2026-12-21 是周一
         assert_eq!(wd_text(e), "周一");
+        assert_eq!(weekday_mon0(e), 0);
         assert_eq!(wd_text(days_from_civil(2026, 2, 14)), "周六");
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2028, 2), 29);
+        assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("atoll-cal-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn fresh_cache_is_used_without_network() {
+        let dir = temp_dir("fresh");
+        let path = dir.join("2026.json");
+        std::fs::write(&path, SAMPLE).unwrap();
+        let (days, how) = load_year_in(&dir, 2026, SystemTime::now(), || {
+            panic!("缓存新鲜时不该联网");
+        });
+        assert_eq!(how, "cache");
+        assert_eq!(days.unwrap().len(), 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_cache_prefers_net_and_falls_back_to_cache() {
+        let dir = temp_dir("stale");
+        let path = dir.join("2026.json");
+        std::fs::write(&path, SAMPLE).unwrap();
+        // 把 mtime 拨回 30 天前
+        let old = SystemTime::now() - Duration::from_secs(30 * 86_400);
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+
+        // 过期后尝试联网：成功则用新数据
+        let (days, how) = load_year_in(&dir, 2026, SystemTime::now(), || {
+            Ok((parse_days(SAMPLE).unwrap(), SAMPLE.to_string()))
+        });
+        assert_eq!(how, "net");
+        assert!(days.is_some());
+
+        // 拨回过期再断网：退回旧缓存而不是没有
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let (days, how) = load_year_in(&dir, 2026, SystemTime::now(), || Err("离线".into()));
+        assert_eq!(how, "cache");
+        assert!(days.is_some());
+
+        // 没缓存又断网 → none
+        let (days, how) = load_year_in(&dir, 2031, SystemTime::now(), || Err("离线".into()));
+        assert_eq!(how, "none");
+        assert!(days.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midnight_interval_is_positive_and_bounded() {
+        let t = LocalTime {
+            year: 2026,
+            month: 12,
+            day: 22,
+            weekday: 2,
+            hour: 23,
+            minute: 59,
+            second: 58,
+            millis: 0,
+        };
+        let s = secs_to_next_midnight(&t);
+        assert!((7..=12).contains(&s), "23:59:58 之后约 2 秒到零点：{s}");
+        let t2 = LocalTime {
+            hour: 0,
+            minute: 0,
+            second: 0,
+            ..t
+        };
+        assert_eq!(secs_to_next_midnight(&t2), 86_405);
     }
 }
