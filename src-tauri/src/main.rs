@@ -2056,6 +2056,10 @@ fn main() {
                 let c = cfg.lock().unwrap_or_else(|e| e.into_inner());
                 c.clone()
             };
+            let reg_for_quota = registry.clone();
+            modules::agents::set_on_active_change(Arc::new(move || {
+                reg_for_quota.refresh("quota");
+            }));
             registry.start_configured(&cfg_snapshot.modules);
 
             app.manage(AtollState {

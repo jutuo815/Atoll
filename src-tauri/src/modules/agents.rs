@@ -257,9 +257,35 @@ pub fn active_agents() -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn on_active_change_slot() -> &'static Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> {
+    static CB: std::sync::OnceLock<Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>> =
+        std::sync::OnceLock::new();
+    CB.get_or_init(|| Mutex::new(None))
+}
+
+/// 注册在岛 Agent 集合变化时的回调（用于秒级触发 quota 模块刷新）
+pub fn set_on_active_change(cb: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    if let Ok(mut g) = on_active_change_slot().lock() {
+        *g = Some(cb);
+    }
+}
+
 fn set_active_agents(apps: &[String]) {
-    if let Ok(mut g) = active_store().write() {
+    let changed = if let Ok(mut g) = active_store().write() {
+        let mut prev: Vec<String> = g.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let mut next: Vec<String> = apps.iter().map(|s| s.to_ascii_lowercase()).collect();
+        prev.sort();
+        next.sort();
+        let diff = prev != next;
         *g = apps.to_vec();
+        diff
+    } else {
+        false
+    };
+    if changed {
+        if let Some(cb) = on_active_change_slot().lock().ok().and_then(|g| g.clone()) {
+            cb();
+        }
     }
 }
 

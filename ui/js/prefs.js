@@ -498,6 +498,7 @@
     const name = esc(a.name || a.app || "");
     const tags = [
       a.active ? `<span class="q-tag ok">${esc(t("set.quota.on_island"))}</span>` : "",
+      a.auto_detected ? `<span class="q-tag ok">${esc(isEn() ? "Auto-detected" : "本地已就绪")}</span>` : "",
       a.installed ? `<span class="q-tag">${esc(t("set.quota.installed"))}</span>` : "",
     ].join("");
     const methods = Array.isArray(a.methods) ? a.methods : [];

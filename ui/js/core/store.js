@@ -103,6 +103,7 @@
     order: () => order.slice(),
     catalogOf: (id) => catalog.get(id) || null,
     subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)),
+    poke: (id) => fire(id),
     refresh,
     setEnabled,
     reloadCatalog,

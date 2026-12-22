@@ -1,28 +1,31 @@
-// Atoll 独立额度引擎（方案 §4）：彻底剥离 Magpie，只显示当前上岛的 Agent。
+// Atoll 独立额度引擎（Quota v3）：严守「只显示当前在岛 Agent」边界，统一四维数据模型。
 //
-// 采集三层：
-//   Layer 1 零登录：直读本机 Agent 原生文件（SQLite / jsonl / 会话目录），只读、不弹密钥框；
-//   Layer 2 按需接入：设置页填 API Key 或内嵌登录窗收割 cookie，查官方余额 / 用量；
-//   无额度概念（豆包 / Muse）标「不计额」，拿不到数据就标暂无，绝不造假。
+// 四维模型：
+//   1. 额度窗口（windows / groups）：5h / 24h / 7d / 分模型 / Pacing 节奏标尺
+//   2. 积分与余额（credits / sub_balances）：官方积分（Kiro / Windsurf / Antigravity / Codex）、套餐美元、超额费、多 API 现金余额
+//   3. 词元与用量（tokens）：今日/本周/本月词元 + 输入/输出/推理/缓存细分 + 缓存命中率 + 5h 燃尽率 + 估算费用
+//   4. 元数据（plan / source / freshness）：数据来源、新鲜度与套餐等级
 //
-// 数据契约见 docs/MODULE.md「quota」：fetch 返回 { rows, active, note }。
+// 数据契约：fetch 返回 { rows, unmetered, active, summary, note }。
 
 pub mod accounts;
 pub mod local;
+pub mod pricing;
 pub mod remote;
+pub mod schema;
 
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Manager;
 
-use crate::engine::module::{Cost, Module};
 use crate::engine::config::Config;
+use crate::engine::module::{Cost, Module};
+use schema::{fmt_tokens, level_of};
 
 pub type CfgHandle = Arc<Mutex<Config>>;
 
 struct Quota {
-    #[allow(dead_code)]
     cfg: CfgHandle,
 }
 
@@ -31,16 +34,6 @@ pub fn module(cfg: CfgHandle) -> Box<dyn Module> {
 }
 
 // ── 展示格式化 ─────────────────────────────────────────────────────────────
-
-fn fmt_tokens(n: u64) -> String {
-    if n >= 10_000_000 {
-        format!("{:.0}万", n as f64 / 10_000.0)
-    } else if n >= 10_000 {
-        format!("{:.1}万", n as f64 / 10_000.0)
-    } else {
-        format!("{n}")
-    }
-}
 
 fn stat_item(label: &str, value: String) -> Value {
     json!({ "label": label, "value": value })
@@ -60,12 +53,21 @@ fn fill_app(mut row: Value, app: &str) -> Value {
     row
 }
 
-// ── Layer 1 本地用量行 ────────────────────────────────────────────────────
+fn attach_tokens(row: &mut Value, st: &local::LocalStats) {
+    let summary = st.to_token_summary();
+    row["tokens"] = summary.to_json();
+    let brief = local_brief(st);
+    if !brief.is_empty() {
+        row["local_summary"] = json!(brief);
+    }
+}
+
+// ── Layer 1 本地用量项 ─────────────────────────────────────────────────────
 
 fn opencode_items(st: &local::LocalStats) -> Vec<Value> {
     let mut out = vec![
-        stat_item("今日 Token", fmt_tokens(st.today_tokens)),
-        stat_item("本月 Token", fmt_tokens(st.month_tokens)),
+        stat_item("今日词元", fmt_tokens(st.today_tokens)),
+        stat_item("本月词元", fmt_tokens(st.month_tokens)),
         stat_item("今日费用", format!("${:.2}", st.today_cost)),
         stat_item("本月费用", format!("${:.2}", st.month_cost)),
     ];
@@ -77,7 +79,7 @@ fn opencode_items(st: &local::LocalStats) -> Vec<Value> {
 
 fn jsonl_items(st: &local::LocalStats) -> Vec<Value> {
     let mut out = vec![
-        stat_item("今日 Token", fmt_tokens(st.today_tokens)),
+        stat_item("今日词元", fmt_tokens(st.today_tokens)),
         stat_item("今日估算", format!("~${:.2}", st.today_cost)),
         stat_item("近 7 天", fmt_tokens(st.week_tokens)),
     ];
@@ -90,23 +92,36 @@ fn jsonl_items(st: &local::LocalStats) -> Vec<Value> {
 }
 
 fn local_brief(st: &local::LocalStats) -> String {
-    if st.today_tokens == 0 {
-        return String::new();
+    if st.today_tokens > 0 {
+        let mut parts = vec![format!("今日 {} 词元", fmt_tokens(st.today_tokens))];
+        if st.today_cost >= 0.01 {
+            parts.push(format!("约 ${:.2}", st.today_cost));
+        }
+        if let Some(hit) = st.cache_hit_pct() {
+            parts.push(format!("缓存 {hit}%"));
+        }
+        return parts.join(" · ");
     }
-    let mut parts = vec![format!("今日 {} tok", fmt_tokens(st.today_tokens))];
-    if st.today_cost >= 0.01 {
-        parts.push(format!("约 ${:.2}", st.today_cost));
+    if st.today_msgs > 0 || st.today_rounds > 0 {
+        let mut parts = Vec::new();
+        if st.today_msgs > 0 {
+            parts.push(format!("今日 {} 会话", st.today_msgs));
+        }
+        if st.today_rounds > 0 {
+            parts.push(format!("{} 轮对话", st.today_rounds));
+        }
+        if st.week_sessions > 0 {
+            parts.push(format!("本周 {} 会话", st.week_sessions));
+        }
+        return parts.join(" · ");
     }
-    if let Some(hit) = st.cache_hit_pct() {
-        parts.push(format!("缓存 {hit}%"));
-    }
-    parts.join(" · ")
+    String::new()
 }
 
 fn cursor_items(st: &local::LocalStats) -> Vec<Value> {
     vec![
-        stat_item("今日活跃", format!("{}", st.today_msgs)),
-        stat_item("本周活跃", format!("{}", st.week_msgs)),
+        stat_item("今日工作区", format!("{}", st.today_msgs)),
+        stat_item("本周工作区", format!("{}", st.week_msgs)),
     ]
 }
 
@@ -118,65 +133,85 @@ fn local_note(all_zero: bool) -> &'static str {
     }
 }
 
-// ── 各行构建：按上岛 Agent 分流 ─────────────────────────────────────────────
+// ── 各在岛 Agent 行构建 ────────────────────────────────────────────────────
 
 fn opencode_row() -> Value {
     let home = local::home_dir();
     let local_stats = local::opencode_stats(&home);
 
-    // Layer 2：已配置的 API Key（OpenRouter / DeepSeek / SiliconFlow / Moonshot / 智谱）
-    let remote = accounts::key("openrouter")
-        .and_then(|k| remote::key_row("openrouter", &k))
-        .or_else(|| accounts::key("deepseek").and_then(|k| remote::key_row("deepseek", &k)))
-        .or_else(|| accounts::key("siliconflow").and_then(|k| remote::key_row("siliconflow", &k)))
-        .or_else(|| accounts::key("moonshot").and_then(|k| remote::key_row("moonshot", &k)))
-        .or_else(|| accounts::key("zhipu").and_then(|k| remote::key_row("zhipu", &k)));
-
-    match remote {
-        Some(mut r) if r["kind"] == "percent" => {
-            if let Some(ref st) = local_stats {
-                let brief = local_brief(st);
-                if !brief.is_empty() {
-                    r["local_summary"] = json!(brief);
+    // 收集全部已配置的 API Key 余额（不再 .or_else() 吞并其余供应商）
+    let mut sub_balances: Vec<schema::SubBalance> = Vec::new();
+    let mut primary_percent: Option<Value> = None;
+    for prov in accounts::KEY_PROVIDERS {
+        if let Some(k) = accounts::key(prov) {
+            if prov == "openrouter" && primary_percent.is_none() {
+                if let Some(r) = remote::key_row(prov, &k) {
+                    if r["kind"] == "percent" {
+                        primary_percent = Some(r);
+                    }
                 }
             }
-            fill_app(r, "OpenCode")
-        }
-        Some(mut r) => {
-            let mut items = local_stats.as_ref().map(opencode_items).unwrap_or_default();
-            if let Some(ri) = r.get("items").and_then(|x| x.as_array()) {
-                items.extend(ri.iter().cloned());
+            if let Some(sb) = remote::key_sub_balance(prov, &k) {
+                sub_balances.push(sb);
             }
-            r["items"] = json!(items);
-            r["source"] = json!("API Key");
-            fill_app(r, "OpenCode")
         }
-        None => match local_stats {
-            Some(st) => {
-                let all_zero = st.today_tokens == 0 && st.month_tokens == 0;
-                json!({
-                    "app": "OpenCode", "name": "OpenCode", "kind": "stats",
-                    "pct": 0, "level": "", "reset": "",
-                    "note": local_note(all_zero),
-                    "items": opencode_items(&st), "source": "本地用量",
-                    "can_connect": true,
-                })
-            }
-            None => none_row("OpenCode", "暂无本地用量数据"),
-        },
+    }
+
+    if let Some(mut r) = primary_percent {
+        if let Some(ref st) = local_stats {
+            attach_tokens(&mut r, st);
+        }
+        if !sub_balances.is_empty() {
+            r["sub_balances"] = json!(sub_balances.iter().map(|s| s.to_json()).collect::<Vec<_>>());
+        }
+        return fill_app(r, "OpenCode");
+    }
+
+    if !sub_balances.is_empty() {
+        let mut items = local_stats.as_ref().map(opencode_items).unwrap_or_default();
+        for sb in &sub_balances {
+            items.push(stat_item(&format!("{} 余额", sb.label), sb.value.clone()));
+        }
+        let mut row = json!({
+            "app": "OpenCode", "name": "OpenCode", "kind": "stats",
+            "pct": 0, "level": "", "reset": "",
+            "note": "本地词元 + API 余额",
+            "items": items, "source": "本地 + API",
+            "sub_balances": sub_balances.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
+            "can_connect": true,
+        });
+        if let Some(ref st) = local_stats {
+            attach_tokens(&mut row, st);
+        }
+        return row;
+    }
+
+    match local_stats {
+        Some(st) => {
+            let all_zero = st.today_tokens == 0 && st.month_tokens == 0;
+            let mut row = json!({
+                "app": "OpenCode", "name": "OpenCode", "kind": "stats",
+                "pct": 0, "level": "", "reset": "",
+                "note": local_note(all_zero),
+                "items": opencode_items(&st), "source": "本地词元",
+                "can_connect": true,
+            });
+            attach_tokens(&mut row, &st);
+            row
+        }
+        None => none_row("OpenCode", "暂无本地用量数据"),
     }
 }
 
 fn claude_row() -> Value {
     let home = local::home_dir();
     let local_st = local::jsonl_stats(&home, &[".claude/projects"]);
-    let brief = local_st.as_ref().map(local_brief).unwrap_or_default();
 
     // 1) 已连接账号 cookie
     if let Some(c) = accounts::login_cookie("claude") {
         if let Some(mut r) = remote::login_row("claude", &c) {
-            if !brief.is_empty() {
-                r["local_summary"] = json!(brief);
+            if let Some(ref st) = local_st {
+                attach_tokens(&mut r, st);
             }
             return fill_app(r, "Claude Code");
         }
@@ -186,24 +221,26 @@ fn claude_row() -> Value {
     if let Ok(text) = std::fs::read_to_string(&creds) {
         if let Some((token, _)) = remote::parse_claude_credentials(&text) {
             if let Some(mut r) = remote::claude_oauth_row(&token) {
-                if !brief.is_empty() {
-                    r["local_summary"] = json!(brief);
+                if let Some(ref st) = local_st {
+                    attach_tokens(&mut r, st);
                 }
                 return fill_app(r, "Claude Code");
             }
         }
     }
-    // 3) 兜底：本地 jsonl 用量
+    // 3) 兜底：本地 jsonl 词元与 5h 账单块
     match local_st {
         Some(st) => {
-            let all_zero = st.today_tokens == 0;
-            json!({
+            let all_zero = st.today_tokens == 0 && st.week_tokens == 0;
+            let mut row = json!({
                 "app": "Claude Code", "name": "Claude Code", "kind": "stats",
                 "pct": 0, "level": "", "reset": "",
                 "note": local_note(all_zero),
-                "items": jsonl_items(&st), "source": "本地用量",
+                "items": jsonl_items(&st), "source": "本地词元",
                 "can_connect": true,
-            })
+            });
+            attach_tokens(&mut row, &st);
+            row
         }
         None => none_row("Claude Code", "暂无本地用量数据"),
     }
@@ -212,12 +249,11 @@ fn claude_row() -> Value {
 fn codex_row() -> Value {
     let home = local::home_dir();
     let local_st = local::jsonl_stats(&home, &[".codex/sessions"]);
-    let brief = local_st.as_ref().map(local_brief).unwrap_or_default();
 
     if let Some(c) = accounts::login_cookie("chatgpt") {
         if let Some(mut r) = remote::login_row("chatgpt", &c) {
-            if !brief.is_empty() {
-                r["local_summary"] = json!(brief);
+            if let Some(ref st) = local_st {
+                attach_tokens(&mut r, st);
             }
             return fill_app(r, "Codex");
         }
@@ -226,8 +262,8 @@ fn codex_row() -> Value {
     if let Ok(text) = std::fs::read_to_string(&auth) {
         if let Some((token, account_id)) = remote::parse_codex_auth(&text) {
             if let Some(mut r) = remote::codex_oauth_row(&token, account_id.as_deref()) {
-                if !brief.is_empty() {
-                    r["local_summary"] = json!(brief);
+                if let Some(ref st) = local_st {
+                    attach_tokens(&mut r, st);
                 }
                 return fill_app(r, "Codex");
             }
@@ -235,46 +271,201 @@ fn codex_row() -> Value {
     }
     match local_st {
         Some(st) => {
-            let all_zero = st.today_tokens == 0;
-            json!({
+            let all_zero = st.today_tokens == 0 && st.week_tokens == 0;
+            let mut row = json!({
                 "app": "Codex", "name": "Codex", "kind": "stats",
                 "pct": 0, "level": "", "reset": "",
                 "note": local_note(all_zero),
-                "items": jsonl_items(&st), "source": "本地用量",
+                "items": jsonl_items(&st), "source": "本地词元",
                 "can_connect": true,
-            })
+            });
+            attach_tokens(&mut row, &st);
+            row
         }
         None => none_row("Codex", "暂无本地用量数据"),
     }
 }
 
 fn cursor_row() -> Value {
+    // 1) 已连接账号 Cookie
     if let Some(c) = accounts::login_cookie("cursor") {
         if let Some(r) = remote::login_row("cursor", &c) {
             return fill_app(r, "Cursor");
         }
     }
+    // 2) Layer 1 免登直读 state.vscdb 本地 JWT 令牌
+    if let Some(appdata) = local::appdata_dir() {
+        if let Some(tok) = local::cursor_local_token(&appdata) {
+            if let Some(r) = remote::cursor_bearer_row(&tok) {
+                return fill_app(r, "Cursor");
+            }
+        }
+    }
+    // 3) 兜底：本地工作区活跃统计
     match local::cursor_stats() {
         Some(st) => {
-            let all_zero = st.today_msgs == 0;
-            json!({
+            let all_zero = st.today_msgs == 0 && st.week_msgs == 0;
+            let mut row = json!({
                 "app": "Cursor", "name": "Cursor", "kind": "stats",
                 "pct": 0, "level": "", "reset": "",
                 "note": local_note(all_zero),
-                "items": cursor_items(&st), "source": "本地用量",
+                "items": cursor_items(&st), "source": "本地统计",
                 "can_connect": true,
-            })
+            });
+            attach_tokens(&mut row, &st);
+            row
         }
         None => none_row("Cursor", "暂无本地用量数据"),
     }
 }
 
+fn windsurf_row() -> Value {
+    let Some(appdata) = local::appdata_dir() else {
+        return none_row("Windsurf", "未检测到 Windsurf 本地缓存");
+    };
+    let Some(plan) = local::windsurf_cached_plan(&appdata) else {
+        return none_row("Windsurf", "未检测到 Windsurf 积分缓存（请先登录）");
+    };
+
+    let mut windows = Vec::new();
+    let mut worst: Option<(i64, String)> = None;
+    let mut primary_credit: Option<schema::CreditQuota> = None;
+
+    if let Some(p) = plan.prompt {
+        if let Some(pct) = p.remaining_pct() {
+            worst = Some((pct, p.reset.clone()));
+            windows.push(json!({
+                "label": "Prompt",
+                "pct": pct,
+                "level": level_of(pct as f64),
+                "reset": p.reset,
+                "time_pct": Value::Null,
+                "pace": "ok",
+                "eta": "",
+            }));
+        }
+        primary_credit = Some(p);
+    }
+    if let Some(f) = plan.flow {
+        if let Some(pct) = f.remaining_pct() {
+            if worst.as_ref().map(|(w, _)| pct < *w).unwrap_or(true) {
+                worst = Some((pct, f.reset.clone()));
+            }
+            windows.push(json!({
+                "label": "Flow",
+                "pct": pct,
+                "level": level_of(pct as f64),
+                "reset": f.reset,
+                "time_pct": Value::Null,
+                "pace": "ok",
+                "eta": "",
+            }));
+        }
+        if primary_credit.is_none() {
+            primary_credit = Some(f);
+        }
+    }
+
+    if let Some((pct, reset)) = worst {
+        let mut row = json!({
+            "app": "Windsurf", "name": "Windsurf", "kind": "percent",
+            "pct": pct, "level": level_of(pct as f64), "reset": reset,
+            "windows": windows,
+            "plan": plan.plan_name,
+            "note": "Windsurf 积分", "items": [], "source": "本地缓存",
+            "freshness": "live",
+        });
+        if let Some(c) = primary_credit {
+            row["credits"] = c.to_json();
+        }
+        return row;
+    }
+
+    none_row("Windsurf", "未读取到 Windsurf 积分明细")
+}
+
+fn kiro_row() -> Value {
+    let home = local::home_dir();
+    let appdata = local::appdata_dir();
+    let localappdata = local::localappdata_dir();
+    if let Some(creds) = local::kiro_local_creds(appdata.as_deref(), localappdata.as_deref(), &home) {
+        if let Some(r) = remote::kiro_usage_limits_row(&creds.access_token, creds.profile_arn.as_deref()) {
+            return fill_app(r, "Kiro");
+        }
+    }
+    none_row("Kiro", "需登录 kiro-cli 以读取套餐与赠送积分")
+}
+
+fn trae_row(app: &str) -> Value {
+    let local_info = local::appdata_dir().and_then(|a| local::trae_local_info(&a));
+    let pref_prov = if app.eq_ignore_ascii_case("Trae CN") || local_info.as_ref().map(|t| t.is_cn).unwrap_or(false) {
+        "trae_cn"
+    } else {
+        "trae"
+    };
+    if let Some(c) = accounts::login_cookie(pref_prov)
+        .or_else(|| accounts::login_cookie("trae"))
+        .or_else(|| accounts::login_cookie("trae_cn"))
+    {
+        if let Some(r) = remote::login_row(pref_prov, &c) {
+            return fill_app(r, app);
+        }
+    }
+    if let Some(t) = local_info {
+        let ver = if t.is_cn { "Trae CN" } else { "Trae" };
+        return json!({
+            "app": app, "name": app, "kind": "stats",
+            "pct": 0, "level": "", "reset": "",
+            "note": format!("{ver} · 连接账号查看月度积分"),
+            "items": [
+                stat_item("今日工作区", format!("{}", t.today_msgs)),
+                stat_item("本周工作区", format!("{}", t.week_msgs)),
+            ],
+            "source": "本地统计",
+            "can_connect": true,
+        });
+    }
+    none_row(app, "连接 Trae 账号以查看月度额度与积分")
+}
+
+fn gemini_row() -> Value {
+    let home = local::home_dir();
+    if let Some(tok) = local::gemini_oauth_token(&home) {
+        if let Some(r) = remote::gemini_oauth_row(&tok) {
+            return fill_app(r, "Gemini");
+        }
+    }
+    none_row("Gemini", "需登录 Gemini CLI 以读取 Pro / Flash 24h 配额")
+}
+
 fn antigravity_row(app: &str) -> Value {
-    // 优先走官方 `agy usage --json`（精准展示 Gemini Models / Claude & GPT 的周额度与 5h 额度）
-    if let Some(r) = remote::antigravity_cli_row() {
+    let home = local::home_dir();
+    let local_st = local::antigravity_stats(&home);
+
+    if let Some(mut r) = remote::antigravity_cli_row() {
+        if let Some(ref st) = local_st {
+            attach_tokens(&mut r, st);
+        }
         return fill_app(r, app);
     }
-    // 未装 agy CLI 时诚实提示，绝不拿「几个对话」冒充额度
+    // 兜底：保留诚实提示，若本机有会话轮次也一并附带说明
+    if let Some(st) = local_st {
+        if st.today_msgs > 0 || st.today_rounds > 0 || st.week_sessions > 0 {
+            let mut row = json!({
+                "app": app, "name": app, "kind": "stats",
+                "pct": 0, "level": "", "reset": "",
+                "note": "未检测到 agy CLI · 仅显示本地对话活跃度",
+                "items": [
+                    stat_item("今日会话", format!("{}", st.today_msgs)),
+                    stat_item("今日轮次", format!("{}", st.today_rounds)),
+                    stat_item("本周会话", format!("{}", st.week_sessions)),
+                ],
+                "source": "本地会话",
+            });
+            attach_tokens(&mut row, &st);
+            return row;
+        }
+    }
     none_row(app, "需安装并登录官方 agy CLI 以读取 5h / 周额度")
 }
 
@@ -299,12 +490,14 @@ fn adapter_quota_row(app: &str) -> Option<Value> {
                 .collect();
             let refs: Vec<&str> = dirs.iter().map(|s| s.as_str()).collect();
             local::jsonl_stats(&home, &refs).map(|st| {
-                json!({
+                let mut row = json!({
                     "app": app, "name": app, "kind": "stats",
                     "pct": 0, "level": "", "reset": "",
                     "note": local_note(st.today_tokens == 0),
-                    "items": jsonl_items(&st), "source": "本地用量",
-                })
+                    "items": jsonl_items(&st), "source": "本地词元",
+                });
+                attach_tokens(&mut row, &st);
+                row
             })
         }
         _ => None,
@@ -321,17 +514,24 @@ fn build_row(app: &str) -> Value {
         "Claude Code" => claude_row(),
         "Codex" => codex_row(),
         "Cursor" => cursor_row(),
-        "Antigravity" | "Gemini" => antigravity_row(app),
+        "Windsurf" => windsurf_row(),
+        "Kiro" => kiro_row(),
+        "Trae" | "Trae CN" => trae_row(app),
+        "Gemini" => gemini_row(),
+        "Antigravity" => antigravity_row(app),
         _ => none_row(app, "不计额"),
     }
 }
 
 fn build_rows(active: &[String]) -> Vec<Value> {
     let mut rows: Vec<Value> = active.iter().map(|a| build_row(a)).collect();
-    // 排序：percent（最紧在前）> stats > none
+    // 排序：percent（最紧在前）> stats（有积分/词元在前）> none
     rows.sort_by_key(|r| match r["kind"].as_str().unwrap_or("") {
         "percent" => (0u8, r["pct"].as_i64().unwrap_or(100)),
-        "stats" => (1u8, 0),
+        "stats" => {
+            let has_credits = r.get("credits").is_some();
+            (1u8, if has_credits { 0 } else { 1 })
+        }
         _ => (2u8, 0),
     });
     rows
@@ -357,24 +557,42 @@ impl Module for Quota {
     }
 
     fn budget(&self) -> Duration {
-        // Layer 2 走官方接口，给足网络预算（内部单次请求 6s 超时）
         Duration::from_secs(10)
     }
 
     fn fetch(&self) -> Result<Value, String> {
-        let active = crate::modules::agents::active_agents();
+        let hidden: Vec<String> = self
+            .cfg
+            .lock()
+            .map(|c| c.agents.hidden.clone())
+            .unwrap_or_default();
+        let active: Vec<String> = crate::modules::agents::active_agents()
+            .into_iter()
+            .filter(|a| !hidden.iter().any(|h| h.eq_ignore_ascii_case(a)))
+            .collect();
+
         if active.is_empty() {
             return Ok(json!({
                 "rows": [],
                 "unmetered": [],
                 "active": [],
-                "note": "暂无在岛 Agent · 启动后自动显示其额度与用量",
+                "summary": { "active_count": 0, "today_tokens": 0, "today_cost_usd": 0.0 },
+                "note": "暂无在岛 Agent · 启动后自动显示其额度、积分与词元",
             }));
         }
         let all_rows: Vec<Value> = build_rows(&active);
         let mut unmetered: Vec<String> = Vec::new();
         let mut rows: Vec<Value> = Vec::new();
+        let mut total_today_tokens = 0u64;
+        let mut total_today_cost = 0.0f64;
+
         for r in all_rows {
+            if let Some(t) = r.pointer("/tokens/today_total").and_then(|x| x.as_u64()) {
+                total_today_tokens += t;
+            }
+            if let Some(c) = r.pointer("/tokens/today_cost_usd").and_then(|x| x.as_f64()) {
+                total_today_cost += c;
+            }
             if r["kind"] == "none" && r["note"] == "不计额" {
                 if let Some(name) = r["app"].as_str() {
                     unmetered.push(name.to_string());
@@ -387,6 +605,11 @@ impl Module for Quota {
             "rows": rows,
             "unmetered": unmetered,
             "active": active,
+            "summary": {
+                "active_count": active.len(),
+                "today_tokens": total_today_tokens,
+                "today_cost_usd": (total_today_cost * 100.0).round() / 100.0,
+            },
             "note": "",
         }))
     }
@@ -400,7 +623,7 @@ fn methods_for(app: &str) -> Value {
             {
                 "id": "openrouter", "label": "OpenRouter API Key", "type": "key",
                 "configured": accounts::has_key("openrouter"),
-                "placeholder": "sk-or-…", "hint": "填入 OpenRouter 控制台 API Key，查询剩余额度",
+                "placeholder": "sk-or-…", "hint": "查询 OpenRouter 剩余额度（支持多供应商并列展示）",
             },
             {
                 "id": "deepseek", "label": "DeepSeek API Key", "type": "key",
@@ -422,28 +645,50 @@ fn methods_for(app: &str) -> Value {
                 "configured": accounts::has_key("zhipu"),
                 "placeholder": "id.secret", "hint": "查询智谱账户余额",
             },
+            {
+                "id": "minimax", "label": "MiniMax API Key", "type": "key",
+                "configured": accounts::has_key("minimax"),
+                "placeholder": "eyJ…", "hint": "查询 MiniMax 账户余额",
+            },
         ]),
         "Claude Code" => json!([
             {
                 "id": "claude", "label": "连接 Claude 账号", "type": "login",
                 "configured": accounts::has_login("claude"),
-                "hint": "在官方页登录后自动读取 5 小时 / 7 天用量",
+                "hint": "在官方页登录后自动读取 5h / 7d、分模型周限与 Extra Usage 超额",
             }
         ]),
         "Codex" => json!([
             {
                 "id": "chatgpt", "label": "连接 ChatGPT 账号", "type": "login",
                 "configured": accounts::has_login("chatgpt"),
-                "hint": "在官方页登录后自动读取官方用量",
+                "hint": "在官方页登录后自动读取 5h / 7d、Code Review 与 Credits 积分",
             }
         ]),
         "Cursor" => json!([
             {
                 "id": "cursor", "label": "连接 Cursor 账号", "type": "login",
                 "configured": accounts::has_login("cursor"),
-                "hint": "在官方页登录后自动读取剩余请求额度",
+                "hint": "本机已登录 Cursor 时自动免登读取；亦可手动连接官网账号",
             }
         ]),
+        "Trae" | "Trae CN" => {
+            let is_cn = app.eq_ignore_ascii_case("Trae CN")
+                || local::appdata_dir()
+                    .and_then(|a| local::trae_local_info(&a))
+                    .map(|t| t.is_cn)
+                    .unwrap_or(false);
+            let id = if is_cn { "trae_cn" } else { "trae" };
+            json!([
+                {
+                    "id": id,
+                    "label": if is_cn { "连接 Trae CN 账号" } else { "连接 Trae 账号" },
+                    "type": "login",
+                    "configured": accounts::has_login(id),
+                    "hint": "在官方页登录后读取月度额度与积分余额",
+                }
+            ])
+        }
         _ => json!([]),
     }
 }
@@ -472,15 +717,12 @@ pub fn providers_value(added_cfg: &[String]) -> Value {
     let mut agents_out = Vec::new();
     for app in pool {
         let is_active = active.iter().any(|a| a.eq_ignore_ascii_case(&app));
-        let note = match app.as_str() {
-            "Antigravity" | "Gemini" => "通过官方 agy CLI 自动读取 5h / 周额度",
-            "豆包" | "Muse" => "桌面端不计额（可在 adapters/*.json 自定义 quota 规则）",
-            _ => "",
-        };
+        let (auto_detected, note) = local::detect_hint(&app);
         agents_out.push(json!({
             "app": app,
             "installed": true,
             "active": is_active,
+            "auto_detected": auto_detected,
             "note": note,
             "methods": methods_for(&app),
         }));
@@ -495,7 +737,6 @@ pub fn set_key_command(provider: &str, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 打开受控官方登录窗；返回 provider。不支持的 Agent 返回中文说明。
 pub fn connect(handle: &tauri::AppHandle, app: &str) -> Result<Value, String> {
     let Some((provider, url)) = accounts::app_to_login(app) else {
         return Err("该 Agent 本地即可统计用量，无需连接账号".into());
@@ -519,7 +760,6 @@ pub fn connect(handle: &tauri::AppHandle, app: &str) -> Result<Value, String> {
     Ok(json!({ "ok": true, "provider": provider }))
 }
 
-/// 收割登录窗 cookie 落盘、关窗。没取到会话 cookie 返回 Err。
 pub fn finish_connect(handle: &tauri::AppHandle, app: &str) -> Result<(), String> {
     let Some((provider, _)) = accounts::app_to_login(app) else {
         return Err("不支持连接的 Agent".into());
@@ -542,7 +782,6 @@ pub fn finish_connect(handle: &tauri::AppHandle, app: &str) -> Result<(), String
         })
         .collect();
     if picked.is_empty() {
-        // 域名缺失时兜底：保留全部会话 cookie
         picked = cookies.iter().map(|c| (c.name(), c.value())).collect();
     }
     if picked.is_empty() {
@@ -575,7 +814,6 @@ mod tests {
 
     #[test]
     fn empty_active_returns_empty_rows() {
-        // 直接走 fetch 契约：active 为空时 rows 必须为空
         let q = Quota {
             cfg: Arc::new(Mutex::new(Config::default())),
         };
@@ -597,7 +835,6 @@ mod tests {
 
     #[test]
     fn rows_follow_active_agents_only() {
-        // 只给 OpenCode 上岛：rows 里只能有 OpenCode，不能冒出其它平台
         let active = vec!["OpenCode".to_string()];
         let rows = build_rows(&active);
         assert_eq!(rows.len(), 1);
@@ -610,13 +847,16 @@ mod tests {
 
     #[test]
     fn providers_list_only_known_active_or_installed() {
-        // 不访问本机真实目录：installed 全为 false 时，未上岛 Agent 不应出现
         let v = providers_value(&[]);
         for agent in v["agents"].as_array().unwrap() {
             let app = agent["app"].as_str().unwrap();
             assert!(
-                ["OpenCode", "Claude Code", "Codex", "Cursor", "Antigravity", "Gemini", "豆包", "Muse"]
-                    .contains(&app),
+                [
+                    "OpenCode", "Claude Code", "Codex", "Cursor",
+                    "Windsurf", "Kiro", "Trae", "Trae CN",
+                    "Antigravity", "Gemini", "豆包", "Muse"
+                ]
+                .contains(&app),
                 "出现未登记平台：{app}"
             );
         }
@@ -624,14 +864,12 @@ mod tests {
 
     #[test]
     fn openrouter_parse_percent_and_balance() {
-        let v: Value = serde_json::from_str(
-            r#"{"data":{"total_credits":10,"total_usage":3}}"#,
-        )
-        .unwrap();
+        let v: Value = serde_json::from_str(r#"{"data":{"total_credits":10,"total_usage":3}}"#).unwrap();
         let row = remote::openrouter_row_for_test(&v).unwrap();
         assert_eq!(row["kind"], "percent");
         assert_eq!(row["pct"], 70);
         assert_eq!(row["level"], "");
+        assert_eq!(row["credits"]["remaining"], 7.0);
     }
 
     #[test]

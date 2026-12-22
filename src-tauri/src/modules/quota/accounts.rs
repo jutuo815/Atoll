@@ -20,15 +20,16 @@ const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 pub const OAUTH_CACHE_TTL: Duration = Duration::from_secs(3 * 60);
 
 /// 走 API Key 查余额的 provider
-pub const KEY_PROVIDERS: [&str; 5] = [
+pub const KEY_PROVIDERS: [&str; 6] = [
     "openrouter",
     "deepseek",
     "siliconflow",
     "moonshot",
     "zhipu",
+    "minimax",
 ];
 /// 走内嵌登录窗收割会话的 provider
-pub const LOGIN_PROVIDERS: [&str; 3] = ["claude", "chatgpt", "cursor"];
+pub const LOGIN_PROVIDERS: [&str; 5] = ["claude", "chatgpt", "cursor", "trae", "trae_cn"];
 
 #[derive(Default)]
 struct Accounts {
@@ -246,12 +247,14 @@ pub fn has_login(provider: &str) -> bool {
         .contains_key(provider)
 }
 
-/// 上岛 Agent → (provider, 官方登录页 URL)。只列支持内嵌登录的三家。
+/// 上岛 Agent → (provider, 官方登录页 URL)。
 pub fn app_to_login(app: &str) -> Option<(&'static str, &'static str)> {
     match app {
         "Claude Code" => Some(("claude", "https://claude.ai")),
         "Codex" => Some(("chatgpt", "https://chatgpt.com")),
         "Cursor" => Some(("cursor", "https://cursor.com")),
+        "Trae" => Some(("trae", "https://www.trae.ai/account-setting#usage")),
+        "Trae CN" => Some(("trae_cn", "https://www.trae.cn/account-setting#usage")),
         _ => None,
     }
 }
@@ -262,6 +265,8 @@ pub fn login_hosts(provider: &str) -> &'static [&'static str] {
         "claude" => &["claude.ai", "anthropic.com"],
         "chatgpt" => &["chatgpt.com", "openai.com", "chat.openai.com"],
         "cursor" => &["cursor.com", "cursor.sh"],
+        "trae" => &["trae.ai", "marscode.com"],
+        "trae_cn" => &["trae.cn", "marscode.cn"],
         _ => &[],
     }
 }

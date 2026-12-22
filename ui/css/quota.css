@@ -305,3 +305,132 @@
   font-weight: 600;
   color: var(--t2);
 }
+
+/* ── 额度 v3：套餐胶囊 / 缓存标识 / 手风琴展开 / 词元构成条 / 多余额列表 ── */
+.q-plan {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--st-idle);
+  background: color-mix(in srgb, var(--st-idle) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--st-idle) 28%, transparent);
+  white-space: nowrap;
+}
+
+.q-stale {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--st-wait);
+  background: color-mix(in srgb, var(--st-wait) 12%, transparent);
+  white-space: nowrap;
+}
+
+.q-chev-btn {
+  flex: none;
+  border: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  padding: 0;
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--t3);
+  background: transparent;
+  cursor: pointer;
+}
+
+.q-chev-btn:hover {
+  color: var(--t1);
+  background: var(--hover);
+}
+
+.q-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+}
+
+.q-det-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.q-det-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--t2);
+}
+
+.q-tok-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--t1) 8%, transparent);
+}
+
+.q-tok-bar i {
+  display: block;
+  height: 100%;
+}
+
+.q-tok-bar .tk-in {
+  background: #4d8dff;
+}
+
+.q-tok-bar .tk-out {
+  background: #a86bff;
+}
+
+.q-tok-bar .tk-cache {
+  background: var(--st-idle);
+}
+
+.q-det-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 10.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.q-det-grid b {
+  font-weight: 600;
+  color: var(--t1);
+  margin-left: 2px;
+}
+
+.q-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.q-sub-bal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.q-sub-k {
+  color: var(--t2);
+}
+
+.q-sub-v {
+  font-weight: 600;
+  color: var(--t1);
+}
