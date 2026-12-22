@@ -26,18 +26,31 @@
   /** 一条 Agent 要说的那句话 */
   function msgOf(r) {
     if (r.needs_action) return `${r.app} ${r.need_text || "等你处理"}`;
+    if (r.state === "run") {
+      return `${r.app} 正在跑${r.activity ? " · " + r.activity : ""}`;
+    }
+    if (r.state === "err") {
+      return `${r.app} ${r.activity || "出错了"}`;
+    }
+    // 本地数据源（OpenCode / Antigravity / 信号）给的「做完了 · xxx」「最近活动 x 分钟前」
+    const a = String(r.activity || "");
+    if (a.startsWith("做完了") || a.startsWith("最近活动") || a.startsWith("用时")) return `${r.app} ${a}`;
     if (!r.running) return `${r.app} 没在运行`;
     return `${r.app} · ${r.activity || "在跑"}`;
   }
 
-  /** 徽章内层：应用图标包进 .agb-core（74% 正圆裁剪，零缝隙贴环）；外圈环标由 badge 统一套（I.mark） */
+  /** 徽章内层：单个 SVG（clipPath 裁 Logo + g.mk-spin 环礁）；外层 agb 只管状态色与尺寸 */
   function icoOnly(r) {
-    const inner = r.self
-      ? I.icons.me
-      : r.icon
-      ? `<img src="${r.icon}" alt="">`
-      : `<span class="ch">${I.esc(r.letter || (r.app || "?").slice(0, 1).toUpperCase())}</span>`;
-    return `<span class="agb-core">${inner}</span>${I.mark}`;
+    return I.agentSvg(r);
+  }
+
+  /** 模块健康微状态（独立于 Agent 行）：有模块取不到数据才出现的小点 */
+  function healthDot(data) {
+    const broken = (data && data.health && data.health.broken) || [];
+    if (!broken.length) return "";
+    const names = broken.map((b) => b.title || b.id).join("、");
+    const first = broken[0];
+    return `<span class="hdot" data-health="${I.esc(first.id)}" title="模块取不到数据：${I.esc(names)}"></span>`;
   }
 
   /** 翻页：旧的往上走、新的从下面进来（180ms，别拖） */
@@ -82,18 +95,14 @@
           return `
         <div class="row agent-row${off}${wait}" data-app="${I.esc(r.app)}" data-state="${I.esc(
             r.state || ""
-          )}" title="${I.esc(r.self ? `本机助手（我）· ${r.activity}` : (r.window || r.activity || r.app) + " · 点击跳到窗口")}">
+          )}" title="${I.esc((r.window || r.activity || r.app) + " · 点击跳到窗口")}">
           ${I.agentBadge(r)}
           <span class="name">${I.esc(r.app)}</span>
           <span class="st">${I.esc(r.activity)}</span>
           <span class="grow"></span>
           ${when}
           ${tail}
-          ${
-            r.self
-              ? ""
-              : `<button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>`
-          }
+          <button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>
         </div>`;
         })
         .join("");
@@ -103,22 +112,29 @@
       return rows + hidden;
     },
 
-    footer: (data) =>
-      `只报读得到的（进程与窗口），不猜「正在思考」` + (data.source ? ` · ${I.esc(data.source)}` : ""),
+    footer: (data) => {
+      const broken = (data && data.health && data.health.broken) || [];
+      const health = broken.length
+        ? ` · ⚠ ${broken.map((b) => I.esc(b.title || b.id)).join("、")} 取不到数据`
+        : "";
+      return (
+        `只报读得到的事实（进程 / 窗口 / 本地库 / 信号桥接：思考中·等审批·完成·报错·耗时）` +
+        (data.source ? ` · ${I.esc(data.source)}` : "") +
+        health
+      );
+    },
 
     /** 长条最左：一排零缝隙环礁徽章（挨着）+ 一条会上下翻页的状态消息 */
     barItem: ({ data }) => {
       const rows = (data && data.rows) || [];
       if (!rows.length) {
-        return `<span class="agbs"><span class="agb"><span class="agb-core"><span class="ch">·</span></span>${
-          I.mark
-        }</span></span><span class="txt">没有 Agent</span>`;
+        return `<span class="agbs"><span class="agb">${I.agentSvg({ letter: "·" })}</span></span><span class="txt">没有 Agent</span>`;
       }
 
       const pills = rows
         .map((r) => {
           const t = TONE[toneOf(r)];
-          return `<span class="agb${r.self ? " self" : ""}${t.cls ? " " + t.cls : ""}${
+          return `<span class="agb${t.cls ? " " + t.cls : ""}${
             r.running === false ? " off" : ""
           }" data-agent="${I.esc(r.app)}" title="${I.esc(msgOf(r))}">${icoOnly(r)}</span>`;
         })
@@ -129,7 +145,7 @@
       const msgs = rows.map((r) => ({ app: r.app, text: msgOf(r), color: TONE[toneOf(r)].color }));
       const pinned = !!first.needs_action;
 
-      return `<span class="agbs">${pills}</span><span class="agn${pinned ? " wait" : ""}" data-agent="${I.esc(
+      return `<span class="agbs">${pills}</span>${healthDot(data)}<span class="agn${pinned ? " wait" : ""}" data-agent="${I.esc(
         first.app
       )}" data-msgs="${I.esc(JSON.stringify(msgs))}" data-pin="${pinned ? 1 : 0}"><b style="color:${
         TONE[toneOf(first)].color

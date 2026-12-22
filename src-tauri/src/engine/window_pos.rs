@@ -66,7 +66,8 @@ pub fn pick_edge(cx: f64, cy: f64, work: &Work, current: Option<&str>) -> String
     best.to_string()
 }
 
-/// 给定窗口左上角，反推沿停靠边的归一化中心锚点（0~1）
+/// 给定窗口左上角，反推沿停靠边的归一化中心锚点（0~1）；现主流程由 rail_position 直接从光标算，这里留给单测。
+#[cfg(test)]
 pub fn anchor_for(edge: &str, origin: (f64, f64), win_w: f64, win_h: f64, work: &Work) -> f64 {
     let raw = match edge {
         "left" | "right" => ((origin.1 + win_h / 2.0) - work.y) / work.h.max(1.0),
@@ -79,11 +80,30 @@ pub fn anchor_for(edge: &str, origin: (f64, f64), win_w: f64, win_h: f64, work: 
     }
 }
 
-/// 拖拽中的窗口左上角：夹在工作区内（松手前也绝不丢出屏幕）
-pub fn clamp_origin(x: f64, y: f64, win_w: f64, win_h: f64, work: &Work) -> (f64, f64) {
-    let nx = x.clamp(work.x, (work.x + work.w - win_w).max(work.x));
-    let ny = y.clamp(work.y, (work.y + work.h - win_h).max(work.y));
-    (nx, ny)
+/// 滑轨式贴边拖拽的一步：不管光标在屏幕哪里，窗口永远贴着 top / left / right 某一条边。
+/// 光标在停靠边方向上的位置直接当窗口中心（归一化 anchor），再经 dock_position 夹回工作区。
+/// 返回 (edge, anchor, (x, y))。
+pub fn rail_position(
+    win_w: f64,
+    win_h: f64,
+    cursor_x: f64,
+    cursor_y: f64,
+    work: &Work,
+    current: Option<&str>,
+) -> (String, f64, (f64, f64)) {
+    let edge = pick_edge(cursor_x, cursor_y, work, current);
+    let anchor = match edge.as_str() {
+        "left" | "right" => {
+            let raw = (cursor_y - work.y) / work.h.max(1.0);
+            if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.5 }
+        }
+        _ => {
+            let raw = (cursor_x - work.x) / work.w.max(1.0);
+            if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.5 }
+        }
+    };
+    let pos = dock_position(win_w, win_h, &edge, anchor, work);
+    (edge, anchor, pos)
 }
 
 #[cfg(test)]
@@ -158,10 +178,48 @@ mod tests {
     }
 
     #[test]
-    fn drag_clamp_keeps_window_inside_work_area() {
+    fn rail_drag_never_leaves_window_floating() {
         let w = work();
-        assert_eq!(clamp_origin(-200.0, -50.0, 400.0, 60.0, &w), (0.0, 0.0));
-        assert_eq!(clamp_origin(5000.0, 5000.0, 400.0, 60.0, &w), (1520.0, 980.0));
-        assert_eq!(clamp_origin(300.0, 200.0, 400.0, 60.0, &w), (300.0, 200.0));
+        // 路径：顶边 → 屏幕中心 → 左边 → 右边 → 顶边。每一帧都必须至少一条边贴住工作区
+        let path = [
+            (960.0, 6.0, Some("top")),
+            (960.0, 500.0, Some("top")), // 屏幕中心：迟滞保持顶边
+            (120.0, 300.0, Some("top")), // 靠近左边 → 切 left
+            (4.0, 700.0, Some("left")),
+            (1900.0, 500.0, Some("left")), // 跨到右边 → right
+            (1916.0, 80.0, Some("right")),
+            (960.0, 2.0, Some("right")), // 回到顶边 → top
+        ];
+        let (ww, wh) = (400.0, 60.0);
+        for (cx, cy, cur) in path {
+            let (edge, anchor, (x, y)) = rail_position(ww, wh, cx, cy, &w, cur);
+            let on_edge = (x - w.x).abs() < 1e-6
+                || ((x + ww) - (w.x + w.w)).abs() < 1e-6
+                || (y - w.y).abs() < 1e-6;
+            assert!(on_edge, "cursor=({cx},{cy}) edge={edge} anchor={anchor} origin=({x},{y}) 悬空了");
+            // 始终完整在工作区内
+            assert!(x >= w.x - 1e-6 && x + ww <= w.x + w.w + 1e-6);
+            assert!(y >= w.y - 1e-6 && y + wh <= w.y + w.h + 1e-6);
+            match edge.as_str() {
+                "top" => assert_eq!(y, w.y),
+                "left" => assert_eq!(x, w.x),
+                "right" => assert_eq!(x + ww, w.x + w.w),
+                _ => unreachable!(),
+            }
+        }
+        // 顶边左右滑动：y 永远锁死，x 随光标
+        let (e1, _, (x1, y1)) = rail_position(400.0, 60.0, 400.0, 20.0, &w, Some("top"));
+        assert_eq!(e1, "top");
+        assert_eq!(y1, 0.0);
+        assert!((x1 - 200.0).abs() < 1e-6);
+        // 切到左边后垂直滑动：x 永远锁死
+        let (e2, _, (x2, y2)) = rail_position(60.0, 300.0, 3.0, 520.0, &w, Some("top"));
+        assert_eq!(e2, "left");
+        assert_eq!(x2, 0.0);
+        assert!((y2 - 370.0).abs() < 1e-6);
+        // 右边：x + w == work.x + work.w
+        let (e3, _, (x3, _)) = rail_position(60.0, 300.0, 1918.0, 520.0, &w, Some("top"));
+        assert_eq!(e3, "right");
+        assert_eq!(x3 + 60.0, w.w);
     }
 }

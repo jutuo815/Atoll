@@ -60,6 +60,35 @@ pub fn known() -> Vec<Source> {
             exe: None,
             package_dir: Some(format!("{pf}\\WindowsApps\\Facebook.Muse_8xx8rvfyw5nnt")),
         },
+        Source {
+            app: "豆包",
+            letter: "豆",
+            process: Some("doubao"),
+            exe: Some(format!("{la}\\Doubao\\Application\\app\\Doubao.exe")),
+            package_dir: None,
+        },
+        // ── 阶段二：状态桥接协议覆盖的编码 Agent ─────────────────────
+        Source {
+            app: "Claude Code",
+            letter: "C",
+            process: Some("claude"),
+            exe: Some(format!("{la}\\AnthropicClaude\\claude.exe")),
+            package_dir: None,
+        },
+        Source {
+            app: "Cursor",
+            letter: "R",
+            process: Some("cursor"),
+            exe: Some(format!("{la}\\Programs\\cursor\\Cursor.exe")),
+            package_dir: None,
+        },
+        Source {
+            app: "Codex",
+            letter: "X",
+            process: Some("codex"),
+            exe: Some(format!("{la}\\Programs\\codex\\Codex.exe")),
+            package_dir: None,
+        },
     ]
 }
 
@@ -273,10 +302,10 @@ fn cached_or_make(
 ) -> Option<String> {
     let stamp = stamp_of(version_src);
     let dir = cache_dir();
-    let target = dir.join(format!(
-        "{}-{stamp}.png",
-        app.to_ascii_lowercase().replace(' ', "-")
-    ));
+    let slug = app.to_ascii_lowercase().replace(' ', "-");
+    let prefix = format!("{slug}-");
+    // v2 = 高清抽图（SHIL_JUMBO 256 → Lanczos 128）；旧 32px 缓存不再复用
+    let target = dir.join(format!("{prefix}{stamp}-v2.png"));
 
     if let Ok(bytes) = std::fs::read(&target) {
         if !bytes.is_empty() {
@@ -291,18 +320,11 @@ fn cached_or_make(
     std::fs::create_dir_all(&dir).ok()?;
     let _ = std::fs::write(&target, &bytes);
     // 同一个应用旧版本戳的缓存文件没用了：清掉，别让目录越积越多
-    let prefix = format!("{}-", app.to_ascii_lowercase().replace(' ', "-"));
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let path = e.path();
-            if path != target
-                && name.starts_with(&prefix)
-                && name.ends_with(".png")
-                && name[prefix.len()..name.len() - 4]
-                    .chars()
-                    .all(|c| c.is_ascii_digit())
-            {
+            if path != target && name.starts_with(&prefix) && name.ends_with(".png") {
                 let _ = std::fs::remove_file(path);
             }
         }
@@ -357,8 +379,10 @@ fn extract_from_exe(exe: &Path) -> Result<Vec<u8>, String> {
 
     let wide: Vec<u16> = exe.to_string_lossy().encode_utf16().chain([0]).collect();
 
-    // 首选 ExtractIconExW（32×32 大图标）；不行再退 SHGetFileInfo（走 shell 的关联图标）
-    let hicon = extract_hicon(&wide)
+    // 首选 shell 高清图标（SHIL_JUMBO 256×256，其次 SHIL_EXTRALARGE 48×48）；
+    // 拿不到再退 ExtractIconExW（32×32）和 SHGetFileInfo。
+    let hicon = jumbo_hicon(&wide)
+        .or_else(|| extract_hicon(&wide))
         .or_else(|| shell_hicon(&wide))
         .ok_or("抽不到图标")?;
 
@@ -367,6 +391,43 @@ fn extract_from_exe(exe: &Path) -> Result<Vec<u8>, String> {
         let _ = DestroyIcon(hicon);
     }
     result
+}
+
+/// SHGetFileInfoW 取系统图标索引 → SHGetImageList(SHIL_JUMBO / SHIL_EXTRALARGE) 拿高清 HICON
+#[cfg(windows)]
+fn jumbo_hicon(wide: &[u16]) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Controls::IImageList;
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX, SHIL_EXTRALARGE,
+        SHIL_JUMBO,
+    };
+
+    let mut info = SHFILEINFOW::default();
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            Default::default(),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    for size in [SHIL_JUMBO, SHIL_EXTRALARGE] {
+        let Ok(list) = (unsafe { SHGetImageList::<IImageList>(size as i32) }) else {
+            continue;
+        };
+        let Ok(icon) = (unsafe { list.GetIcon(info.iIcon, 0x1) }) else {
+            continue;
+        };
+        if !icon.is_invalid() {
+            return Some(icon);
+        }
+    }
+    None
 }
 
 /// shell32!ExtractIconExW：拿 exe 里第 0 个图标的 32×32 版本
@@ -497,6 +558,19 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result
     }
 
     let (rgba, w, h) = pixels?;
+    // 256 的 JUMBO 图标别直接塞进 data URL：Lanczos 缩到 128×128，24/26px 与高 DPI 都干净
+    let (rgba, w, h) = if w > 128 || h > 128 {
+        let scale = 128.0 / w.max(h) as f64;
+        let dw = ((w as f64 * scale).round() as u32).max(1);
+        let dh = ((h as f64 * scale).round() as u32).max(1);
+        (
+            crate::engine::resample::resize_rgba(&rgba, w as u32, h as u32, dw, dh),
+            dw as i32,
+            dh as i32,
+        )
+    } else {
+        (rgba, w, h)
+    };
     encode_png(&rgba, w as u32, h as u32)
 }
 
@@ -592,3 +666,4 @@ mod tests {
         println!("命中 {hit} 个");
     }
 }
+

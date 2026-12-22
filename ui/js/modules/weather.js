@@ -91,6 +91,15 @@
         })
         .join("");
 
+      // 分钟级降水提醒（和风 minutely/5m）：如「20 分钟后开始下雪」
+      const nc = d.nowcast;
+      const nowLine =
+        nc && nc.text
+          ? `<div class="wx-nowcast k-${I.esc(nc.kind || "rain")}"><b>${I.esc(nc.text)}</b>${
+              nc.summary ? `<span>${I.esc(nc.summary)}</span>` : ""
+            }</div>`
+          : "";
+
       return `
         <div class="wx-hero">
           <span class="wx-ico">${iconOf(d.code)}</span>
@@ -104,6 +113,7 @@
           </div>
         </div>
         ${warns.length ? `<div class="wx-warns">${warns.map(chip).join("")}</div>` : ""}
+        ${nowLine}
         ${hourCells ? `<div class="wx-hours">${hourCells}</div>` : ""}
         ${rainLine(d.rain)}
         ${dayCells ? `<div class="wx-days-h">未来 7 天</div><div class="wx-days">${dayCells}</div>` : ""}`;
@@ -111,18 +121,46 @@
 
     footer: (data) => (data && data.source ? I.esc(data.source) : ""),
 
-    /** 长条上：彩色天气图标 + 温度；6 小时内有雨雪就在温度后面挂一个小标 */
+    /** 长条上：彩色天气图标 + 温度；6 小时内有雨雪就在温度后面挂一个小标；
+     *  橙/红官方预警时主动展示简短提示（最高级别优先） */
     barItem: ({ data }) => {
       if (!data || data.temp_c == null) {
         return `<span class="wx">${iconOf("cloud")}<b>--</b></span>`;
       }
       const r = data.rain;
       const wet = r && r.start_h !== undefined && r.start_h <= 6;
-      const tag = r ? (r.start_h === 0 ? (r.snow ? "雪" : "雨") : `${r.start_h}h`) : "";
+      const nc = data.nowcast;
+      const ncSoon = nc && nc.text && nc.start_min >= 0 && nc.start_min <= 60;
+      const tag = ncSoon
+        ? `${I.esc(nc.text.replace(/^正在[下雨雪]+，?/, "").replace(/^约 /, "").slice(0, 6))}`
+        : r
+        ? r.start_h === 0
+          ? r.snow
+            ? "雪"
+            : "雨"
+          : `${r.start_h}h`
+        : "";
+      const warns = data.warn || [];
+      const rank = { red: 4, orange: 3, yellow: 2, blue: 1 };
+      const top = warns.slice().sort((a, b) => (rank[b.level] || 0) - (rank[a.level] || 0))[0];
+      const strong = top && (top.level === "orange" || top.level === "red");
+      const short =
+        strong && top
+          ? `${String(top.name || "气象预警").replace(/预警$/, "")}${top.level === "red" ? "红警" : "橙警"}`
+          : "";
       return `<span class="wx" title="${I.esc(
-        (data.desc || "") + (r ? ` · ${r.start_h === 0 ? "正在下" : `${r.start_h} 小时后`}${r.level_text}` : "")
+        (data.desc || "") +
+          (nc && nc.text ? ` · ${nc.text}` : "") +
+          (r ? ` · ${r.start_h === 0 ? "正在下" : `${r.start_h} 小时后`}${r.level_text}` : "") +
+          (top ? ` · ${top.name} ${top.level}` : "")
       )}">${iconOf(data.code)}<b>${data.temp_c}°</b>${
-        wet ? `<i class="wx-drop l${r.level}${r.snow ? " snow" : ""}">${tag}</i>` : ""
+        strong ? `<i class="wx-alert lv-${I.esc(top.level)}">${I.esc(short)}</i>` : ""
+      }${
+        ncSoon && !strong
+          ? `<i class="wx-drop l${nc.kind === "snow" ? "snow" : ""}">${I.esc(tag)}</i>`
+          : wet && !strong
+          ? `<i class="wx-drop l${r.level}${r.snow ? " snow" : ""}">${tag}</i>`
+          : ""
       }</span>`;
     },
   });

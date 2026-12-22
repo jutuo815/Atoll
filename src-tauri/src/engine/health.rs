@@ -1,8 +1,8 @@
-// 「岛自己现在健康吗」——很薄的一层，只为了让「豆包」那一格能说句实话。
+// 「岛自己现在健康吗」——很薄的一层：哪个模块取不到数据，作为独立的健康微状态呈现。
 //
 // 为什么不写在 agents.rs 里：模块拿不到别的模块的快照（框架故意不让模块互相看，
 // 见 docs/MODULE.md）。所以由 `Store::put`（所有快照的唯一入口）顺手记一笔状态，
-// agents 那边只读结论：哪几个模块现在取不到数据。
+// agents 那边只读结论：哪几个模块现在取不到数据（不再伪装成一格「豆包 Agent」）。
 //
 // 只认 Error。Todo（还没接）和还没有快照（启动中）都不算坏——不然刚开机就会
 // 报一堆"取不到数据"，那是噪音，不是事实。
@@ -44,6 +44,7 @@ pub fn note(id: &str, ok: bool) {
 }
 
 /// 现在取不到数据的模块（中文名）。空 = 都正常。
+#[cfg(test)]
 pub fn broken_modules() -> Vec<String> {
     broken()
         .lock()
@@ -51,7 +52,7 @@ pub fn broken_modules() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 同上的带 id 版本：给「豆包」那一格的「去处理」按钮用（点了要能翻到那一页）。
+/// 带 id 版本：前端健康微状态点用它显示「哪个模块取不到数据」，点一下能翻到那一页。
 pub fn broken_ids() -> Vec<(String, String)> {
     broken().lock().map(|l| l.clone()).unwrap_or_default()
 }

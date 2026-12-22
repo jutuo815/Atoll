@@ -151,7 +151,8 @@ fn rows_from_magpie(v: &Value, mask: bool) -> Vec<Value> {
         return Vec::new();
     };
 
-    let mut best: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    let mut by_name: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
 
     for entry in map.values() {
         let Some(q) = entry.get("quota") else { continue };
@@ -199,6 +200,13 @@ fn rows_from_magpie(v: &Value, mask: bool) -> Vec<Value> {
             note.push_str(&format!(" · {shown}"));
         }
 
+        let shown_user = if user.is_empty() {
+            String::new()
+        } else if mask {
+            mask_user(user)
+        } else {
+            user.to_string()
+        };
         let row = json!({
             "name": name,
             "pct": pct.round() as i64,
@@ -206,23 +214,158 @@ fn rows_from_magpie(v: &Value, mask: bool) -> Vec<Value> {
             "level": level_of(pct),
             "reset": reset,
             "win": wname,
+            "account": shown_user,
         });
-
-        // 同名 provider 多账号：只留剩得最少的那个（最该被看见的）
-        let keep = match best.get(&name) {
-            Some(old) => old.get("pct").and_then(|x| x.as_i64()).unwrap_or(100)
-                > pct.round() as i64,
-            None => true,
-        };
-        if keep {
-            best.insert(name, row);
-        }
+        // 同名 provider 多账号：全部留着（前端折叠展开），主行取剩得最少的那个
+        by_name.entry(name).or_default().push(row);
     }
 
-    let mut rows: Vec<Value> = best.into_values().collect();
+    let mut rows: Vec<Value> = Vec::new();
+    for (_name, mut accounts) in by_name {
+        accounts.sort_by_key(|r| r.get("pct").and_then(|x| x.as_i64()).unwrap_or(100));
+        let mut primary = accounts[0].clone();
+        if accounts.len() > 1 {
+            let list: Vec<Value> = accounts
+                .iter()
+                .map(|a| {
+                    json!({
+                        "pct": a.get("pct").cloned().unwrap_or(Value::from(100)),
+                        "note": a.get("note").cloned().unwrap_or(Value::from("")),
+                        "account": a.get("account").cloned().unwrap_or(Value::from("")),
+                        "level": a.get("level").cloned().unwrap_or(Value::from("")),
+                    })
+                })
+                .collect();
+            primary["accounts"] = Value::Array(list);
+            primary["accounts_count"] = Value::from(accounts.len());
+        }
+        rows.push(primary);
+    }
     // 剩得少的排前面：长条上第一行就是最紧的那家
     rows.sort_by_key(|r| r.get("pct").and_then(|x| x.as_i64()).unwrap_or(100));
     rows
+}
+
+/* ── 趋势：消耗速率与剩余可用天数估算 ─────────────────────────────
+ * 数据落在 %APPDATA%\atoll\quota-history.json（本机，30s 采样一次，保留 48h）。
+ * 只有跨度 ≥ 15 分钟、且确实在消耗时才给估算；样本不够就返回 null，绝不编。 */
+fn history_path() -> std::path::PathBuf {
+    quota_path().with_file_name("quota-history.json")
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn load_history() -> Vec<Value> {
+    let p = history_path();
+    std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn save_history(hist: &[Value]) {
+    let p = history_path();
+    if let Ok(text) = serde_json::to_string(hist) {
+        let _ = std::fs::write(&p, text);
+    }
+}
+
+/// 从历史样本算 (每天消耗百分点, 剩余可用天数)。`name` 当前 pct=current。
+/// 只取最近 24h 内最早的一个样本作为基准；跨度 < 15 分钟或没在消耗 → None。
+fn trend_for(name: &str, current: f64, hist: &[Value], now: u64) -> Option<(f64, f64)> {
+    let day_ago = now.saturating_sub(24 * 3600 * 1000);
+    let mut base: Option<(u64, f64)> = None;
+    for s in hist {
+        let t = s.get("t").and_then(|x| x.as_u64()).unwrap_or(0);
+        if t < day_ago || t > now {
+            continue;
+        }
+        if s.get("name").and_then(|x| x.as_str()) != Some(name) {
+            continue;
+        }
+        let Some(p) = s.get("pct").and_then(|x| x.as_f64()) else {
+            continue;
+        };
+        // 重置后 pct 会跳高：只采纳不高于当前的基准（持续下降段）
+        if p + 0.5 < current {
+            continue;
+        }
+        if base.map(|(bt, _)| t < bt).unwrap_or(true) {
+            base = Some((t, p));
+        }
+    }
+    let (bt, bp) = base?;
+    let dt_h = (now.saturating_sub(bt)) as f64 / 3_600_000.0;
+    if dt_h < 0.25 {
+        return None;
+    }
+    let consumed = bp - current;
+    if consumed <= 0.5 {
+        return None;
+    }
+    let rate_day = consumed / (dt_h / 24.0);
+    if rate_day <= 0.01 {
+        return None;
+    }
+    let days = (current / rate_day).max(0.0);
+    Some(((rate_day * 10.0).round() / 10.0, (days * 10.0).round() / 10.0))
+}
+
+fn fmt_days(days: f64) -> String {
+    if days >= 999.0 {
+        "999+".into()
+    } else if days >= 0.1 {
+        format!("{days:.1}")
+    } else {
+        "<0.1".into()
+    }
+}
+
+/// 给 rows 补上趋势字段，并把当前样本写进历史（最多留 48h）
+fn annotate_trends(rows: &mut [Value]) {
+    let now = now_ms();
+    let mut hist = load_history();
+    let cutoff = now.saturating_sub(48 * 3600 * 1000);
+    hist.retain(|s| s.get("t").and_then(|x| x.as_u64()).unwrap_or(0) >= cutoff);
+
+    for r in rows.iter_mut() {
+        if r.get("level").and_then(|x| x.as_str()) == Some("off") {
+            continue;
+        }
+        let name = r.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let pct = r.get("pct").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if name.is_empty() {
+            continue;
+        }
+        if let Some((rate, days)) = trend_for(&name, pct, &hist, now) {
+            r["rate_day"] = json!(rate);
+            r["days_left"] = json!(days);
+            r["trend"] = json!(format!("按当前速度约 {} 天用完（-{:.1}%/天）", fmt_days(days), rate));
+        }
+    }
+
+    for r in rows.iter() {
+        if r.get("level").and_then(|x| x.as_str()) == Some("off") {
+            continue;
+        }
+        let name = r.get("name").cloned().unwrap_or(Value::Null);
+        let pct = r.get("pct").cloned().unwrap_or(Value::Null);
+        if name.is_null() || pct.is_null() {
+            continue;
+        }
+        hist.push(json!({ "t": now, "name": name, "pct": pct }));
+    }
+    if hist.len() > 4000 {
+        let drop = hist.len() - 4000;
+        hist.drain(0..drop);
+    }
+    save_history(&hist);
 }
 
 /// 从任意 JSON 里取 rows：既认 `{"items":[...]}`，也认裸数组
@@ -337,6 +480,7 @@ impl Module for Quota {
             return Ok(out);
         }
 
+        annotate_trends(&mut rows);
         if rows.is_empty() {
             return Ok(json!({
                 "rows": [],
@@ -448,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn magpie_keeps_only_the_tightest_account_of_one_provider() {
+    fn magpie_folds_multiple_accounts_with_worst_primary() {
         let v = json!({
             "loomy/a": {"quota": {"name":"Loomy","user":"186",
                 "windows":[{"name":"积分合计","used":0,"limit":4659,"unit":"credits"}]}},
@@ -456,11 +600,36 @@ mod tests {
                 "windows":[{"name":"积分合计","used":4000,"limit":4659,"unit":"credits"}]}}
         });
         let rows = rows_from_magpie(&v, true);
-        assert_eq!(rows.len(), 1, "同名 provider 只留一行");
+        assert_eq!(rows.len(), 1, "同名 provider 主行只留一行");
         assert_eq!(rows[0]["pct"], 14);
         let note = rows[0]["note"].as_str().unwrap();
         assert!(note.contains("1***"), "手机号脱敏后只留首位：{note}");
         assert!(!note.contains(" · 199"), "不能原样出现账号：{note}");
+        // 多账号折叠：其它账号全部保留在 accounts 里
+        assert_eq!(rows[0]["accounts_count"], 2);
+        let accounts = rows[0]["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0]["pct"], 14);
+        assert_eq!(accounts[1]["pct"], 100);
+    }
+
+    #[test]
+    fn trend_estimates_days_left_from_history() {
+        let now = 100_000_000u64;
+        let hour = 3_600_000u64;
+        let hist = vec![
+            json!({"t": now - 10 * hour, "name": "Kiro", "pct": 40.0}),
+            json!({"t": now - 2 * hour, "name": "Kiro", "pct": 25.0}),
+            json!({"t": now - 2 * hour, "name": "Trae", "pct": 100.0}),
+        ];
+        // 10 小时掉了 20 个点 → 每天 48 个点；剩 20 个点 → 约 0.42 天
+        let (rate, days) = trend_for("Kiro", 20.0, &hist, now).expect("应该有趋势");
+        assert!((rate - 48.0).abs() < 0.2, "rate={rate}");
+        assert!((days - 20.0 / 48.0).abs() < 0.05, "days={days}");
+        // 没消耗 / 样本太短 / 重置跳高 都不估
+        assert!(trend_for("Trae", 100.0, &hist, now).is_none());
+        assert!(trend_for("Kiro", 20.0, &hist, now - 10 * hour + 10 * 60_000).is_none());
+        assert!(trend_for("Kiro", 90.0, &hist, now).is_none());
     }
 
     #[test]

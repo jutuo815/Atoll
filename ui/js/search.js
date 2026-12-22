@@ -69,14 +69,27 @@
   }
 
   function rowHtml(it, i, q) {
-    return `<div class="s-row${i === sel ? " on" : ""}" data-i="${i}" title="${esc(it.path)}">
-      <span class="s-ext${extOf(it.name) ? "" : " doc"}">${extOf(it.name) ? esc(extOf(it.name)) : FILE_GLYPH}</span>
+    const kind = it.kind || "file";
+    const isFile = kind === "file";
+    const ext = isFile ? extOf(it.name) : "";
+    const glyph = kind === "app" ? "应用" : kind === "clip" ? "中转" : kind === "shot" ? "截图" : ext || FILE_GLYPH;
+    const hasTextGlyph = kind !== "file" || !!ext;
+    const meta =
+      kind === "app"
+        ? "应用"
+        : [size(it.size), ago(it.mtime)].filter(Boolean).join(" · ");
+    const copyLabel = kind === "clip" ? "复制内容" : isFile || kind === "app" ? "复制路径" : "复制";
+    const tip = kind === "clip" || kind === "shot" ? `${it.dir} · ${it.name}` : it.path;
+    return `<div class="s-row${i === sel ? " on" : ""}" data-i="${i}" title="${esc(tip)}">
+      <span class="s-ext${hasTextGlyph ? "" : " doc"}${kind !== "file" ? ` k-${esc(kind)}` : ""}">${
+        hasTextGlyph ? esc(glyph) : FILE_GLYPH
+      }</span>
       <span class="s-main">
         <span class="s-name">${mark(it.name, q)}</span>
         <span class="s-dir">${esc(it.dir)}</span>
       </span>
-      <button class="s-copy" data-copy="${i}" title="复制完整路径（Ctrl+C）">复制路径</button>
-      <span class="s-meta">${esc(size(it.size))} · ${esc(ago(it.mtime))}</span>
+      <button class="s-copy" data-copy="${i}" title="Ctrl+C">${copyLabel}</button>
+      <span class="s-meta">${esc(meta)}</span>
     </div>`;
   }
 
@@ -98,8 +111,8 @@
     }
     if (!items.length) {
       listEl.innerHTML = q
-        ? `<div class="s-empty"><b>没找到文件名带「${esc(q)}」的</b>只搜名称与路径，不读文件内容 · 索引可能还在建（面板「本地搜索」能看进度）</div>`
-        : `<div class="s-empty"><b>打个文件名试试</b>全盘只索引了名称与路径 · 点「搜剪贴板」可以把刚复制的文字填进来</div>`;
+        ? `<div class="s-empty"><b>没找到带「${esc(q)}」的结果</b>能搜：应用名、文件名称 / 拼音首字母（hyjy → 会议纪要）、剪贴板历史、截图里认出的文字 · 索引可能还在建（面板「本地搜索」能看进度）</div>`
+        : `<div class="s-empty"><b>打个名字试试</b>应用、文件名、拼音首字母都能搜 · 也能搜剪贴板历史和截图里的文字 · 点「搜剪贴板」把刚复制的字填进来</div>`;
       countEl.textContent = "";
       return;
     }
@@ -165,7 +178,7 @@
     if (!it) return;
     try {
       await invoke("search_copy_path", { path: it.path });
-      flash("已复制路径");
+      flash(it.kind === "clip" ? "已复制回剪贴板" : it.kind === "shot" ? "已复制文件名" : "已复制路径");
     } catch (e) {
       flash("复制失败");
     }
@@ -213,7 +226,7 @@
       invoke("search_close");
       return;
     }
-    if (e.altKey && (e.key === "v" || e.key === "V")) {
+    if (e.altKey && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
       fromClip();
       return;

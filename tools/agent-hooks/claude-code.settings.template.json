@@ -1,0 +1,73 @@
+{
+  "_comment": "Atoll Agent Hook · Claude Code 模板。把 hooks 段合并进 %USERPROFILE%\\.claude\\settings.json（或 ~/.claude/settings.json），重开 Claude Code 生效。路径按仓库位置修改。Atoll 没开时 Hook 会静默跳过（-SkipWhenOffline），不会卡 Claude Code。",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook start -App \"Claude Code\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook tool -App \"Claude Code\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook thinking -App \"Claude Code\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook wait -App \"Claude Code\" -Text \"等你确认\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook done -App \"Claude Code\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook done -App \"Claude Code\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

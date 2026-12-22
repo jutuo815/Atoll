@@ -1,4 +1,5 @@
 pub mod activate;
+pub mod almanac;
 pub mod clock;
 pub mod config;
 pub mod headline;
@@ -6,8 +7,11 @@ pub mod health;
 pub mod hotkey;
 pub mod icon;
 pub mod module;
+pub mod ocr;
 pub mod paths;
+pub mod pinyin;
 pub mod resample;
 pub mod shot;
 pub mod snapshot;
+pub mod update;
 pub mod window_pos;

@@ -14,12 +14,16 @@ console = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "2"
 png = "0.17"
 base64 = "0.22"
+# 热更新安装包校验（sha2 已在离线缓存里，由 ed25519-dalek 间接引入）
+sha2 = "0.10"
+# 岛自己的小库（剪贴板中转站、截图 OCR 索引）和只读打开 OpenCode 的库
+rusqlite = { version = "0.31", features = ["bundled"] }
 # 和风天气 Ed25519 JWT：从 PKCS#8 PEM 私钥签发 EdDSA（纯 Rust，不碰 Windows 证书库/CNG）
 ed25519-dalek = { version = "2.1", features = ["pkcs8"] }
 
@@ -32,12 +36,22 @@ windows = { version = "0.58", features = [
   "Win32_System_Memory",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell",
+  "Win32_UI_Controls",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_Threading",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_Registry",
+  "Win32_System_WinRT",
+  "Win32_Globalization",
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage",
+  "Storage_Streams",
 ] }
 
 [profile.release]

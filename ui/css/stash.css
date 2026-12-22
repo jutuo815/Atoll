@@ -1,0 +1,379 @@
+/* Atoll 中转站浮层（ui/stash.html，Alt+V 叫出）
+ * 和搜索小窗共用主题 token（themes.css），布局自己一套：
+ * 左边历史列表（前 9 条带数字标），右边当前条目的预览。 */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI Variable Text", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
+  color: var(--t1);
+  -webkit-font-smoothing: antialiased;
+}
+
+.t {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--shell-bg);
+  border: 1px solid var(--shell-border);
+  border-radius: 16px;
+  box-shadow: var(--shell-highlight), var(--shadow-shell);
+  overflow: hidden;
+}
+
+.t-top {
+  flex: 0 0 auto;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--divider);
+  cursor: move;
+  user-select: none;
+}
+
+.t-top .t-in,
+.t-top .t-x {
+  cursor: auto;
+}
+
+.t-ico {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  color: var(--t2);
+}
+
+.t-ico svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.t-in {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.t-in::placeholder {
+  color: var(--t3);
+}
+
+.t-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.t-x {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--t3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.t-x svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.t-x:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.t-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.t-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--t3) 40%, transparent) transparent;
+}
+
+.t-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.t-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--t3) 32%, transparent);
+  border-radius: 4px;
+}
+
+.t-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 120ms ease;
+}
+
+.t-row:hover {
+  background: var(--hover);
+}
+
+.t-row.on {
+  background: var(--active-pill);
+}
+
+.t-num {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--shell-elevated);
+  color: var(--t2);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.t-row.on .t-num {
+  color: var(--t1);
+}
+
+.t-kind {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--shell-elevated);
+  color: var(--t2);
+  font-size: 10.5px;
+}
+
+.t-row .t-kind.k-image {
+  color: var(--st-run);
+}
+
+.t-row .t-kind.k-files {
+  color: var(--st-wait);
+}
+
+.t-thumb {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--shell-elevated);
+  display: grid;
+  place-items: center;
+}
+
+.t-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.t-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.t-preview {
+  font-size: 13px;
+  color: var(--t1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.t-meta {
+  font-size: 11px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.t-pin {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--st-run);
+}
+
+.t-empty {
+  padding: 34px 18px;
+  text-align: center;
+  color: var(--t3);
+  font-size: 12px;
+  line-height: 1.9;
+}
+
+.t-empty b {
+  display: block;
+  color: var(--t2);
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.t-side {
+  flex: 0 0 260px;
+  border-left: 1px solid var(--divider);
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scrollbar-width: thin;
+}
+
+.t-side-title {
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.t-side-text {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--t1);
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
+
+.t-side-img {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--divider);
+  background: var(--shell-elevated);
+  cursor: zoom-in;
+}
+
+.t-side-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--t2);
+}
+
+.t-side-acts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.t-btn {
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--shell-elevated);
+  color: var(--t2);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 0 10px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.t-btn:hover {
+  background: var(--active-pill);
+  color: var(--t1);
+}
+
+.t-btn.main {
+  background: var(--active-pill);
+  color: var(--t1);
+}
+
+.t-foot {
+  flex: 0 0 auto;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px 0 14px;
+  border-top: 1px solid var(--divider);
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.t-keys {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.t-keys b {
+  display: inline-block;
+  font-weight: 600;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--t2);
+  background: var(--shell-elevated);
+  border-radius: 4px;
+  padding: 2px 5px;
+  margin: 0 1px;
+}
+
+.t-note {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 620px) {
+  .t-side {
+    display: none;
+  }
+}

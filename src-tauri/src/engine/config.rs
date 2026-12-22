@@ -112,6 +112,8 @@ pub struct UiCfg {
     pub hover_expand_ms: u32,
     /// 展开态切页防抖（毫秒）
     pub hover_switch_ms: u32,
+    /// 首次启动引导是否已完成（完成过就不再自动弹出）
+    pub onboarding_done: bool,
 }
 
 impl Default for UiCfg {
@@ -123,6 +125,7 @@ impl Default for UiCfg {
             fullscreen_avoid: true,
             hover_expand_ms: 180,
             hover_switch_ms: 70,
+            onboarding_done: false,
         }
     }
 }
@@ -154,6 +157,8 @@ impl Default for WxCfg {
 #[serde(default)]
 pub struct QWeatherCfg {
     pub enabled: bool,
+    /// 开发者 ID（JWT payload.iss，控制台-设置，Q 开头）
+    pub developer_id: String,
     /// 凭据 ID（JWT header.kid）
     pub kid: String,
     /// 项目 ID（JWT payload.sub）
@@ -166,6 +171,7 @@ impl Default for QWeatherCfg {
     fn default() -> Self {
         Self {
             enabled: true,
+            developer_id: String::new(),
             kid: "TCWHB4R3N5".into(),
             sub: String::new(),
             host: String::new(),
@@ -206,7 +212,7 @@ pub struct ClipCfg {
 impl Default for ClipCfg {
     fn default() -> Self {
         Self {
-            hotkey: "Alt+`".into(),
+            hotkey: "Alt+Shift+S".into(),
             // 默认走本机 Magpie 网关：免 key、断网也能用本机模型，路 groups 在设置里换
             route: "magpie".into(),
             gw_base: "http://127.0.0.1:3425/v1".into(),
@@ -229,7 +235,49 @@ pub struct SearchCfg {
 impl Default for SearchCfg {
     fn default() -> Self {
         Self {
-            hotkey: "Alt+S".into(),
+            hotkey: "Alt+Space".into(),
+        }
+    }
+}
+
+/// 剪贴板中转站（§3.3）：自己的 SQLite + 文件副本，留在 %APPDATA%\atoll\stash
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StashCfg {
+    /// 叫出中转站浮层的全局热键（数字键取前 9 条）
+    pub hotkey: String,
+    /// 复制即自动收录
+    pub auto_capture: bool,
+    /// 最多保留多少条（钉住的不计入清理）
+    pub max_items: u32,
+    /// 最多保留多少天（钉住的不清理）
+    pub max_days: u32,
+    /// 应用黑名单：来自这些进程（exe 名，不带 .exe，不区分大小写）的复制不收录
+    pub blacklist: Vec<String>,
+}
+
+impl Default for StashCfg {
+    fn default() -> Self {
+        Self {
+            hotkey: "Alt+V".into(),
+            auto_capture: true,
+            max_items: 200,
+            max_days: 30,
+            blacklist: vec![
+                "1password".into(),
+                "1passwordconsole".into(),
+                "bitwarden".into(),
+                "keeperpasswordmanager".into(),
+                "keepass".into(),
+                "keepassxc".into(),
+                "keepass64".into(),
+                "keepassxc-proxy".into(),
+                "lastpass".into(),
+                "dashlane".into(),
+                "nordpass".into(),
+                "protonpass".into(),
+                "strongbox".into(),
+            ],
         }
     }
 }
@@ -250,10 +298,37 @@ pub struct Config {
     pub clip: ClipCfg,
     /// 搜索小窗（热键）
     pub search: SearchCfg,
+    /// 剪贴板中转站（热键 / 收录 / 保留 / 黑名单）
+    pub stash: StashCfg,
+    /// 热键默认值迁移版本（0/缺省 = 老的 Alt+S / Alt+`；1 = Alt+Space / Alt+Shift+S）
+    /// 显式字段级 default：容器上的 #[serde(default)] 会让缺省值取 Config::default() 的 1，老配置就迁不动了
+    #[serde(default)]
+    pub hotkey_rev: u32,
     /// 额度备注里对账号（邮箱/手机号）脱敏，默认开
     pub privacy: bool,
+    /// 轻量版本检查与一键热更新（manifest JSON 地址；为空则只做本地检查）
+    pub updates: UpdateCfg,
     /// 模块开关；没写就是模块自己的默认值
     pub modules: BTreeMap<String, bool>,
+}
+
+/// 轻量更新配置：manifest 是一个静态 JSON：
+/// { "version":"0.4.0", "url":"https://.../Atoll_0.4.0_x64-setup.exe",
+///   "kind":"nsis", "sha256":"...", "notes":"更新说明" }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateCfg {
+    pub enabled: bool,
+    pub manifest_url: String,
+}
+
+impl Default for UpdateCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            manifest_url: String::new(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -267,9 +342,12 @@ impl Default for Config {
             ui: UiCfg::default(),
             modules: BTreeMap::new(),
             privacy: true,
+            updates: UpdateCfg::default(),
             agents: AgentsCfg::default(),
             clip: ClipCfg::default(),
             search: SearchCfg::default(),
+            stash: StashCfg::default(),
+            hotkey_rev: 1,
         }
     }
 }
@@ -279,6 +357,22 @@ pub fn path() -> PathBuf {
 }
 
 impl Config {
+    /// 老配置（缺 hotkey_rev）里如果还是旧默认热键，迁到方案默认的 Alt+Space / Alt+Shift+S。
+    /// 只迁一次；用户自己改过别的键就不动。返回是否发生了改动。
+    pub fn migrate_hotkeys(&mut self) -> bool {
+        if self.hotkey_rev >= 1 {
+            return false;
+        }
+        if self.search.hotkey == "Alt+S" {
+            self.search.hotkey = "Alt+Space".into();
+        }
+        if self.clip.hotkey == "Alt+`" {
+            self.clip.hotkey = "Alt+Shift+S".into();
+        }
+        self.hotkey_rev = 1;
+        true
+    }
+
     pub fn load() -> Self {
         let p = path();
         match std::fs::read_to_string(&p) {
@@ -290,6 +384,10 @@ impl Config {
                         c.window.anchor = 0.5;
                     }
                     c.window.anchor = c.window.anchor.clamp(0.0, 1.0);
+                    // 方案 §2 的默认热键：搜索 Alt+Space、截图 Alt+Shift+S；老配置是旧默认就迁一次
+                    if c.migrate_hotkeys() {
+                        let _ = c.save();
+                    }
                     c
                 }
                 Err(e) => {
@@ -344,6 +442,25 @@ mod tests {
         assert_eq!(c.weather.qweather.kid, "TCWHB4R3N5");
         assert!(c.weather.qweather.enabled);
         assert_eq!(c.bar.right, vec!["calendar", "weather"]);
+    }
+
+    #[test]
+    fn old_config_missing_hotkey_rev_migrates_once() {
+        let old = r#"{"clip":{"hotkey":"Alt+`"},"search":{"hotkey":"Alt+S"}}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(c.hotkey_rev, 0, "老配置缺 hotkey_rev 必须是 0，不能吃容器默认值 1");
+        assert_eq!(c.stash.hotkey, "Alt+V");
+        assert!(c.migrate_hotkeys());
+        assert_eq!(c.search.hotkey, "Alt+Space");
+        assert_eq!(c.clip.hotkey, "Alt+Shift+S");
+        assert_eq!(c.hotkey_rev, 1);
+        assert!(!c.migrate_hotkeys(), "只迁一次");
+        // 用户自定义的热键不能被覆盖
+        let custom = r#"{"clip":{"hotkey":"Ctrl+Shift+X"},"search":{"hotkey":"Alt+F"}}"#;
+        let mut c2: Config = serde_json::from_str(custom).unwrap();
+        assert!(c2.migrate_hotkeys());
+        assert_eq!(c2.clip.hotkey, "Ctrl+Shift+X");
+        assert_eq!(c2.search.hotkey, "Alt+F");
     }
 
     #[test]

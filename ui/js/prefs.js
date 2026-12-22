@@ -28,7 +28,17 @@
   let trRoutes = { items: [], current: "" };
   let searchState = { q: "", items: [], busy: false, err: "" };
   let testState = { busy: false, ok: null, text: "" };
+  let wxQuota = { date: "", count: 0, limit: 1000, soft_limit: 850, hard_limit: 980, mode: "normal" };
+  let updateState = { busy: false, text: "", ok: null, res: null };
   let lastSaveAt = 0;
+
+  async function loadWxQuota() {
+    try {
+      wxQuota = (await I.invoke("weather_quota")) || wxQuota;
+    } catch (e) {
+      I.log(`读取天气调用计数失败：${e}`);
+    }
+  }
 
   const cfg = () => I.cfg.get();
   const ui = () => cfg().ui || {};
@@ -37,6 +47,14 @@
   const qw = () => (cfg().weather && cfg().weather.qweather) || {};
   const clips = () => cfg().clip || {};
   const searchs = () => cfg().search || {};
+  const stashc = () => cfg().stash || {};
+  const DEF_STASH = {
+    hotkey: "Alt+V",
+    auto_capture: true,
+    max_items: 200,
+    max_days: 30,
+    blacklist: [],
+  };
   const barCfg = () => cfg().bar || { left: [], right: [] };
 
   function isEnabled(id) {
@@ -295,6 +313,26 @@
       ? `<div class="set-out bad"><span class="k">!</span><span>${esc(searchState.err)}</span></div>`
       : "";
     const testCls = testState.busy ? "" : testState.ok === true ? "ok" : testState.ok === false ? "bad" : "";
+    const quotaCount = Number(wxQuota.count) || 0;
+    const quotaLimit = Number(wxQuota.limit) || 1000;
+    const quotaModeText =
+      wxQuota.mode === "halted"
+        ? isEn()
+          ? "Paused (Open-Meteo fallback)"
+          : "已暂停 · 降级 Open-Meteo"
+        : wxQuota.mode === "saving"
+        ? isEn()
+          ? "Saving mode (now only, 60 min)"
+          : "省流模式 · 仅实况 60 分钟/次"
+        : isEn()
+        ? "Normal"
+        : "正常";
+    const quotaRow = `<div class="set-row" id="wxQuotaRow">
+      <div class="set-l"><b>${esc(isEn() ? "QWeather API calls today" : "今日和风 API 调用")}</b><span>${esc(
+        (wxQuota.date || "—") + " · " + quotaModeText + (isEn() ? " · Soft 850 / Pause 980" : " · 850 次省流 / 980 次暂停")
+      )}</span></div>
+      <div class="set-val" style="font-variant-numeric:tabular-nums"><b>${quotaCount} / ${quotaLimit}</b></div>
+    </div>`;
     const testHtml = testState.busy
       ? `<div class="set-out"><span class="k">…</span><span>${esc(t("set.qw_test.running"))}</span></div>`
       : testState.text
@@ -347,7 +385,14 @@
       </div>
 
       <div class="set-card">
+        ${quotaRow}
         ${row(t("set.qw_enabled"), t("set.qw_enabled.desc"), sw("qw-enabled", q.enabled !== false))}
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_dev"))}</b><span>${esc(
+            t("set.qw_dev.desc")
+          )}</span></div>
+          <input class="set-in full" id="qwDev" data-change="qw-dev" value="${esc(q.developer_id || "")}" placeholder="Qxxxxxxxxx" />
+        </div>
         <div class="set-ctl-row">
           <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_kid"))}</b><span>${esc(
             t("set.qw_kid.desc")
@@ -393,6 +438,7 @@
 
   function pageHotkeys() {
     const c = clips();
+    const st = { ...DEF_STASH, ...stashc() };
     const route = c.route === "zen" ? "zen" : "magpie";
     const to = String(c.to || "中文").toLowerCase() === "english" || c.to === "en" ? "en" : "zh";
     const gwOptions = (trRoutes.items || [])
@@ -407,7 +453,7 @@
             t("set.clip_hotkey.desc")
           )}</span></div>
           <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="clipHotkey" value="${esc(c.hotkey || "")}" placeholder="Alt+\`" />
+            <input class="set-in grow" id="clipHotkey" value="${esc(c.hotkey || "")}" placeholder="Alt+Shift+S" />
           </div>
         </div>
         <div class="set-ctl-row">
@@ -415,8 +461,49 @@
             t("set.search_hotkey.desc")
           )}</span></div>
           <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="searchHotkey" value="${esc(searchs().hotkey || "")}" placeholder="Alt+S" />
+            <input class="set-in grow" id="searchHotkey" value="${esc(searchs().hotkey || "")}" placeholder="Alt+Space" />
+          </div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.stash_hotkey"))}</b><span>${esc(
+            t("set.stash_hotkey.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="stashHotkey" value="${esc(st.hotkey || "")}" placeholder="Alt+V" />
             <button class="chip" data-act="hotkeys-save">${esc(t("btn.apply_hk"))}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-card">
+        <div class="pw-title" style="margin-bottom:4px">${esc(t("g.hotkeys"))} · ${esc(isEn() ? "Clipboard stash" : "剪贴板中转站")}</div>
+        ${row(t("set.stash_auto"), t("set.stash_auto.desc"), seg("stash-auto", st.auto_capture ? "1" : "0", [
+          { v: "1", label: t("set.stash_auto.on") },
+          { v: "0", label: t("set.stash_auto.off") },
+        ]))}
+        <div class="set-ctl-row">
+          <div class="set-l"><b>${esc(t("set.stash_max_items"))}</b><span>${esc(t("set.stash_max_items.desc"))}</span></div>
+          <div class="set-form">
+            <input class="set-in" id="stashMaxItems" type="number" min="10" max="2000" step="10" value="${esc(
+              String(st.max_items || 200)
+            )}" style="width:100px" />
+          </div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l"><b>${esc(t("set.stash_max_days"))}</b><span>${esc(t("set.stash_max_days.desc"))}</span></div>
+          <div class="set-form">
+            <input class="set-in" id="stashMaxDays" type="number" min="1" max="365" step="1" value="${esc(
+              String(st.max_days || 30)
+            )}" style="width:100px" />
+          </div>
+        </div>
+        <div class="set-ctl-row" style="align-items:flex-start">
+          <div class="set-l"><b>${esc(t("set.stash_blacklist"))}</b><span>${esc(t("set.stash_blacklist.desc"))}</span></div>
+          <div class="set-form" style="flex-direction:column;align-items:stretch;gap:6px">
+            <textarea class="set-in" id="stashBlacklist" rows="4" spellcheck="false" style="resize:vertical">${esc(
+              (st.blacklist || []).join("\n")
+            )}</textarea>
+            <button class="chip" data-act="stash-save" style="align-self:flex-end">${esc(t("set.stash_save"))}</button>
           </div>
         </div>
       </div>
@@ -482,6 +569,17 @@
   }
 
   function pageAbout() {
+    const ups = cfg().updates || {};
+    const ur = updateState.res;
+    const updMsg = updateState.text
+      ? `<div class="set-hint" style="color:${updateState.ok === false ? "var(--st-err, #e0433a)" : "var(--t2)"}">${esc(
+          updateState.text
+        )}</div>`
+      : "";
+    const notes =
+      ur && ur.has_update && ur.notes
+        ? `<div class="set-hint">${esc(String(ur.latest || "") + "：" + String(ur.notes || ""))}</div>`
+        : "";
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.about"))}</div>
       <div class="pw-about">
@@ -495,6 +593,28 @@
       <div class="set-card">
         ${row(t("set.about.version"), "", `<span class="set-val">v0.3.0 · Release</span>`)}
         ${row(t("set.about.config"), "", `<span class="set-val">${esc(cfgPath || "—")}</span>`)}
+        ${row(
+          "更新源（manifest JSON）",
+          "填静态 manifest 地址后可检查更新并一键下载校验、静默安装；留空则只保留入口",
+          `<div class="set-form" style="flex:1 1 260px"><input class="set-in grow" id="updUrl" data-change="update-url" placeholder="https://…/atoll-update.json" value="${esc(
+            ups.manifest_url || ""
+          )}" /></div>`
+        )}
+        ${row(
+          "版本检查与一键更新",
+          "当前 v0.3.0；更新包含 sha256 校验，安装包静默安装后 Atoll 自动退出以完成替换",
+          `<div class="set-form"><button class="chip" data-act="update-check" ${updateState.busy ? "disabled" : ""}>${
+            updateState.busy ? "检查中…" : "检查更新"
+          }</button><button class="chip" data-act="update-apply" ${
+            updateState.busy || !(ur && ur.has_update) ? "disabled" : ""
+          }>一键更新${ur && ur.has_update ? " v" + esc(ur.latest) : ""}</button></div>`
+        )}
+        ${updMsg}${notes}
+        ${row(
+          "首次启动引导",
+          "重新打开 Onboarding：扫描已装 Agent、选城市与停靠边、一键开自启",
+          `<button class="chip" data-act="onboarding-open">重新打开引导</button>`
+        )}
         <div class="set-ctl-row">
           <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.about.preview"))}</b><span>${esc(
             t("set.about.preview.desc")
@@ -737,19 +857,49 @@
       } catch (e) {
         testState = { busy: false, ok: false, text: String(e && e.message ? e.message : e) };
       }
+      await loadWxQuota();
       return renderPage();
     }
     if (name === "wx-refresh") {
-      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
-      return toast(isEn() ? "Refreshing weather…" : "已让天气模块刷新");
+      try {
+        const msg = await I.invoke("weather_refresh");
+        await loadWxQuota();
+        await renderPage();
+        return toast(String(msg || (isEn() ? "Weather refresh requested" : "已让天气模块刷新")));
+      } catch (e) {
+        return toast(String(e && e.message ? e.message : e));
+      }
     }
     if (name === "hotkeys-save") {
       const clipKey = readVal("clipHotkey");
       const searchKey = readVal("searchHotkey");
+      const stashKey = readVal("stashHotkey");
       if (!validHotkey(clipKey)) return toast(`${isEn() ? "Bad screenshot hotkey: " : "截图热键写法不对："}${clipKey || "(空)"}`);
       if (!validHotkey(searchKey)) return toast(`${isEn() ? "Bad search hotkey: " : "搜索热键写法不对："}${searchKey || "(空)"}`);
-      await savePatch({ clip: { ...clips(), hotkey: clipKey }, search: { ...searchs(), hotkey: searchKey } });
+      if (!validHotkey(stashKey)) return toast(`${isEn() ? "Bad clipboard hotkey: " : "中转站浮层热键写法不对："}${stashKey || "(空)"}`);
+      await savePatch({
+        clip: { ...clips(), hotkey: clipKey },
+        search: { ...searchs(), hotkey: searchKey },
+        stash: { ...DEF_STASH, ...stashc(), hotkey: stashKey },
+      });
       toast(isEn() ? "Hotkeys re-registered" : "热键已重新注册");
+      return renderPage();
+    }
+    if (name === "stash-auto") {
+      await savePatch({ stash: { ...DEF_STASH, ...stashc(), auto_capture: d.val === "1" } });
+      return renderPage();
+    }
+    if (name === "stash-save") {
+      const mi = parseInt(readVal("stashMaxItems"), 10);
+      const md = parseInt(readVal("stashMaxDays"), 10);
+      const max_items = Number.isFinite(mi) ? Math.min(2000, Math.max(10, mi)) : 200;
+      const max_days = Number.isFinite(md) ? Math.min(365, Math.max(1, md)) : 30;
+      const bl = String(readVal("stashBlacklist") || "")
+        .split(/[\n,;，；]+/)
+        .map((s) => s.trim().replace(/\.exe$/i, ""))
+        .filter(Boolean);
+      await savePatch({ stash: { ...DEF_STASH, ...stashc(), max_items, max_days, blacklist: bl } });
+      toast(isEn() ? "Clipboard policy saved" : "中转站策略已保存");
       return renderPage();
     }
     if (name === "tr-route") {
@@ -766,6 +916,50 @@
       await savePatch({ clip: { ...clips(), gw_base: base } });
       toast(isEn() ? "Gateway URL saved" : "网关地址已保存");
       return renderPage();
+    }
+    if (name === "update-check") {
+      updateState = { busy: true, text: "正在检查更新…", ok: null, res: null };
+      renderPage();
+      try {
+        const r = await I.invoke("update_check", { url: readVal("updUrl") });
+        updateState = {
+          busy: false,
+          ok: true,
+          res: r,
+          text: r.has_update
+            ? `发现新版本 v${r.latest}（当前 v${r.current}），可点「一键更新」`
+            : `已是最新版本 v${r.current}（清单版本 v${r.latest}）`,
+        };
+      } catch (e) {
+        updateState = { busy: false, ok: false, res: null, text: String(e && e.message ? e.message : e) };
+      }
+      return renderPage();
+    }
+    if (name === "update-apply") {
+      if (!(updateState.res && updateState.res.has_update)) return toast("先点「检查更新」");
+      updateState = { ...updateState, busy: true, text: "正在下载并校验安装包…" };
+      renderPage();
+      try {
+        const msg = await I.invoke("update_apply", { url: readVal("updUrl") });
+        updateState = { busy: false, ok: true, text: String(msg || "已开始更新"), res: updateState.res };
+        toast(String(msg || "已开始更新"));
+      } catch (e) {
+        updateState = {
+          busy: false,
+          ok: false,
+          res: updateState.res,
+          text: String(e && e.message ? e.message : e),
+        };
+      }
+      return renderPage();
+    }
+    if (name === "onboarding-open") {
+      try {
+        await I.invoke("onboarding_open");
+      } catch (e) {
+        toast(`打开引导失败：${e}`);
+      }
+      return;
     }
     if (name === "zen-key-save") {
       const key = readVal("zenKey");
@@ -791,8 +985,9 @@
       return;
     }
     if (key === "lat-input" || key === "lon-input") return;
-    if (key === "qw-kid" || key === "qw-sub" || key === "qw-host") {
-      const field = key === "qw-kid" ? "kid" : key === "qw-sub" ? "sub" : "host";
+    if (key === "qw-dev" || key === "qw-kid" || key === "qw-sub" || key === "qw-host") {
+      const field =
+        key === "qw-dev" ? "developer_id" : key === "qw-kid" ? "kid" : key === "qw-sub" ? "sub" : "host";
       await savePatch({ weather: { qweather: { ...q, [field]: String(val || "").trim() } } });
       I.invoke("refresh_module", { id: "weather" }).catch(() => {});
       return toast(savedMsg());
@@ -800,6 +995,14 @@
     if (key === "gw-model") {
       await savePatch({ clip: { ...clips(), gw_model: String(val || "") } });
       return;
+    }
+    if (key === "update-url") {
+      const u = String(val || "").trim();
+      if (u && !/^https?:\/\/.+/i.test(u)) return toast("更新源要以 http:// 或 https:// 开头");
+      await savePatch({ updates: { ...(cfg().updates || {}), manifest_url: u } });
+      updateState.res = null;
+      updateState.text = "";
+      return toast(savedMsg());
     }
     if (key === "zen-model") {
       await savePatch({ clip: { ...clips(), zen_model: String(val || "").trim() } });
@@ -843,6 +1046,7 @@
     try {
       keyStatus = (await I.invoke("qweather_key_status")) || keyStatus;
     } catch (_) {}
+    await loadWxQuota();
     try {
       catalog = (await I.invoke("module_catalog")) || [];
     } catch (_) {}
@@ -869,6 +1073,7 @@
         page = nb.dataset.nav;
         renderNav();
         renderPage();
+        if (page === "weather") loadWxQuota().then(renderPage);
         return;
       }
       const btn = e.target.closest("[data-act]");

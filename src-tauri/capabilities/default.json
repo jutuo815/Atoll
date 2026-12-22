@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Atoll 默认能力：事件订阅（快照推送）、窗口自身的位置/尺寸控制；prefs 窗还要能自绘标题栏拖动；clip 框选覆盖层需要 show/hide/focus 等窗口权限",
-  "windows": ["atoll", "search", "prefs", "clip"],
+  "windows": ["atoll", "search", "prefs", "clip", "stash", "clipbar", "clippin", "onboarding"],
   "permissions": [
     "core:default",
     "core:event:default",

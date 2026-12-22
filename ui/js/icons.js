@@ -2,7 +2,7 @@
  *
  * 规则：
  *   · Agent 徽章外圈就是 Atoll 品牌 mark 本体（一圈留缺口的环 + 一颗豆）：
- *     几何沿用 `atoll_logo.svg`（viewBox 140..884），环 r=320、线宽 92、豆在右上 45°、r=72；
+ *     几何严格沿用 `atoll_logo.svg`（viewBox 140 140 744 744），环 r=320、线宽 76、豆在右上 45°、r=56；
  *   · **零缝隙贴合**：内部图标包在 `.agb-core` 里（74% 直径、正圆裁剪）；
  *   · **豆 = 状态灯，环 = 状态仪表**：
  *       在跑   → 整个环礁（环 + 豆）顺时针匀速旋转，豆常亮；内部图标静止；
@@ -15,8 +15,25 @@
  *     不再用手绘 SVG；雨量档位：rain1 小 / rain2 中 / rain3·rain4 大·暴（共用暴雨图）。
  */
 (function (I) {
-  /** Atoll 环标：环 + 豆。工作时旋转整个 svg；纤细线宽 68 + geometricPrecision 消除锯齿毛边 */
-  const MARK = `<svg class="mk" viewBox="140 140 744 744" shape-rendering="geometricPrecision" aria-hidden="true"><path class="mk-ring" d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke-width="68" stroke-linecap="round"/><circle class="mk-bean" cx="738.27" cy="285.73" r="68"/></svg>`;
+  /** 徽章为单个 SVG，严格沿用官方 atoll_logo.svg 原始坐标（viewBox 140..884）：
+   *   内部应用 Logo 裁到 r=272，环内缘 320-76/2=282，留 10 单位过渡，绝不溢出；
+   *   外圈环礁包在 <g class="mk-spin"> 里围绕 (512,512) 旋转；
+   *   SVG 内文字绝不使用 fill="currentColor"，统一走 .agb-ch 的 CSS 填充。 */
+  let badgeUid = 0;
+  const MARK_SPIN = `<g class="mk-spin"><path class="mk-ring" d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke-width="76" stroke-linecap="round"/><circle class="mk-bean" cx="738.27" cy="285.73" r="56"/></g>`;
+
+  /** 单个徽章 SVG（不含外层 span）：row = { app, letter, icon } */
+  const agentSvg = (row) => {
+    const cid = `agb-c${++badgeUid}`;
+    const icon = row && row.icon;
+    const letter = I.esc(
+      (row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?"
+    );
+    const inner = icon
+      ? `<image href="${icon}" x="240" y="240" width="544" height="544" preserveAspectRatio="xMidYMid slice" clip-path="url(#${cid})"/>`
+      : `<text class="agb-ch" x="512" y="518" font-size="280" text-anchor="middle" dominant-baseline="central">${letter}</text>`;
+    return `<svg class="agb-svg" viewBox="140 140 744 744" shape-rendering="geometricPrecision" aria-hidden="true"><defs><clipPath id="${cid}"><circle cx="512" cy="512" r="272"/></clipPath></defs>${inner}${MARK_SPIN}</svg>`;
+  };
 
   const ICON = {
     clock: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>`,
@@ -31,8 +48,6 @@
     tray: `<svg viewBox="0 0 24 24"><path d="M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/></svg>`,
     clip: `<svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9h6v6H9z"/></svg>`,
     user: `<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>`,
-    /** 「我自己」：豆包的头像；外面的环和豆由徽章自己套 */
-    me: `<img class="av" src="assets/doubao-avatar.png" alt="">`,
     warn: `<svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.2h.01"/></svg>`,
     retry: `<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>`,
     gear: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>`,
@@ -45,14 +60,8 @@
   const agentBadge = (row) => {
     const state = (row && row.state) || "";
     const off = row && row.running === false ? " off" : "";
-    if (row && row.self) {
-      return `<span class="badge agent self has-icon ${state}${off}"><span class="agb-core">${ICON.me}</span>${MARK}</span>`;
-    }
-    const inner = row && row.icon
-      ? `<img src="${row.icon}" alt="">`
-      : `<span class="ch">${I.esc((row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?")}</span>`;
-    const cls = `badge agent ${state}${off}${row && row.icon ? " has-icon" : ""}`;
-    return `<span class="${cls}"><span class="agb-core">${inner}</span>${MARK}</span>`;
+    const cls = `badge agent${state ? " " + state : ""}${off}${row && row.icon ? " has-icon" : ""}`;
+    return `<span class="${cls}">${agentSvg(row)}</span>`;
   };
 
   /* ── 天气专用：高清 PNG 资产（ui/assets/weather/，透明底 256px）──────────────
@@ -77,5 +86,5 @@
   I.wx = WX;
   I.badge = badge;
   I.agentBadge = agentBadge;
-  I.mark = MARK;
+  I.agentSvg = agentSvg;
 })(window.Atoll);

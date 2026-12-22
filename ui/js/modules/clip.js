@@ -9,7 +9,9 @@
   const S = {
     thumbs: new Map(), // name -> data URL
     trans: new Map(), // name -> { ok, text, copied }
+    ocr: new Map(), // name -> 系统 OCR 认出来的文字
     busy: new Set(), // 正在翻译的 name
+    oding: new Set(), // 正在识图的 name
   };
 
   function kb(n) {
@@ -101,7 +103,7 @@
     render: ({ data }) => {
       const d = data || {};
       const shots = d.shots || [];
-      const hot = d.hotkey || "Alt+`";
+      const hot = d.hotkey || "Alt+Shift+S";
 
       const btn = `<button class="sh-new" data-shot-new title="框选一块区域（${I.esc(hot)}）">
         <b>截一张</b><span>${I.esc(hot)}</span></button>`;
@@ -126,6 +128,10 @@
                 }`
               : `<span class="sh-tr-e">${I.esc(tr.text)}</span>`
             : "";
+          const ocrText = S.ocr.get(s.name) || s.ocr || "";
+          const ocrHtml = ocrText
+            ? `<div class="sh-ocr" title="系统 OCR 认出的文字（已存索引，本地搜索能搜到）">${I.esc(ocrText)}</div>`
+            : "";
           return `<div class="sh-row" data-shot-row="${I.esc(s.name)}">
             <div class="sh-thumb" data-shot-open="${I.esc(s.name)}" title="点一下打开大图"><img data-thumb="${I.esc(
               s.name
@@ -136,20 +142,25 @@
                 <span class="sh-meta">${I.esc(kb(s.bytes))} · ${I.esc(ago(s.at_ms))}</span>
               </div>
               <div class="sh-tr">${trHtml}</div>
+              ${ocrHtml}
             </div>
             <div class="sh-acts">
               <button class="sh-act" data-shot-open="${I.esc(s.name)}" title="用系统看图程序打开">打开</button>
               <button class="sh-act" data-shot-copy="${I.esc(s.name)}" title="再复制一次到剪贴板">复制</button>
+              <button class="sh-act ocr" data-shot-ocr="${I.esc(s.name)}" title="用 Windows 自带 OCR 提取图里的文字（已存索引，搜索能搜到）">${
+                S.oding.has(s.name) ? "识别中…" : "识图"
+              }</button>
               <button class="sh-act tr" data-shot-tr="${I.esc(s.name)}" title="${
                 d.can_translate ? `译成${I.esc(d.to || "中文")}（${I.esc(d.channel || "Magpie 网关")}）` : "这条通道还没配 key"
               }">译</button>
+              <button class="sh-act" data-shot-stash="${I.esc(s.name)}" title="再存一份到剪贴板中转站">存中转</button>
               <button class="sh-act del" data-shot-del="${I.esc(s.name)}" title="删除这张截图">删除</button>
             </div>
           </div>`;
         })
         .join("");
 
-      return `<div class="sh-top">${btn}${dirBtn}<span class="sh-count">${d.total || shots.length} 张 · 留最近 60 张</span></div>
+      return `<div class="sh-top">${btn}${dirBtn}<span class="sh-count">${d.total || shots.length} 张 · 留最近 60 张 · 截完自动识别文字</span></div>
         <div class="sh-list">${rows}</div>`;
     },
 
@@ -170,10 +181,43 @@
       root.dataset.shBound = "1";
       root.addEventListener("click", async (ev) => {
         const t = ev.target.closest(
-          "[data-shot-new],[data-shot-copy],[data-shot-tr],[data-shot-copytr],[data-shot-open],[data-shot-del],[data-shot-dir]"
+          "[data-shot-new],[data-shot-copy],[data-shot-tr],[data-shot-copytr],[data-shot-open],[data-shot-del],[data-shot-dir],[data-shot-ocr],[data-shot-stash]"
         );
         if (!t) return;
         ev.stopPropagation();
+        if (t.dataset.shotOcr) {
+          const name = t.dataset.shotOcr;
+          if (S.oding.has(name)) return;
+          S.oding.add(name);
+          t.disabled = true;
+          t.textContent = "识别中…";
+          try {
+            const text = await I.invoke("clip_ocr", { name });
+            S.ocr.set(name, text);
+            toast("认出来了 · 已在本地搜索里可搜");
+            I.store.refresh("clip");
+          } catch (e) {
+            toast(`没认出来：${e}`);
+          } finally {
+            S.oding.delete(name);
+            t.disabled = false;
+            t.textContent = "识图";
+          }
+          return;
+        }
+        if (t.dataset.shotStash) {
+          t.disabled = true;
+          try {
+            const msg = await I.invoke("clip_to_stash", { name: t.dataset.shotStash });
+            toast(`${msg} · 按 Alt+V 查看`);
+            I.store.refresh("tray");
+          } catch (e) {
+            toast(`没存进去：${e}`);
+          } finally {
+            t.disabled = false;
+          }
+          return;
+        }
         if (t.dataset.shotDir !== undefined) {
           try {
             await I.invoke("clip_open_dir");

@@ -1,4 +1,7 @@
 target/
+
+# 打包产物（安装包 sha256 更新清单等，不入源码库）
+dist/
 _edgeprofile/
 *.log
 *.tmp

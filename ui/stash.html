@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+  <head>
+    <meta charset="utf-8" />
+    <title>Atoll 中转站</title>
+    <link rel="stylesheet" href="css/themes.css" />
+    <link rel="stylesheet" href="css/stash.css" />
+  </head>
+  <body>
+    <!-- 可激活的浮层（Alt+V）：数字键 1–9 直接取前 9 条，也可以打字搜 -->
+    <div class="t">
+      <div class="t-top" data-tauri-drag-region>
+        <span class="t-ico" data-tauri-drag-region>
+          <svg viewBox="0 0 24 24">
+            <rect x="7" y="4" width="10" height="15" rx="2" />
+            <path d="M9.5 4.5V3h5v1.5M10 9h4M10 12.5h4" />
+          </svg>
+        </span>
+        <input
+          id="q"
+          class="t-in"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="搜索剪贴板历史（留空时按 1–9 直接取前 9 条）"
+        />
+        <span class="t-count" id="count" data-tauri-drag-region></span>
+        <button class="t-x" id="close" title="关闭（Esc）" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+
+      <div class="t-body">
+        <div class="t-list" id="list"></div>
+        <aside class="t-side" id="side"></aside>
+      </div>
+
+      <div class="t-foot">
+        <span class="t-keys">
+          <b>1–9</b> 直接取 · <b>↑↓</b> 选 · <b>↵</b> 复制 · <b>Esc</b> 关
+        </span>
+        <span class="t-note">文字 / 图片 / 文件都能取回剪贴板 · 只存在本机</span>
+      </div>
+    </div>
+    <script src="js/stash.js"></script>
+  </body>
+</html>

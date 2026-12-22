@@ -195,6 +195,25 @@ body {
   stroke-linejoin: round;
 }
 
+/* 应用 / 中转 / 截图 这类非文件结果：中文两字小标 */
+.s-ext.k-app {
+  color: var(--st-run);
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+.s-ext.k-clip {
+  color: var(--st-wait);
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+.s-ext.k-shot {
+  color: var(--t1);
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
 .s-main {
   flex: 1 1 auto;
   min-width: 0;

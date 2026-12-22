@@ -6,13 +6,16 @@
 // prefs（设置）已从后台轮询模块下线：设置页只存在于托盘打开的独立窗口
 // （ui/prefs.html + prefs.js），岛的长条/面板里不再有这一页，也不再为它每 3s 读一次 config.json。
 
+pub mod agentbridge;
 pub mod agents;
 pub mod calendar;
 pub mod clip;
+pub mod onboarding;
 pub mod clipboard;
 pub mod demo;
 pub mod quota;
 pub mod search;
+pub mod stash;
 pub mod todo;
 pub mod weather;
 
@@ -30,7 +33,7 @@ pub fn build(cfg: CfgHandle) -> Vec<Arc<dyn Module>> {
         Arc::from(quota::module(cfg.clone())),
         Arc::from(weather::module(cfg.clone())),
         Arc::from(search::module()),
-        Arc::from(clipboard::module()),
+        Arc::from(clipboard::module(cfg.clone())),
         Arc::from(clip::module(cfg)),
         Arc::from(demo::module()),
     ]

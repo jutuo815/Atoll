@@ -1,0 +1,744 @@
+// 剪贴板中转站（模块 id 仍是 "tray"）的持久化层
+//
+// 方案 §3.3：文字 / 图片 / 文件都能暂放；条目存岛自己的 SQLite（%APPDATA%\atoll\stash\stash.db），
+// 图片和文件在 stash\files 里存副本（原文件删了中转站还在）。默认保留 200 条 / 30 天，可调；
+// 钉住的条目不参与清理；敏感内容（密码管理器打「别记我」标记的）在 clipboard.rs 那一层就跳过。
+//
+// 这里只管存取，不碰系统剪贴板（放回剪贴板在 clipboard.rs 的 sys::set_*）。
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::engine::clock;
+use crate::engine::paths;
+
+pub struct StashStore {
+    conn: Connection,
+    pub dir: PathBuf,
+}
+
+fn now_ms() -> i64 {
+    clock::unix_ms()
+}
+
+/// 文件名里只留安全字符（中文保留），其余换成下划线
+fn safe_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric()
+            || matches!(c, '.' | '-' | '_' | ' ')
+            || ('\u{4e00}'..='\u{9fff}').contains(&c)
+        {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    let out = out.trim().trim_matches('.').to_string();
+    if out.is_empty() {
+        "file".into()
+    } else {
+        out.chars().take(80).collect()
+    }
+}
+
+/// 文本预览：换行压成空格，截到 90 字
+pub fn preview_of(s: &str) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let mut out: String = flat.trim().chars().take(90).collect();
+    if flat.trim().chars().count() > 90 {
+        out.push('…');
+    }
+    out
+}
+
+fn ago_text(ms: i64) -> String {
+    let d = now_ms() - ms;
+    if d < 60_000 {
+        "刚刚".into()
+    } else if d < 3_600_000 {
+        format!("{} 分钟前", d / 60_000)
+    } else if d < 86_400_000 {
+        format!("{} 小时前", d / 3_600_000)
+    } else {
+        format!("{} 天前", d / 86_400_000)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FileMeta {
+    pub name: String,
+    pub stored: String,
+    pub size: u64,
+    pub orig: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImageMeta {
+    pub file: String,
+    pub w: u32,
+    pub h: u32,
+}
+
+fn parse_meta(meta: &str) -> (Vec<FileMeta>, Option<ImageMeta>) {
+    let Ok(v) = serde_json::from_str::<Value>(meta) else {
+        return (Vec::new(), None);
+    };
+    let files = v["files"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|f| FileMeta {
+                    name: f["name"].as_str().unwrap_or("").to_string(),
+                    stored: f["stored"].as_str().unwrap_or("").to_string(),
+                    size: f["size"].as_u64().unwrap_or(0),
+                    orig: f["orig"].as_str().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let image = v.get("image").and_then(|im| {
+        if im.is_object() {
+            Some(ImageMeta {
+                file: im["file"].as_str().unwrap_or("").to_string(),
+                w: im["w"].as_u64().unwrap_or(0) as u32,
+                h: im["h"].as_u64().unwrap_or(0) as u32,
+            })
+        } else {
+            None
+        }
+    });
+    (files, image)
+}
+
+impl StashStore {
+    pub fn open() -> Result<Self, String> {
+        Self::open_in(&paths::stash_dir())
+    }
+
+    pub fn open_in(dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(dir.join("files")).map_err(|e| format!("建中转站目录失败：{e}"))?;
+        let conn = Connection::open(dir.join("stash.db")).map_err(|e| format!("打开中转站库失败：{e}"))?;
+        let _ = conn.busy_timeout(Duration::from_millis(600));
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS items (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               kind TEXT NOT NULL,
+               body TEXT NOT NULL DEFAULT '',
+               preview TEXT NOT NULL DEFAULT '',
+               source TEXT NOT NULL DEFAULT '',
+               created_at INTEGER NOT NULL,
+               pinned INTEGER NOT NULL DEFAULT 0,
+               meta TEXT NOT NULL DEFAULT '{}',
+               ocr TEXT NOT NULL DEFAULT ''
+             );
+             CREATE INDEX IF NOT EXISTS idx_items_time ON items(created_at DESC);
+             CREATE TABLE IF NOT EXISTS shot_ocr (
+               name TEXT PRIMARY KEY,
+               text TEXT NOT NULL,
+               at INTEGER NOT NULL
+             );",
+        )
+        .map_err(|e| format!("初始化中转站库失败：{e}"))?;
+        Ok(Self {
+            conn,
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    fn files_dir(&self) -> PathBuf {
+        self.dir.join("files")
+    }
+
+    // ── 写入 ───────────────────────────────────────────────
+
+    pub fn insert_text(&self, text: &str, source: &str) -> Result<i64, String> {
+        let preview = preview_of(text);
+        self.conn
+            .execute(
+                "INSERT INTO items(kind, body, preview, source, created_at, meta) VALUES('text', ?1, ?2, ?3, ?4, '{}')",
+                params![text, preview, source, now_ms()],
+            )
+            .map_err(|e| format!("写入中转站失败：{e}"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn insert_image_png(&self, png: &[u8], w: u32, h: u32, source: &str) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "INSERT INTO items(kind, preview, source, created_at, meta) VALUES('image', '一张图片', ?1, ?2, '{}')",
+                params![source, now_ms()],
+            )
+            .map_err(|e| format!("写入中转站失败：{e}"))?;
+        let id = self.conn.last_insert_rowid();
+        let file = format!("{id}.png");
+        let path = self.files_dir().join(&file);
+        std::fs::write(&path, png).map_err(|e| format!("保存图片副本失败：{e}"))?;
+        let meta = json!({ "image": { "file": file, "w": w, "h": h } }).to_string();
+        self.conn
+            .execute("UPDATE items SET meta = ?1 WHERE id = ?2", params![meta, id])
+            .map_err(|e| format!("更新图片条目失败：{e}"))?;
+        Ok(id)
+    }
+
+    /// 把一批路径存成中转站里的一个「文件」条目（副本进 stash\files）
+    pub fn insert_files(&self, paths: &[String], source: &str) -> Result<i64, String> {
+        let existing: Vec<&String> = paths
+            .iter()
+            .filter(|p| std::path::Path::new(p).is_file())
+            .take(20)
+            .collect();
+        if existing.is_empty() {
+            return Err("没有可存入的文件（文件夹或路径不存在）".into());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO items(kind, preview, source, created_at, meta) VALUES('files', ?, ?, ?, '{}')",
+                params!["文件", source, now_ms()],
+            )
+            .map_err(|e| format!("写入中转站失败：{e}"))?;
+        let id = self.conn.last_insert_rowid();
+        let mut metas: Vec<Value> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for (i, p) in existing.iter().enumerate() {
+            let src = std::path::Path::new(p.as_str());
+            let name = src
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| format!("file{}", i + 1));
+            let stored_name = format!("{}_{}_{}", id, i + 1, safe_name(&name));
+            let dst = self.files_dir().join(&stored_name);
+            match std::fs::copy(src, &dst) {
+                Ok(size) => {
+                    names.push(name.clone());
+                    metas.push(json!({
+                        "name": name,
+                        "stored": stored_name,
+                        "size": size,
+                        "orig": p,
+                    }));
+                }
+                Err(_) => continue,
+            }
+        }
+        if metas.is_empty() {
+            let _ = self.delete(id);
+            return Err("文件都复制失败（可能被占用或没权限）".into());
+        }
+        let preview = if names.len() > 1 {
+            format!("{} 等 {} 个文件", names[0], names.len())
+        } else {
+            names[0].clone()
+        };
+        let meta = json!({ "files": metas }).to_string();
+        self.conn
+            .execute(
+                "UPDATE items SET preview = ?1, meta = ?2 WHERE id = ?3",
+                params![preview, meta, id],
+            )
+            .map_err(|e| format!("更新文件条目失败：{e}"))?;
+        Ok(id)
+    }
+
+    // ── 读取 ───────────────────────────────────────────────
+
+    fn row_to_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        let id: i64 = r.get(0)?;
+        let kind: String = r.get(1)?;
+        let preview: String = r.get(2)?;
+        let source: String = r.get(3)?;
+        let created_at: i64 = r.get(4)?;
+        let pinned: i64 = r.get(5)?;
+        let meta: String = r.get(6)?;
+        let ocr: String = r.get(7)?;
+        let chars: usize = r.get::<_, Option<i64>>(8)?.unwrap_or(0) as usize;
+        let (files, image) = parse_meta(&meta);
+        let size: u64 = files.iter().map(|f| f.size).sum();
+        let image_file = image.as_ref().map(|im| im.file.clone());
+        Ok(json!({
+            "id": id,
+            "kind": kind,
+            "preview": preview,
+            "source": source,
+            "at": created_at,
+            "ago": ago_text(created_at),
+            "pinned": pinned != 0,
+            "chars": chars,
+            "files": files.len(),
+            "file_names": files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+            "size": size,
+            "image": image.as_ref().map(|im| json!({ "w": im.w, "h": im.h })),
+            "has_thumb": image_file.is_some(),
+            "ocr": if ocr.is_empty() { Value::Null } else { Value::String(ocr) },
+        }))
+    }
+
+    pub fn list(&self, limit: usize, query: &str) -> Vec<Value> {
+        let q = query.trim();
+        let like = format!("%{}%", q);
+        let mut stmt = match self.conn.prepare(
+            "SELECT id, kind, preview, source, created_at, pinned, meta, ocr, length(body)
+             FROM items
+             WHERE ?1 = '' OR preview LIKE ?2 OR body LIKE ?2 OR ocr LIKE ?2 OR source LIKE ?2
+             ORDER BY pinned DESC, created_at DESC, id DESC
+             LIMIT ?3",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map(params![q, like, limit as i64], Self::row_to_json);
+        rows.map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
+    pub fn count(&self) -> (usize, usize) {
+        let total: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+            .unwrap_or(0);
+        let pinned: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM items WHERE pinned != 0", [], |r| r.get(0))
+            .unwrap_or(0);
+        (total as usize, pinned as usize)
+    }
+
+    pub fn get(&self, id: i64) -> Option<Value> {
+        self.conn
+            .query_row(
+                "SELECT id, kind, body, preview, source, created_at, pinned, meta, ocr FROM items WHERE id = ?1",
+                params![id],
+                |r| {
+                    let body: String = r.get(2)?;
+                    let kind: String = r.get(1)?;
+                    let meta: String = r.get(7)?;
+                    let ocr: String = r.get(8)?;
+                    let (files, image) = parse_meta(&meta);
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "kind": kind,
+                        "body": body,
+                        "preview": r.get::<_, String>(3)?,
+                        "source": r.get::<_, String>(4)?,
+                        "at": r.get::<_, i64>(5)?,
+                        "pinned": r.get::<_, i64>(6)? != 0,
+                        "files": files.iter().map(|f| json!({"name": f.name, "stored": f.stored, "orig": f.orig})).collect::<Vec<_>>(),
+                        "image": image.map(|im| json!({"file": im.file, "w": im.w, "h": im.h})),
+                        "ocr": ocr,
+                    }))
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// 某条图片条目的 PNG 绝对路径
+    pub fn image_path(&self, id: i64) -> Option<PathBuf> {
+        let v = self.get(id)?;
+        let file = v["image"]["file"].as_str()?.to_string();
+        if file.is_empty() || file.contains("..") || file.contains('/') || file.contains('\\') {
+            return None;
+        }
+        Some(self.files_dir().join(file))
+    }
+
+    /// 文件条目的副本路径列表
+    pub fn stored_files(&self, id: i64) -> Vec<PathBuf> {
+        let Some(v) = self.get(id) else {
+            return Vec::new();
+        };
+        v["files"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| f["stored"].as_str())
+                    .filter(|s| !s.is_empty() && !s.contains("..") && !s.contains('/') && !s.contains('\\'))
+                    .map(|s| self.files_dir().join(s))
+                    .filter(|p| p.is_file())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 给中转站浮层 / 搜索用：按 query 过滤（最多 limit 条）
+    pub fn find(&self, q: &str, limit: usize) -> Vec<Value> {
+        self.list(limit, q)
+    }
+
+    // ── 修改 ───────────────────────────────────────────────
+
+    pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<(), String> {
+        let n = self
+            .conn
+            .execute("UPDATE items SET pinned = ?1 WHERE id = ?2", params![pinned as i64, id])
+            .map_err(|e| format!("改钉住状态失败：{e}"))?;
+        if n == 0 {
+            return Err("这条已经不在了".into());
+        }
+        Ok(())
+    }
+
+    fn remove_files_of(&self, id: i64) {
+        if let Some(v) = self.get(id) {
+            if let Some(f) = v["image"]["file"].as_str() {
+                if !f.is_empty() {
+                    let _ = std::fs::remove_file(self.files_dir().join(f));
+                }
+            }
+            if let Some(arr) = v["files"].as_array() {
+                for f in arr {
+                    if let Some(s) = f["stored"].as_str() {
+                        let _ = std::fs::remove_file(self.files_dir().join(s));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn delete(&self, id: i64) -> Result<(), String> {
+        self.remove_files_of(id);
+        self.conn
+            .execute("DELETE FROM items WHERE id = ?1", params![id])
+            .map_err(|e| format!("删除失败：{e}"))?;
+        Ok(())
+    }
+
+    /// 清空：`keep_pinned` = 保留钉住的
+    pub fn clear(&self, keep_pinned: bool) -> Result<usize, String> {
+        let ids: Vec<i64> = {
+            let sql = if keep_pinned {
+                "SELECT id FROM items WHERE pinned = 0"
+            } else {
+                "SELECT id FROM items"
+            };
+            let mut stmt = self.conn.prepare(sql).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+            rows.flatten().collect()
+        };
+        for id in &ids {
+            self.remove_files_of(*id);
+        }
+        if keep_pinned {
+            self.conn
+                .execute("DELETE FROM items WHERE pinned = 0", [])
+                .map_err(|e| format!("清空失败：{e}"))?;
+        } else {
+            self.conn
+                .execute("DELETE FROM items", [])
+                .map_err(|e| format!("清空失败：{e}"))?;
+        }
+        Ok(ids.len())
+    }
+
+    /// 保留策略：钉住的不动；非钉住的按条数 / 天数清理
+    pub fn prune(&self, max_items: u32, max_days: u32) {
+        let cutoff = now_ms() - (max_days.max(1) as i64) * 86_400_000;
+        let mut ids: Vec<i64> = Vec::new();
+        {
+            // 超过 max_days 的
+            if let Ok(mut stmt) = self
+                .conn
+                .prepare("SELECT id FROM items WHERE pinned = 0 AND created_at < ?1")
+            {
+                if let Ok(rows) = stmt.query_map(params![cutoff], |r| r.get::<_, i64>(0)) {
+                    ids.extend(rows.flatten());
+                }
+            }
+            // 剩余的非钉住条目里，超出 max_items 的（按时间倒序）
+            let max = max_items.max(1) as i64;
+            if let Ok(mut stmt) = self.conn.prepare(
+                "SELECT id FROM items WHERE pinned = 0 ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?1",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![max], |r| r.get::<_, i64>(0)) {
+                    ids.extend(rows.flatten());
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let _ = self.delete(id);
+        }
+    }
+
+    // ── 截图 OCR 文本索引（给本地搜索搜）────────────────────
+
+    pub fn shot_ocr_put(&self, name: &str, text: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO shot_ocr(name, text, at) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(name) DO UPDATE SET text = excluded.text, at = excluded.at",
+                params![name, text, now_ms()],
+            )
+            .map_err(|e| format!("存截图文字失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn shot_ocr_get(&self, name: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT text FROM shot_ocr WHERE name = ?1", params![name], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn shot_ocr_find(&self, q: &str, limit: usize) -> Vec<Value> {
+        let q = q.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let like = format!("%{}%", q);
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT name, text, at FROM shot_ocr WHERE text LIKE ?1 ORDER BY at DESC LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![like, limit as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            }) {
+                for (name, text, at) in rows.flatten() {
+                    let full = paths::shots_dir().join(&name);
+                    if !full.is_file() {
+                        continue;
+                    }
+                    out.push(json!({
+                        "name": name,
+                        "text": preview_of(&text),
+                        "at": at,
+                        "path": full.display().to_string(),
+                    }));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 命令层：开一个临时连接做一件事（SQLite WAL 允许多连接并发读写）
+pub fn with_store<T>(f: impl FnOnce(&StashStore) -> Result<T, String>) -> Result<T, String> {
+    let s = StashStore::open()?;
+    f(&s)
+}
+
+impl StashStore {
+    pub fn set_ocr(&self, id: i64, text: &str) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE items SET ocr = ?1 WHERE id = ?2", params![text, id])
+            .map_err(|e| format!("存识别文字失败：{e}"))?;
+        Ok(())
+    }
+}
+
+/// 对某条图片条目做 OCR（Windows.Media.Ocr），结果写回条目并返回
+pub fn ocr_item(id: i64) -> Result<String, String> {
+    let store = StashStore::open()?;
+    let item = store.get(id).ok_or_else(|| "这条已经不在了".to_string())?;
+    if item["kind"] != "image" {
+        return Err("只有图片条目能识别文字".into());
+    }
+    let path = store.image_path(id).ok_or_else(|| "图片副本不在了".to_string())?;
+    let text = crate::engine::ocr::recognize_file(&path)?;
+    store.set_ocr(id, &text)?;
+    Ok(text)
+}
+
+/// 用系统默认程序打开某条图片条目（看大图）
+pub fn open_image(id: i64) -> Result<String, String> {
+    let store = StashStore::open()?;
+    let path = store.image_path(id).ok_or_else(|| "图片副本不在了".to_string())?;
+    if !path.is_file() {
+        return Err("图片副本不在了".into());
+    }
+    crate::modules::clip::open_path(&path)
+}
+
+/// 把一张截图（shots 目录里的文件名）另存进中转站
+pub fn add_shot(name: &str) -> Result<i64, String> {
+    if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
+        return Err("文件名不合法".into());
+    }
+    let path = paths::shots_dir().join(name);
+    let bytes = std::fs::read(&path).map_err(|_| "这张截图已经不在了".to_string())?;
+    let (_, w, h) = crate::engine::shot::png_to_rgba(&bytes)?;
+    let store = StashStore::open()?;
+    store.insert_image_png(&bytes, w, h, "截图")
+}
+
+/// 截图 OCR 的结果存进索引（供本地搜索用）；返回识别文字
+pub fn ocr_shot(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
+        return Err("文件名不合法".into());
+    }
+    let path = paths::shots_dir().join(name);
+    let text = crate::engine::ocr::recognize_file(&path)?;
+    let store = StashStore::open()?;
+    store.shot_ocr_put(name, &text)?;
+    Ok(text)
+}
+
+/// 后台线程里给刚截的图跑一次 OCR（失败就算了，不打扰）
+pub fn ocr_shot_quiet(name: String) {
+    if let Ok(path) = {
+        let p = paths::shots_dir().join(&name);
+        if p.is_file() {
+            Ok(p)
+        } else {
+            Err(())
+        }
+    } {
+        if let Ok(text) = crate::engine::ocr::recognize_file(&path) {
+            if let Ok(store) = StashStore::open() {
+                let _ = store.shot_ocr_put(&name, &text);
+            }
+        }
+    }
+}
+
+/// 打开/前置中转站浮层（Alt+V）：列表 + 搜索 + 数字键取前 9 条
+pub fn open(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+    if let Some(win) = app.get_webview_window("stash") {
+        win.show().map_err(|e| e.to_string())?;
+        let _ = win.set_focus();
+        let _ = win.emit("atoll://stash-refresh", ());
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(app, "stash", WebviewUrl::App("stash.html".into()))
+        .title("Atoll 中转站")
+        .inner_size(760.0, 500.0)
+        .min_inner_size(560.0, 320.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .visible(false)
+        .focused(true)
+        .build()
+        .map_err(|e| format!("建中转站浮层失败：{e}"))?;
+
+    if let Ok(Some(mon)) = win.primary_monitor() {
+        let scale = mon.scale_factor();
+        let size = mon.size().to_logical::<f64>(scale);
+        let pos = mon.position().to_logical::<f64>(scale);
+        let w = 760.0_f64.min(size.width - 40.0);
+        let x = pos.x + (size.width - w) / 2.0;
+        let _ = win.set_position(tauri::LogicalPosition::new(x, pos.y + 120.0));
+    }
+
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+pub fn close(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("stash") {
+        let _ = win.hide();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("atoll_stash_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn text_items_round_trip_and_search() {
+        let dir = temp_dir("text");
+        let s = StashStore::open_in(&dir).unwrap();
+        let id = s.insert_text("第一行\n第二行 hello", "notepad").unwrap();
+        let list = s.list(10, "");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["id"], id);
+        assert_eq!(list[0]["preview"], "第一行 第二行 hello");
+        assert_eq!(list[0]["source"], "notepad");
+        assert_eq!(s.find("HELLO", 10).len(), 1);
+        assert_eq!(s.find("不存在的词", 10).len(), 0);
+        let got = s.get(id).unwrap();
+        assert_eq!(got["body"], "第一行\n第二行 hello");
+    }
+
+    #[test]
+    fn pin_survives_prune_and_clear() {
+        let dir = temp_dir("pin");
+        let s = StashStore::open_in(&dir).unwrap();
+        let a = s.insert_text("老条目", "").unwrap();
+        let b = s.insert_text("新条目", "").unwrap();
+        let c = s.insert_text("最新条目", "").unwrap();
+        s.set_pinned(a, true).unwrap();
+        s.prune(1, 30);
+        let mut ids: Vec<i64> = s.list(10, "").iter().filter_map(|v| v["id"].as_i64()).collect();
+        ids.sort();
+        assert_eq!(ids, vec![a, c], "钉住的老条目留着；未钉住只留最新的 1 条，b 被挤掉");
+        let _ = b;
+        s.clear(true).unwrap();
+        assert_eq!(s.count().0, 1);
+        s.clear(false).unwrap();
+        assert_eq!(s.count().0, 0);
+    }
+
+    #[test]
+    fn prunes_old_items_by_days() {
+        let dir = temp_dir("days");
+        let s = StashStore::open_in(&dir).unwrap();
+        let id = s.insert_text("很久以前", "").unwrap();
+        s.conn
+            .execute("UPDATE items SET created_at = ?1 WHERE id = ?2", params![now_ms() - 40 * 86_400_000i64, id])
+            .unwrap();
+        s.prune(200, 30);
+        assert_eq!(s.count().0, 0);
+    }
+
+    #[test]
+    fn files_are_copied_and_survive_original_delete() {
+        let dir = temp_dir("files");
+        let src_dir = temp_dir("files_src");
+        let f = src_dir.join("报告.txt");
+        std::fs::write(&f, b"hello stash").unwrap();
+        let s = StashStore::open_in(&dir).unwrap();
+        let id = s.insert_files(&[f.display().to_string()], "explorer").unwrap();
+        std::fs::remove_file(&f).unwrap();
+        let stored = s.stored_files(id);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(std::fs::read(&stored[0]).unwrap(), b"hello stash");
+        assert_eq!(s.get(id).unwrap()["preview"], "报告.txt");
+    }
+
+    #[test]
+    fn image_item_saves_png_copy() {
+        let dir = temp_dir("img");
+        let s = StashStore::open_in(&dir).unwrap();
+        let png = [137u8, 80, 78, 71, 1, 2, 3];
+        let id = s.insert_image_png(&png, 10, 20, "screen").unwrap();
+        let p = s.image_path(id).unwrap();
+        assert_eq!(std::fs::read(p).unwrap(), png);
+        let v = s.get(id).unwrap();
+        assert_eq!(v["image"]["w"], 10);
+    }
+
+    #[test]
+    fn shot_ocr_is_searchable() {
+        let dir = temp_dir("ocr");
+        let s = StashStore::open_in(&dir).unwrap();
+        s.shot_ocr_put("a.png", "今天下午三点开会").unwrap();
+        assert_eq!(s.shot_ocr_get("a.png").unwrap(), "今天下午三点开会");
+        // 文件不在 shots 目录时搜索会跳过（避免返回点不开的结果）
+        assert!(s.shot_ocr_find("开会", 5).is_empty());
+    }
+}

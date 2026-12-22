@@ -22,7 +22,7 @@ use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
 use crate::engine::config::{normalize_edge, Config};
 use crate::engine::module::{CatalogItem, Registry};
 use crate::engine::snapshot::{Snapshot, Store};
-use crate::engine::window_pos::{anchor_for, clamp_origin, dock_position, pick_edge, Work};
+use crate::engine::window_pos::{dock_position, rail_position, Work};
 
 struct AtollState {
     registry: Arc<Registry>,
@@ -296,12 +296,27 @@ fn set_atoll_size(
     state: State<'_, AtollState>,
     width: f64,
     height: f64,
+    edge: Option<String>,
+    anchor: Option<f64>,
 ) -> Result<RectOut, String> {
     let width = width.max(40.0);
     let height = height.max(24.0);
     window
         .set_size(LogicalSize::new(width, height))
         .map_err(|e| e.to_string())?;
+    // 拖拽切换停靠边时前端会带上临时 edge / anchor：按它们贴边落位，不读还没落盘的旧配置
+    if let Some(e) = edge {
+        let e = normalize_edge(&e);
+        let a = anchor.unwrap_or(0.5).clamp(0.0, 1.0);
+        let work = work_at_physical(&window, cursor_physical());
+        let (x, y) = dock_position(width, height, &e, a, &work);
+        window
+            .set_position(LogicalPosition::new(x, y))
+            .map_err(|err| err.to_string())?;
+        #[cfg(windows)]
+        let _ = apply_no_activate(&window);
+        return current_rect(&window, &e, a);
+    }
     let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?.clone();
     reposition_atoll_window(&window, &cfg)
 }
@@ -314,15 +329,14 @@ struct DragOut {
     anchor: f64,
 }
 
-/// 拖拽中：每帧把光标位置换算成窗口位置（夹在工作区内），并按 48px 迟滞算"松手会吸到哪条边"。
-/// 不落盘；松手时由 `snap_atoll` 落盘 + 精确吸附。
+/// 拖拽中：每一帧都走滑轨（贴着最近的一条边滑动，绝不悬空）。
+/// 光标位置 → pick_edge（带迟滞）→ 沿边归一化 anchor → dock_position → set_position。
+/// 不落盘；松手时由 `snap_atoll` 写回配置。
 #[tauri::command]
 fn drag_atoll(
     window: tauri::WebviewWindow,
     cursor_x: f64,
     cursor_y: f64,
-    grab_dx: f64,
-    grab_dy: f64,
     cur_edge: Option<String>,
 ) -> Result<DragOut, String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
@@ -331,18 +345,17 @@ fn drag_atoll(
         .map_err(|e| e.to_string())?
         .to_logical::<f64>(scale);
     let work = work_at_physical(&window, cursor_physical());
-    let (nx, ny) = clamp_origin(
-        cursor_x - grab_dx,
-        cursor_y - grab_dy,
+    let (edge, anchor, (nx, ny)) = rail_position(
         size.width,
         size.height,
+        cursor_x,
+        cursor_y,
         &work,
+        cur_edge.as_deref(),
     );
     window
         .set_position(LogicalPosition::new(nx, ny))
         .map_err(|e| e.to_string())?;
-    let edge = pick_edge(cursor_x, cursor_y, &work, cur_edge.as_deref());
-    let anchor = anchor_for(&edge, (nx, ny), size.width, size.height, &work);
     Ok(DragOut {
         x: nx,
         y: ny,
@@ -351,15 +364,13 @@ fn drag_atoll(
     })
 }
 
-/// 松手：必然吸附到最近的一条边（带迟滞），写回配置并精确贴边。
+/// 松手：与最后一帧拖拽走同一套滑轨计算，写回配置并精确贴边（不跳一下）。
 #[tauri::command]
 fn snap_atoll(
     window: tauri::WebviewWindow,
     state: State<'_, AtollState>,
     cursor_x: f64,
     cursor_y: f64,
-    grab_dx: f64,
-    grab_dy: f64,
     cur_edge: Option<String>,
 ) -> Result<RectOut, String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
@@ -369,15 +380,14 @@ fn snap_atoll(
         .to_logical::<f64>(scale);
     let phys = cursor_physical();
     let work = work_at_physical(&window, phys);
-    let (ox, oy) = clamp_origin(
-        cursor_x - grab_dx,
-        cursor_y - grab_dy,
+    let (edge, anchor, _) = rail_position(
         size.width,
         size.height,
+        cursor_x,
+        cursor_y,
         &work,
+        cur_edge.as_deref(),
     );
-    let edge = pick_edge(cursor_x, cursor_y, &work, cur_edge.as_deref());
-    let anchor = anchor_for(&edge, (ox, oy), size.width, size.height, &work);
 
     // 找一下光标所在显示器名（找不到就留空 = 自动）
     let monitor = window
@@ -632,16 +642,186 @@ fn ack_agent(
     }
 }
 
+// ── 剪贴板中转站（§3.3）────────────────────────────────────────────────────
+
 #[tauri::command]
-fn clip_copy(state: State<'_, AtollState>, seq: u32) -> Result<String, String> {
-    let msg = crate::modules::clipboard::copy_back(seq)?;
+fn stash_copy(state: State<'_, AtollState>, id: i64) -> Result<String, String> {
+    let msg = crate::modules::clipboard::copy_item(id)?;
     state.registry.refresh("tray");
     Ok(msg)
+}
+
+/// 一键纯文本粘贴：文字条目取其正文，图片条目取已识别出的文字，写进剪贴板（只写 CF_UNICODETEXT，不带格式）
+#[tauri::command]
+fn stash_copy_plain(state: State<'_, AtollState>, id: i64) -> Result<String, String> {
+    let text = crate::modules::stash::with_store(|s| {
+        let v = s.get(id).ok_or_else(|| "这条已经不在了".to_string())?;
+        match v["kind"].as_str().unwrap_or("") {
+            "text" => Ok(v["body"].as_str().unwrap_or("").to_string()),
+            "image" => {
+                let ocr = v["ocr"].as_str().unwrap_or("").trim().to_string();
+                if ocr.is_empty() {
+                    Err("这张图还没识别文字：先点「识图」".to_string())
+                } else {
+                    Ok(ocr)
+                }
+            }
+            _ => Err("文件条目没有纯文本可复制".to_string()),
+        }
+    })?;
+    let n = crate::modules::clipboard::set_text(&text)?;
+    state.registry.refresh("tray");
+    Ok(format!("已复制纯文本（{n} 字），Ctrl+V 直接粘"))
+}
+
+/// 文件条目在本机的副本路径（前端据此通过 asset 协议生成可拖出到其它窗口的 URL）
+#[tauri::command]
+fn stash_stored_files(id: i64) -> Result<Vec<String>, String> {
+    crate::modules::stash::with_store(|s| {
+        Ok(s.stored_files(id)
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn stash_pin(state: State<'_, AtollState>, id: i64, pinned: bool) -> Result<String, String> {
+    crate::modules::stash::with_store(|s| s.set_pinned(id, pinned))?;
+    state.registry.refresh("tray");
+    Ok(if pinned { "已钉住".into() } else { "已取消钉住".into() })
+}
+
+#[tauri::command]
+fn stash_delete(state: State<'_, AtollState>, id: i64) -> Result<String, String> {
+    crate::modules::stash::with_store(|s| s.delete(id))?;
+    state.registry.refresh("tray");
+    Ok("已删除".into())
+}
+
+#[tauri::command]
+fn stash_clear(state: State<'_, AtollState>, keep_pinned: bool) -> Result<String, String> {
+    let n = crate::modules::stash::with_store(|s| s.clear(keep_pinned))?;
+    state.registry.refresh("tray");
+    Ok(format!("已清空 {n} 条"))
+}
+
+/// 拖到长条上的文件 / 图片 → 复制一份进中转站
+#[tauri::command]
+fn stash_add_files(
+    state: State<'_, AtollState>,
+    paths: Vec<String>,
+    source: Option<String>,
+) -> Result<String, String> {
+    let src = source.unwrap_or_else(|| "拖入".into());
+    let id = crate::modules::stash::with_store(|s| s.insert_files(&paths, &src))?;
+    let (max_items, max_days) = {
+        let c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        (c.stash.max_items.max(1), c.stash.max_days.max(1))
+    };
+    let _ = crate::modules::stash::with_store(|s| {
+        s.prune(max_items, max_days);
+        Ok(())
+    });
+    state.registry.refresh("tray");
+    Ok(format!("已存入中转站（条目 #{id}）"))
+}
+
+#[tauri::command]
+async fn stash_ocr(state: State<'_, AtollState>, id: i64) -> Result<String, String> {
+    let text = tauri::async_runtime::spawn_blocking(move || crate::modules::stash::ocr_item(id))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.registry.refresh("tray");
+    Ok(text)
+}
+
+#[tauri::command]
+async fn stash_thumb(id: i64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::modules::stash::with_store(|s| {
+            let path = s.image_path(id).ok_or_else(|| "图片副本不在了".to_string())?;
+            crate::engine::shot::thumb_data_url(&path, 120)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn stash_open_image(id: i64) -> Result<String, String> {
+    crate::modules::stash::open_image(id)
+}
+
+#[tauri::command]
+async fn stash_query(q: String, limit: Option<usize>) -> Result<Vec<serde_json::Value>, String> {
+    let lim = limit.unwrap_or(60).min(200);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::modules::stash::with_store(|s| Ok(s.find(&q, lim)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn stash_open(app: tauri::AppHandle) -> Result<(), String> {
+    crate::modules::stash::open(&app)
+}
+
+#[tauri::command]
+fn stash_close(app: tauri::AppHandle) {
+    crate::modules::stash::close(&app)
+}
+
+/// 截图「提取文字」：Windows.Media.Ocr，结果存索引（本地搜索能搜到）
+#[tauri::command]
+async fn clip_ocr(state: State<'_, AtollState>, name: String) -> Result<String, String> {
+    let text = tauri::async_runtime::spawn_blocking(move || crate::modules::stash::ocr_shot(&name))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.registry.refresh("clip");
+    Ok(text)
+}
+
+/// 截图「存中转」：把 shots 目录里的 PNG 再抄一份进中转站
+#[tauri::command]
+fn clip_to_stash(state: State<'_, AtollState>, name: String) -> Result<String, String> {
+    let id = crate::modules::stash::add_shot(&name)?;
+    state.registry.refresh("tray");
+    Ok(format!("已存入中转站（条目 #{id}）"))
 }
 
 #[tauri::command]
 async fn clip_begin(app: tauri::AppHandle) -> Result<(), String> {
     crate::modules::clip::begin(&app)
+}
+
+#[tauri::command]
+fn clipbar_close(app: tauri::AppHandle) {
+    crate::modules::clip::close_bar(&app);
+}
+
+#[tauri::command]
+fn clip_save_shot(name: String) -> Result<String, String> {
+    crate::modules::clip::save_to_pictures(&name)
+}
+
+#[tauri::command]
+fn clip_shot_path(name: String) -> Result<String, String> {
+    crate::modules::clip::shot_path(&name)
+}
+
+#[tauri::command]
+async fn clip_pin(app: tauri::AppHandle, name: String) -> Result<String, String> {
+    // 建窗必须离开主线程/命令线程，否则 WebView2 会停在 about:blank
+    tauri::async_runtime::spawn_blocking(move || crate::modules::clip::pin_image(&app, &name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn clip_pin_close(app: tauri::AppHandle) {
+    crate::modules::clip::close_pin(&app);
 }
 
 #[tauri::command]
@@ -742,8 +922,7 @@ async fn search_query(q: String, limit: Option<usize>) -> Result<Vec<serde_json:
 
 #[tauri::command]
 fn search_copy_path(path: String) -> Result<String, String> {
-    crate::modules::clipboard::set_text(&path)?;
-    Ok("路径已复制".into())
+    crate::modules::search::copy_result(&path)
 }
 
 #[tauri::command]
@@ -850,6 +1029,20 @@ async fn qweather_test(state: State<'_, AtollState>) -> Result<serde_json::Value
     tauri::async_runtime::spawn_blocking(move || crate::modules::weather::test_connection(&wx))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// 和风天气：今日调用量 / 限流保护状态（设置页展示）
+#[tauri::command]
+fn weather_quota() -> serde_json::Value {
+    crate::modules::weather::quota_info()
+}
+
+/// 设置页手动刷新天气：60 秒防抖冷却，避免误连点白耗额度
+#[tauri::command]
+fn weather_refresh(state: State<'_, AtollState>) -> Result<String, String> {
+    crate::modules::weather::manual_refresh_guard()?;
+    state.registry.refresh("weather");
+    Ok("已触发天气刷新（缓存未过期不会重复请求）".into())
 }
 
 /// 和风天气：GeoAPI 城市搜索
@@ -1208,6 +1401,142 @@ fn autostart_set(_on: bool) -> Result<(), String> {
     Ok(())
 }
 
+// ───────────────────────────── 版本检查与一键热更新 ─────────────────────────────
+
+#[tauri::command]
+fn update_check(
+    state: State<'_, AtollState>,
+    url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let manifest = match url {
+        Some(u) if !u.trim().is_empty() => u,
+        _ => {
+            let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+            cfg.updates.manifest_url.clone()
+        }
+    };
+    engine::update::check(&manifest)
+}
+
+#[tauri::command]
+async fn update_apply(
+    app: tauri::AppHandle,
+    state: State<'_, AtollState>,
+    url: Option<String>,
+) -> Result<String, String> {
+    let manifest = match url {
+        Some(u) if !u.trim().is_empty() => u,
+        _ => {
+            let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+            cfg.updates.manifest_url.clone()
+        }
+    };
+    let msg = tauri::async_runtime::spawn_blocking(move || engine::update::download_and_launch(&manifest))
+        .await
+        .map_err(|e| e.to_string())??;
+    // 安装包已静默拉起：稍等片刻让安装进程接管，然后优雅退出自己
+    if msg.starts_with("已下载并校验") {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            shutdown(&app2);
+        });
+    }
+    Ok(msg)
+}
+
+// ───────────────────────────── 首次启动引导 ─────────────────────────────
+
+#[tauri::command]
+async fn onboarding_open(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::modules::onboarding::open(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn onboarding_close(app: tauri::AppHandle) {
+    crate::modules::onboarding::close(&app);
+}
+
+/// 扫描本机已安装 / 正在运行的 Agent，给引导页第一步展示
+#[tauri::command]
+fn onboarding_scan() -> Vec<serde_json::Value> {
+    let srcs = engine::icon::known();
+    let keys: Vec<String> = srcs
+        .iter()
+        .map(|s| s.process.unwrap_or(s.app).to_ascii_lowercase())
+        .collect();
+    let probes = engine::activate::probe_apps(&keys);
+    srcs.iter()
+        .map(|s| {
+            let key = s.process.unwrap_or(s.app).to_ascii_lowercase();
+            let probe = probes.get(&key).cloned().unwrap_or_default();
+            let exe_ok = s
+                .exe
+                .as_ref()
+                .map(|p| std::path::Path::new(p).is_file())
+                .unwrap_or(false);
+            let pkg_ok = s
+                .package_dir
+                .as_ref()
+                .map(|p| std::path::Path::new(p).is_dir())
+                .unwrap_or(false);
+            let path = s.exe.clone().unwrap_or_default();
+            serde_json::json!({
+                "app": s.app,
+                "letter": s.letter,
+                "found": exe_ok || pkg_ok || probe.running,
+                "running": probe.running,
+                "path": path,
+            })
+        })
+        .collect()
+}
+
+/// 完成引导：写城市坐标 / 停靠边 / 开机自启，标记 onboarding_done
+#[tauri::command]
+fn onboarding_finish(
+    app: tauri::AppHandle,
+    state: State<'_, AtollState>,
+    city: String,
+    lat: f64,
+    lon: f64,
+    edge: String,
+    autostart: bool,
+) -> Result<(), String> {
+    let edge = normalize_edge(&edge);
+    {
+        let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        cfg.window.edge = edge;
+        cfg.window.anchor = 0.5;
+        cfg.window.monitor = None;
+        if city.trim().is_empty() {
+            return Err("请选择一个城市".into());
+        }
+        cfg.weather.place = city.trim().to_string();
+        if lat.is_finite() && lon.is_finite() {
+            cfg.weather.lat = lat;
+            cfg.weather.lon = lon;
+        }
+        cfg.ui.autostart = autostart;
+        if let Err(e) = autostart_set(autostart) {
+            log_line(&format!("[onboarding] 开机自启设置失败：{e}"));
+        }
+        cfg.ui.autostart = autostart_get();
+        cfg.ui.onboarding_done = true;
+        cfg.save()?;
+    }
+    if let Some(win) = app.get_webview_window("atoll") {
+        let _ = reposition_atoll_window(&win, &config_snapshot().unwrap_or_default());
+    }
+    state.registry.refresh("weather");
+    state.registry.refresh("calendar");
+    let _ = app.emit("atoll://cfg-changed", ());
+    crate::modules::onboarding::close(&app);
+    Ok(())
+}
+
 // ───────────────────────────── 热键 ─────────────────────────────
 
 fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
@@ -1234,19 +1563,43 @@ fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
         }
     }
 
-    let search_key = cfg.search.hotkey.clone();
     let app_search = app.clone();
-    match engine::hotkey::setup(&search_key, move || {
+    let on_search = move || {
         let h = app_search.clone();
         if let Err(e) = crate::modules::search::open(&h, "") {
             log_line(&format!("[hotkey] 开搜索窗失败 {e}"));
         }
-    }) {
+    };
+    let mut search_key = cfg.search.hotkey.clone();
+    let mut search_res = engine::hotkey::setup(&search_key, on_search.clone());
+    // Alt+Space 常被输入法 / 桌面助手占用：注册失败时临时回退老热键 Alt+S，保证搜索窗还能叫出来
+    if search_res.is_err() && search_key == "Alt+Space" {
+        log_line("[hotkey] 搜索窗 Alt+Space 被别的程序占用，临时回退 Alt+S（可在设置里改）");
+        search_key = "Alt+S".into();
+        search_res = engine::hotkey::setup(&search_key, on_search);
+    }
+    match search_res {
         Ok(b) => log_line(&format!(
             "[hotkey] 搜索窗 {}（mods={:#x} vk={:#x}）",
             search_key, b.modifiers, b.vk
         )),
         Err(e) => log_line(&format!("[hotkey] 搜索窗注册失败：{e}")),
+    }
+
+    // 剪贴板中转站浮层（Alt+V）：列表 + 搜索 + 数字键取前 9 条
+    let stash_key = cfg.stash.hotkey.clone();
+    let app_stash = app.clone();
+    match engine::hotkey::setup(&stash_key, move || {
+        let h = app_stash.clone();
+        if let Err(e) = crate::modules::stash::open(&h) {
+            log_line(&format!("[hotkey] 开中转站浮层失败 {e}"));
+        }
+    }) {
+        Ok(b) => log_line(&format!(
+            "[hotkey] 中转站 {}（mods={:#x} vk={:#x}）",
+            stash_key, b.modifiers, b.vk
+        )),
+        Err(e) => log_line(&format!("[hotkey] 中转站注册失败：{e}")),
     }
 }
 
@@ -1277,10 +1630,29 @@ fn main() {
             focus_app,
             peek_app,
             ack_agent,
-            clip_copy,
+            stash_copy,
+            stash_copy_plain,
+            stash_stored_files,
+            stash_pin,
+            stash_delete,
+            stash_clear,
+            stash_add_files,
+            stash_ocr,
+            stash_thumb,
+            stash_open_image,
+            stash_query,
+            stash_open,
+            stash_close,
+            clip_ocr,
+            clip_to_stash,
             clip_begin,
             clip_grab,
             clip_cancel,
+            clipbar_close,
+            clip_save_shot,
+            clip_shot_path,
+            clip_pin,
+            clip_pin_close,
             clip_thumb,
             clip_copy_shot,
             clip_translate,
@@ -1304,6 +1676,14 @@ fn main() {
             qweather_key_status,
             qweather_test,
             qweather_search,
+            weather_quota,
+            weather_refresh,
+            onboarding_open,
+            onboarding_close,
+            onboarding_scan,
+            onboarding_finish,
+            update_check,
+            update_apply,
             dbg_log
         ])
         .setup(|app| {
@@ -1371,7 +1751,16 @@ fn main() {
 
             // 后台加固线程
             tray::spawn_theme_watcher(app.handle().clone());
+            // Agent 状态桥接本地端口（127.0.0.1:17850）
+            modules::agentbridge::spawn(app.handle().clone());
             spawn_fullscreen_watcher(app.handle().clone(), cfg.clone());
+
+            // 新机器首次启动自动弹出引导（完成过就不再弹）
+            if !cfg_snapshot.ui.onboarding_done {
+                if let Err(e) = modules::onboarding::open(app.handle()) {
+                    log_line(&format!("[onboarding] 打开失败：{e}"));
+                }
+            }
 
             log_line(&format!(
                 "[boot] Atoll v{} 启动 edge={} anchor={:.3}",

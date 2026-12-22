@@ -122,10 +122,14 @@
 
   // 右键也取消：截图工具的习惯
   window.addEventListener("contextmenu", (e) => {
+    // 框选时右键取消（macOS 习惯）
     e.preventDefault();
     invoke("clip_cancel");
     reset();
   });
+
+  // 滚轮：不支持，但不让它触发页面缩放/滚动
+  window.addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
 
   // 主进程复用这个窗口时会发 reset，把上一次的框清掉
   if (event && event.listen) {

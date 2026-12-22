@@ -34,7 +34,9 @@ use crate::engine::module::{Cost, Module};
 const CHUNK: Duration = Duration::from_millis(300);
 /// 最近改动只留这么多条
 const RECENT: usize = 8;
-const META_VERSION: u32 = 1;
+const META_VERSION: u32 = 2;
+/// 应用索引多久重建一次（秒）
+const APPS_TTL_SECS: u64 = 600;
 
 /// 扫了只有噪音的目录：系统还原、包缓存、版本库内部、系统更新备份
 const SKIP: &[&str] = &[
@@ -399,7 +401,11 @@ impl State {
             payload.push('\n');
             self.last_dir.insert(drive.clone(), dir.to_string());
         }
-        payload.push_str(&format!("{mtime}\t{size}\t{name}\n"));
+        // 第 4 列是拼音首字母（方案 §3.5：打 hyjy 也能找到「会议纪要」）
+        payload.push_str(&format!(
+            "{mtime}\t{size}\t{name}\t{}\n",
+            crate::engine::pinyin::initials(name)
+        ));
 
         if let Some(w) = self.writers.get_mut(&drive) {
             if w.write_all(payload.as_bytes()).is_ok() {
@@ -619,6 +625,161 @@ fn noisy(path: &str) -> bool {
     HIT_NOISE.iter().any(|n| low.contains(n))
 }
 
+/// 写应用索引（开始菜单 / 桌面的快捷方式 + exe）：`名字<TAB>路径<TAB>首字母`
+#[cfg(windows)]
+fn scan_app_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(roaming) = std::env::var("APPDATA") {
+        dirs.push(PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(pd) = std::env::var("PROGRAMDATA") {
+        dirs.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        dirs.push(PathBuf::from(home).join("Desktop"));
+    }
+    if let Ok(public) = std::env::var("PUBLIC") {
+        dirs.push(PathBuf::from(public).join("Desktop"));
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+fn scan_app_dirs() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn walk_apps(dir: &Path, depth: usize, out: &mut Vec<(String, String)>) {
+    if depth > 5 || out.len() > 600 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            walk_apps(&p, depth + 1, out);
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "lnk" | "exe" | "bat" | "cmd" | "url") {
+            continue;
+        }
+        let name = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let low = name.to_ascii_lowercase();
+        // 开始菜单里大量卸载 / 帮助 / 说明文档快捷方式，不是「应用」
+        const JUNK: &[&str] = &[
+            "uninstall",
+            "卸载",
+            "readme",
+            "read me",
+            "license",
+            "release notes",
+            "更新日志",
+            "帮助",
+            "help",
+            "website",
+            "官方网站",
+        ];
+        if name.trim().is_empty() || JUNK.iter().any(|j| low.contains(j)) {
+            continue;
+        }
+        out.push((name, p.display().to_string()));
+    }
+}
+
+/// 确保 `apps.idx` 存在且不旧于 APPS_TTL_SECS 秒；过期就重扫一遍开始菜单 / 桌面
+fn ensure_apps_index(dir: &Path) {
+    let path = dir.join("apps.idx");
+    let fresh = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs() < APPS_TTL_SECS)
+        .unwrap_or(false);
+    if fresh {
+        return;
+    }
+    let mut found: Vec<(String, String)> = Vec::new();
+    for d in scan_app_dirs() {
+        walk_apps(&d, 0, &mut found);
+    }
+    // 同名去重（用户开始菜单 + 公共开始菜单里常有同一份）
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = String::new();
+    for (name, path) in found {
+        let key = name.to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let py = crate::engine::pinyin::initials(&name);
+        lines.push_str(&format!("{name}\t{path}\t{py}\n"));
+        if seen.len() >= 400 {
+            break;
+        }
+    }
+    let _ = std::fs::write(&path, lines);
+}
+
+fn query_apps(dir: &Path, q: &str, limit: usize) -> Vec<Value> {
+    ensure_apps_index(dir);
+    let Ok(text) = std::fs::read_to_string(dir.join("apps.idx")) else {
+        return Vec::new();
+    };
+    let q_py = q.chars().all(|c| c.is_ascii_lowercase()) && q.chars().any(|c| c.is_ascii_alphabetic());
+    let mut hits: Vec<(u8, usize, Value)> = Vec::new();
+    for line in text.lines() {
+        let mut it = line.splitn(3, '\t');
+        let (Some(name), Some(path), Some(py)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let low = name.to_lowercase();
+        let score = if low == q {
+            Some(0)
+        } else if low.starts_with(q) {
+            Some(1)
+        } else if low.contains(q) {
+            Some(2)
+        } else if q_py && py == q {
+            Some(3)
+        } else if q_py && py.starts_with(q) {
+            Some(4)
+        } else if q_py && py.contains(q) {
+            Some(5)
+        } else {
+            None
+        };
+        if let Some(score) = score {
+            hits.push((
+                score,
+                name.chars().count(),
+                json!({
+                    "name": name,
+                    "path": path,
+                    "dir": "应用",
+                    "size": 0,
+                    "mtime": 0,
+                    "kind": "app",
+                }),
+            ));
+        }
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    hits.truncate(limit);
+    hits.into_iter().map(|(_, _, v)| v).collect()
+}
+
 /// 在索引里按**文件名**找（只读索引文件，不碰磁盘、不读文件内容）
 ///
 /// 排序：完全相等 > 前缀命中 > 中间命中；同一档里名字短的先、再按修改时间新的先。
@@ -628,6 +789,8 @@ pub fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
     if q.is_empty() {
         return Vec::new();
     }
+    // 纯英文字母的查询才走拼音首字母匹配（hyjy → 会议纪要）
+    let q_py = q.chars().all(|c| c.is_ascii_lowercase()) && q.chars().any(|c| c.is_ascii_alphabetic());
 
     let mut hits: Vec<(u8, usize, usize, i64, Value)> = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -639,6 +802,10 @@ pub fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
         if path.extension().and_then(|e| e.to_str()) != Some("idx") {
             continue;
         }
+        // 应用索引单独查（里面是绝对路径 + 首字母，不是 #目录 / 名字 格式）
+        if path.file_name().and_then(|s| s.to_str()) == Some("apps.idx") {
+            continue;
+        }
         let Ok(f) = File::open(&path) else { continue };
         let mut cur = String::new();
         for line in BufReader::new(f).lines().map_while(Result::ok) {
@@ -647,20 +814,41 @@ pub fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
                 cur.push_str(d);
                 continue;
             }
-            let mut it = line.splitn(3, '\t');
+            let mut it = line.splitn(4, '\t');
             let (Some(mt), Some(sz), Some(name)) = (it.next(), it.next(), it.next()) else {
                 continue;
             };
+            let py_col = it.next();
             let low = name.to_lowercase();
-            if !low.contains(&q) {
-                continue;
-            }
-            let score = if low == q {
-                0
+            let mut score: Option<u8> = if low == q {
+                Some(0)
             } else if low.starts_with(&q) {
-                1
+                Some(1)
+            } else if low.contains(&q) {
+                Some(2)
             } else {
-                2
+                None
+            };
+            if score.is_none() && q_py {
+                let py_owned;
+                let py = match py_col {
+                    Some(p) => p,
+                    None => {
+                        // 老格式没第 4 列：现场算一次（够查就行）
+                        py_owned = crate::engine::pinyin::initials(name);
+                        &py_owned
+                    }
+                };
+                if py == q {
+                    score = Some(3);
+                } else if py.starts_with(&q) {
+                    score = Some(4);
+                } else if py.contains(&q) {
+                    score = Some(5);
+                }
+            }
+            let Some(score) = score else {
+                continue;
             };
             let full = if cur.is_empty() {
                 name.to_string()
@@ -682,6 +870,7 @@ pub fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
                     "dir": cur,
                     "size": sz.parse::<u64>().unwrap_or(0),
                     "mtime": mt.parse::<i64>().unwrap_or(0),
+                    "kind": "file",
                 }),
             ));
         }
@@ -695,6 +884,20 @@ pub fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
     });
     hits.truncate(limit);
     hits.into_iter().map(|(_, _, _, _, v)| v).collect()
+}
+
+/// 结果行的「复制」：普通文件复制路径；中转站条目复制内容回剪贴板；截图复制文件名
+pub fn copy_result(path: &str) -> Result<String, String> {
+    if let Some(rest) = path.strip_prefix("atoll-clip://") {
+        let id = rest.parse::<i64>().map_err(|_| "条目编号不对".to_string())?;
+        return crate::modules::clipboard::copy_item(id);
+    }
+    if let Some(name) = path.strip_prefix("atoll-shot://") {
+        crate::modules::clipboard::set_text(name)?;
+        return Ok("截图文件名已复制".into());
+    }
+    crate::modules::clipboard::set_text(path)?;
+    Ok("路径已复制".into())
 }
 
 /// 直接查（给定索引目录；测试用）
@@ -722,7 +925,7 @@ fn query_tx() -> &'static Mutex<Sender<QJob>> {
                         let _ = job.reply.send(Err("superseded".into()));
                         job = next;
                     }
-                    let res = query_in(&index_dir(), &job.q, job.limit);
+                    let res = query_all(&index_dir(), &job.q, job.limit);
                     let _ = job.reply.send(Ok(res));
                 }
             });
@@ -746,8 +949,77 @@ pub fn query_async(q: &str, limit: usize) -> Result<Vec<Value>, String> {
     rx.recv().map_err(|_| "搜索线程没回话".to_string())?
 }
 
+/// 汇总搜索（方案 §3.5）：应用 + 文件（名称 / 拼音首字母）+ 剪贴板中转站 + 截图 OCR 文字
+pub fn query_all(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
+    let q = needle.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<Value> = Vec::new();
+    // 应用排最前：搜「chrome」「wx」时快捷方式最可能是要打开的东西
+    let apps = query_apps(dir, &q, 6.min(limit));
+    out.extend(apps);
+
+    let files = query_in(dir, needle, limit);
+    out.extend(files);
+
+    // 剪贴板中转站历史（文字 / 文件名 / 图片 OCR 文字）
+    if let Ok(store) = crate::modules::stash::StashStore::open() {
+        let kind_label = |k: &str| match k {
+            "text" => "文本",
+            "image" => "图片",
+            "files" => "文件",
+            _ => "内容",
+        };
+        for it in store.find(&q, 8) {
+            let id = it["id"].as_i64().unwrap_or(0);
+            if id == 0 {
+                continue;
+            }
+            let kind = it["kind"].as_str().unwrap_or("");
+            let source = it["source"].as_str().unwrap_or("");
+            let dir_s = if source.is_empty() {
+                format!("剪贴板中转站 · {}", kind_label(kind))
+            } else {
+                format!("剪贴板中转站 · {} · 来自 {}", kind_label(kind), source)
+            };
+            out.push(json!({
+                "name": it["preview"],
+                "path": format!("atoll-clip://{id}"),
+                "dir": dir_s,
+                "size": 0,
+                "mtime": it["at"],
+                "kind": "clip",
+                "clip_id": id,
+            }));
+        }
+        // 截图里 OCR 认出来的文字
+        for sh in store.shot_ocr_find(&q, 6) {
+            let name = sh["name"].as_str().unwrap_or("");
+            out.push(json!({
+                "name": format!("截图文字：{}", sh["text"].as_str().unwrap_or("")),
+                "path": format!("atoll-shot://{name}"),
+                "dir": "截图 · OCR 识别出的文字",
+                "size": 0,
+                "mtime": sh["at"],
+                "kind": "shot",
+            }));
+        }
+    }
+    out.truncate(limit);
+    out
+}
+
 /// 用系统默认程序打开一个文件 / 在资源管理器里定位它
 pub fn hit(path: &str, reveal: bool) -> Result<String, String> {
+    // 搜索结果里的中转站条目 / 截图条目：不是文件系统路径
+    if let Some(rest) = path.strip_prefix("atoll-clip://") {
+        let id = rest.parse::<i64>().map_err(|_| "条目编号不对".to_string())?;
+        return crate::modules::clipboard::copy_item(id);
+    }
+    if let Some(name) = path.strip_prefix("atoll-shot://") {
+        return crate::modules::clip::open_shot(name);
+    }
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;

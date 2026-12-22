@@ -28,7 +28,7 @@
   const W_MIN = 320;
   const W_MAX = 760;
   const PANEL_MIN = 220;
-  const PANEL_MAX = 460;
+  const PANEL_MAX = 480;
   const SHRINK_SLACK = 16;
   const SHRINK_AFTER = 1200;
   const DRAWER_MS = 220;
@@ -45,6 +45,7 @@
 
   const S = {
     expanded: false,
+    holdOpen: false, // 仅供调试钩子 window.__atollTest 固定展开态，正常交互始终离开自动收起
     windowOpen: false, // 窗口当前是否按展开尺寸撑着（收起动画期间保持，播完才缩）
     idx: 0,
     hoverTimer: 0,
@@ -53,6 +54,8 @@
     closeTimer: 0,
     fadeTimer: 0,
     contentH: PANEL_MIN,
+    maxContentH: PANEL_MIN, // 所有已启用模块自然内容高度的最大值（展开时共用，切页 0px 跳动）
+    ready: new Set(), // 已经拿到第一份 ok 数据的模块（用于首次 loading→ok 时重算统一高度）
     rawH: 0,
     drawerH: 0,
     mods: [],
@@ -156,14 +159,20 @@
     return edge() === "top";
   }
 
-  function syncSize() {
+  function syncSize(dockEdge, dockAnchor) {
     const w = winW() * zoom();
     const h = winH() * zoom();
-    const key = `${Math.round(w * 10)}x${Math.round(h * 10)}`;
+    const key = `${Math.round(w * 10)}x${Math.round(h * 10)}${dockEdge ? `|${dockEdge}` : ""}`;
     if (key === S.sentKey) return; // 尺寸没变（如托盘每 2s 一次快照触发重绘）就不再打扰后端
     S.sentKey = key;
     I.log(`size ${Math.round(w)}x${Math.round(h)}（${edge()} 壳 ${contentW()}x${contentH()}）`);
-    I.invoke("set_atoll_size", { width: w, height: h }).catch((e) => I.log(`SIZEERR ${String(e)}`));
+    const args = { width: w, height: h };
+    // 拖拽跨边时：把临时 edge / anchor 一起给后端，按新边重新 dock_position
+    if (dockEdge) {
+      args.edge = dockEdge;
+      args.anchor = typeof dockAnchor === "number" ? dockAnchor : 0.5;
+    }
+    I.invoke("set_atoll_size", args).catch((e) => I.log(`SIZEERR ${String(e)}`));
   }
 
   /* ── 长条 / 轨道 ──────────────────────────────────────── */
@@ -181,7 +190,7 @@
     return `<span class="bi" data-item="${id}" title="${I.esc(spec.title)}">${html}</span>`;
   }
 
-  const AGENT_FALLBACK = `<span class="bi" data-item="agents" title="Agent 状态"><span class="agbs"><span class="agb"><span class="agb-core"><span class="ch">·</span></span>${I.mark}</span></span><span class="txt">静默中</span></span>`;
+  const AGENT_FALLBACK = `<span class="bi" data-item="agents" title="Agent 状态"><span class="agbs"><span class="agb">${I.agentSvg({ letter: "·" })}</span></span><span class="txt">静默中</span></span>`;
 
   function renderBar() {
     const cfg = I.cfg.get();
@@ -310,7 +319,7 @@
   }
 
   /* ── 切换停靠边（顶 / 左 / 右）────────────────────────── */
-  function applyEdge(next, why) {
+  function applyEdge(next, why, dock) {
     const e = normalizeEdge(next);
     const changed = island.dataset.edge !== e;
     island.dataset.edge = e;
@@ -338,7 +347,7 @@
         drawer.style.height = `${S.drawerH}px`;
       }
     }
-    syncSize();
+    syncSize(dock && dock.edge, dock && dock.anchor);
     if (changed) I.log(`edge → ${e}${why ? "（" + why + "）" : ""}`);
   }
 
@@ -372,8 +381,6 @@
     I.invoke("snap_atoll", {
       cursorX: cur.x,
       cursorY: cur.y,
-      grabDx: d.grabDx,
-      grabDy: d.grabDy,
       curEdge: d.edge,
     })
       .then(async (r) => {
@@ -457,12 +464,16 @@
       I.invoke("drag_atoll", {
         cursorX: p.x,
         cursorY: p.y,
-        grabDx: d.grabDx,
-        grabDy: d.grabDy,
         curEdge: d.edge,
       })
         .then((r) => {
-          if (r && r.edge) d.edge = r.edge;
+          if (!r || !r.edge) return;
+          d.anchor = r.anchor;
+          if (r.edge !== d.edge) {
+            // 跨边：立即切 data-edge（横条 ↔ 竖条）并按新边重新贴边，不让窗口悬空
+            d.edge = r.edge;
+            applyEdge(d.edge, "drag", { edge: d.edge, anchor: r.anchor });
+          }
         })
         .catch(() => {});
     });
@@ -554,10 +565,10 @@
     if (forceSize || oldH !== h) syncSize();
   }
 
-  /** 展开态：竖排轨道高度跟着当前面板内容长高（夹在 收起基线 ~ RAIL_MAX），再按新高度定面板 */
+  /** 展开态：竖排轨道高度跟着统一最大面板内容长高（夹在 收起基线 ~ RAIL_MAX），再按新高度定面板 */
   function fitRailToPanel() {
     const base = S.railBase || RAIL_MIN;
-    S.railH = clamp(Math.ceil(36 + (S.rawH || 0)), base, RAIL_MAX);
+    S.railH = clamp(Math.ceil(36 + (S.contentH || 0)), base, RAIL_MAX);
     bar.style.height = `${S.railH}px`;
     layoutPanel(true);
     S.drawerH = S.railH;
@@ -573,6 +584,8 @@
       S.expanded = true;
       S.windowOpen = true;
       S.suppressHover = false;
+      clearTimeout(S.leaveTimer);
+      S.leaveTimer = 0;
       island.dataset.mode = "busy";
       drawer.setAttribute("aria-hidden", "false");
       renderPanel();
@@ -675,7 +688,7 @@
     }
   }
 
-  /** 点击条目：展开并看这一页；不再「钉住」，鼠标离开后照常自动合上 */
+  /** 点击条目：展开并看这一页；不锁死收起，鼠标离开后仍按设定延迟自动合上 */
   function gotoModule(id) {
     const i = idxOf(id);
     if (i < 0) {
@@ -708,30 +721,28 @@
     return Math.max(180, base - pad);
   }
 
+  /* 统一面板高度（V3.1 任务 2）：所有已启用模块共用 max(自然内容高度)，
+   * 上限夹在工作区高度 - BAR_H - 48；超长单页内部滚动。
+   * 高度按「模块+宽度+上限」缓存，只在首帧 / 宽度变化 / 模块启停 / 首次拿到数据时重算。 */
+  function panelCapH() {
+    const avail = (window.screen && window.screen.availHeight) || 900;
+    return Math.max(PANEL_MIN, Math.min(PANEL_MAX, Math.round(avail - BAR_H - 48)));
+  }
+
   function panelMaxH() {
-    return vertical() ? Math.max(170, S.railH - 36) : PANEL_MAX;
+    if (vertical()) {
+      const avail = (window.screen && window.screen.availHeight) || 900;
+      return Math.max(170, Math.min(RAIL_MAX - 36, Math.round(avail - 48)));
+    }
+    return panelCapH();
   }
   function panelMinH() {
     return vertical() ? Math.min(PANEL_MIN, panelMaxH()) : PANEL_MIN;
   }
 
-  function measurePanel(force) {
-    const spec = current();
-    if (!spec) {
-      S.contentH = panelMinH();
-      S.rawH = 0;
-      return;
-    }
-    const width = panelInner();
-    const maxH = panelMaxH();
-    const minH = panelMinH();
-    const key = `${spec.id}|${Math.round(width)}|${maxH}`;
-    if (!force && HEIGHTS.has(key)) {
-      const hit = HEIGHTS.get(key);
-      S.contentH = hit.h;
-      S.rawH = hit.raw;
-      return;
-    }
+  function naturalHeight(spec, width, maxH, minH, force) {
+    const key = `${spec.id}|${Math.round(width)}|${Math.round(maxH)}`;
+    if (!force && HEIGHTS.has(key)) return HEIGHTS.get(key);
     let h = 360;
     if (!spec.noMeasure) {
       const box = document.createElement("div");
@@ -743,10 +754,31 @@
       box.remove();
     }
     const raw = Math.ceil(h);
-    S.rawH = raw;
-    S.contentH = Math.max(minH, Math.min(maxH, raw));
-    HEIGHTS.set(key, { h: S.contentH, raw });
-    I.log(`面板高度 ${S.contentH}px（${spec.id}${raw > maxH ? " · 页内滚动" : ""}）`);
+    const rec = { raw, h: Math.max(minH, Math.min(maxH, raw)) };
+    HEIGHTS.set(key, rec);
+    return rec;
+  }
+
+  function measurePanel(force) {
+    const width = panelInner();
+    const maxH = panelMaxH();
+    const minH = panelMinH();
+    let maxContent = minH;
+    let curRaw = 0;
+    const cur = current();
+    for (const spec of S.mods) {
+      const rec = naturalHeight(spec, width, maxH, minH, force);
+      if (rec.h > maxContent) maxContent = rec.h;
+      if (cur && cur.id === spec.id) curRaw = rec.raw;
+    }
+    const changed = maxContent !== S.contentH || maxContent !== S.maxContentH;
+    S.maxContentH = maxContent;
+    S.contentH = maxContent;
+    S.rawH = curRaw;
+    if (changed) {
+      const scrollNote = cur && curRaw > maxH ? " · 当前页页内滚动" : "";
+      I.log(`面板高度 ${maxContent}px（统一最大 · ${S.mods.length} 个模块${scrollNote}）`);
+    }
   }
 
   function layoutPanel(force) {
@@ -794,10 +826,12 @@
 
   /** 合上前的唯一判据：光标真的不在岛上了（系统光标坐标复核）+ 菜单 / 翻译进行中不打扰 */
   function scheduleCollapse(delay) {
+    if (S.holdOpen) return; // 仅调试钩子可固定展开态
     clearTimeout(S.leaveTimer);
     const wait = delay == null ? closeMs() : delay;
     S.leaveTimer = setTimeout(async () => {
       S.leaveTimer = 0;
+      if (S.holdOpen) return;
       if (!S.expanded || drag) return;
       if (menuEl) return; // 菜单开着：别合
       if (pbody.querySelector(".sh-tr .dim")) {
@@ -811,6 +845,7 @@
       } catch (e) {
         I.log(`collapse check 失败：${e}`);
       }
+      if (S.holdOpen) return;
       if (!S.expanded || drag) return;
       if (inside) {
         // 光标其实还在岛上（DOM 的 pointerleave 可能是重绘触发的假信号）
@@ -901,7 +936,7 @@
 
     const msg = base.closest(".agn");
     if (msg) {
-      if (msg.dataset.agent && msg.dataset.agent !== "豆包") focusApp(msg.dataset.agent);
+      if (msg.dataset.agent) focusApp(msg.dataset.agent);
       else gotoModule("agents");
       return;
     }
@@ -911,7 +946,11 @@
       gotoModule(item.dataset.item);
       return;
     }
-    // 点空白：什么都不做（V3 取消钉住；展开后离开自动合上）
+    // 点长条空白处：没展开时展开面板；已展开时不锁死，离开后自动合上
+    if (!S.expanded && S.mods.length) {
+      renderPanel();
+      setExpanded(true, "click bar");
+    }
   });
 
   collapseBtn.addEventListener("click", (e) => {
@@ -921,7 +960,7 @@
     setExpanded(false, "collapse 键");
   });
 
-  // 底部极简页签：点一下直达（不钉住）
+  // 底部极简页签：点一下直达对应模块（同样不钉住，离开自动收起）
   dots.addEventListener("click", (e) => {
     const b = e.target.closest("[data-page]");
     if (!b) return;
@@ -984,7 +1023,7 @@
   function openRowMenu(app, rowEl) {
     closeMenu();
     clearTimeout(S.leaveTimer);
-    const rows = (((I.store.get("agents") || {}).data || {}).rows || []).filter((r) => !r.self);
+    const rows = (((I.store.get("agents") || {}).data || {}).rows || []);
     const list = rows.map((r) => r.app);
     const i = list.indexOf(app);
 
@@ -1023,7 +1062,7 @@
   async function rowAct(act, app) {
     const cfg = I.cfg.get();
     const cur = cfg.agents || { hidden: [], order: [] };
-    const rows = (((I.store.get("agents") || {}).data || {}).rows || []).filter((r) => !r.self);
+    const rows = (((I.store.get("agents") || {}).data || {}).rows || []);
 
     const order = (cur.order || []).slice();
     rows.forEach((r) => {
@@ -1139,6 +1178,15 @@
       return;
     }
 
+    const tmrBtn = e.target.closest("[data-tmr]");
+    if (tmrBtn) {
+      e.stopPropagation();
+      if (!tmrBtn.disabled) {
+        if (I.timer && I.timer.act) I.timer.act(tmrBtn.dataset.tmr, tmrBtn.dataset.kind);
+      }
+      return;
+    }
+
     const modMore = e.target.closest("[data-mod-more]");
     if (modMore) {
       e.stopPropagation();
@@ -1179,35 +1227,17 @@
       return;
     }
 
-    const row = e.target.closest(".agent-row");
-    if (row && !e.target.closest("[data-row-act]")) {
+    const hd = e.target.closest(".hdot[data-health]");
+    if (hd) {
       e.stopPropagation();
-      if (row.dataset.app === "豆包") I.store.refresh("agents");
-      else focusApp(row.dataset.app);
+      gotoModule(hd.dataset.health);
       return;
     }
 
-    const clip = e.target.closest("[data-clip]");
-    if (clip) {
+    const row = e.target.closest(".agent-row");
+    if (row && !e.target.closest("[data-row-act]")) {
       e.stopPropagation();
-      const cp = clip.querySelector(".cp");
-      try {
-        const msg = await I.invoke("clip_copy", { seq: Number(clip.dataset.clip) });
-        I.log(`中转站 ${msg}`);
-        clip.dataset.tip = msg;
-        clip.classList.add("copied");
-        if (cp && cp.textContent === "复制") {
-          cp.textContent = "已复制";
-          setTimeout(() => {
-            cp.textContent = "复制";
-            clip.classList.remove("copied");
-          }, 900);
-        } else {
-          setTimeout(() => clip.classList.remove("copied"), 900);
-        }
-      } catch (err) {
-        I.log(`中转站复制失败：${err}`);
-      }
+      if (row.dataset.app) focusApp(row.dataset.app);
       return;
     }
 
@@ -1253,6 +1283,9 @@
     if (id === null) {
       S.mods = activeModules();
       if (S.mods.length && S.idx >= S.mods.length) S.idx = 0;
+      S.ready = new Set(
+        S.mods.filter((m) => I.store.statusOf(m.id) === "ok").map((m) => m.id)
+      );
       HEIGHTS.clear();
       renderBar();
       renderPanel();
@@ -1267,6 +1300,13 @@
         syncSize();
       }
       return;
+    }
+    // 任意模块首次 loading → 有数据：它可能把统一最大高度撑高，重算一次（日常刷新命中缓存不动窗口）
+    const snap = I.store.get(id);
+    if (snap && snap.status === "ok" && !S.ready.has(id)) {
+      S.ready.add(id);
+      forgetHeights(id);
+      if (S.expanded) scheduleMeasure();
     }
     const cur = current();
     if (cur && cur.id === id) {
@@ -1315,6 +1355,64 @@
     }
   }
 
+  /* ── 拖文件 / 图片到长条上 → 存入剪贴板中转站（方案 §2 / §3.3）── */
+  let dropHintEl = null;
+  function dropHint(show, n) {
+    if (!dropHintEl) {
+      dropHintEl = document.createElement("div");
+      dropHintEl.className = "drop-hint";
+      shell.appendChild(dropHintEl);
+    }
+    dropHintEl.innerHTML = `<b>松手存入剪贴板中转站</b><span>${
+      n ? `要存 ${n} 个文件（会复制一份存在本机）` : "文件 / 图片都可以 · 拖进来"
+    }</span>`;
+    dropHintEl.classList.toggle("on", !!show);
+    shell.classList.toggle("dropping", !!show);
+  }
+
+  function setupDrop() {
+    const type = window.__TAURI__ && window.__TAURI__.webview ? window.__TAURI__.webview : null;
+    const wv = type && type.getCurrentWebview ? type.getCurrentWebview() : null;
+    if (!wv || typeof wv.onDragDropEvent !== "function") {
+      I.log("拖放事件不可用（当前环境没有 Tauri webview）");
+      return;
+    }
+    let lastN = 0;
+    wv.onDragDropEvent(async (ev) => {
+      const p = (ev && ev.payload) || ev || {};
+      const kind = p.type;
+      if (kind === "enter" || kind === "over") {
+        lastN = Array.isArray(p.paths) ? p.paths.length : 0;
+        if (kind === "enter") S.suppressHover = true;
+        clearTimeout(S.hoverTimer);
+        S.hoverTimer = 0;
+        dropHint(true, lastN);
+        return;
+      }
+      if (kind === "leave") {
+        lastN = 0;
+        dropHint(false, 0);
+        return;
+      }
+      if (kind === "drop") {
+        const paths = Array.isArray(p.paths) ? p.paths : [];
+        dropHint(false, 0);
+        S.suppressHover = true;
+        S.hoverSuppressUntil = Date.now() + 800;
+        if (!paths.length) return;
+        try {
+          const msg = await I.invoke("stash_add_files", { paths, source: "拖入" });
+          I.log(`拖入中转站：${msg}`);
+          if (I.toast) I.toast(`${msg} · 按 Alt+V 查看`);
+          I.store.refresh("tray");
+        } catch (err) {
+          I.log(`拖入中转站失败：${err}`);
+          if (I.toast) I.toast(`没存进去：${err}`);
+        }
+      }
+    });
+  }
+
   /* ── 启动 ─────────────────────────────────────────────── */
   async function boot() {
     await I.cfg.load();
@@ -1340,6 +1438,7 @@
         if (S.fullscreen && S.expanded) setExpanded(false, "fullscreen");
       });
     }
+    setupDrop();
     I.cfg.subscribe(() => {
       if (I.i18n) I.i18n.refresh();
       if (I.appearance) I.appearance.apply();
@@ -1388,6 +1487,12 @@
 
   /* 开发钩子：preview.html 用它直接展开到某一页（岛上不会有人调） */
   I.shell = {
+    pin() {
+      S.holdOpen = true;
+    },
+    unpin() {
+      S.holdOpen = false;
+    },
     expand(idx) {
       if (typeof idx === "number" && idx >= 0) S.idx = idx;
       S.suppressHover = false;
@@ -1410,6 +1515,7 @@
     },
     state: () => ({
       expanded: S.expanded,
+      holdOpen: S.holdOpen,
       idx: S.idx,
       mod: current() ? current().id : "",
       w: S.w,
@@ -1420,6 +1526,18 @@
       edge: edge(),
       docked: docked(),
     }),
+  };
+
+  // 自动化截图 / 测试专用：固定展开态，不影响正常悬停离开自动收起，也不弹任何提示文案
+  window.__atollTest = {
+    setHold(on) {
+      S.holdOpen = !!on;
+      if (!S.holdOpen && S.expanded && !shell.matches(":hover")) scheduleCollapse(closeMs());
+      return S.holdOpen;
+    },
+    get holdOpen() {
+      return S.holdOpen;
+    },
   };
 
   boot();

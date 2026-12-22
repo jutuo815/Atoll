@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>欢迎使用 Atoll</title>
+<link rel="stylesheet" href="css/onboarding.css">
+</head>
+<body>
+<div id="ob">
+  <header class="ob-top" data-tauri-drag-region>
+    <div class="ob-brand" data-tauri-drag-region>
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <path d="M 74.5 27.5 A 32 32 0 1 1 53.0 19.4" fill="none" stroke="currentColor" stroke-width="6.8" stroke-linecap="round"/>
+        <circle cx="73.83" cy="28.57" r="6.8" fill="currentColor"/>
+      </svg>
+      <b data-tauri-drag-region>Atoll</b>
+      <span data-tauri-drag-region>30 秒完成初始设置</span>
+    </div>
+    <button id="obLater" title="稍后再说">稍后</button>
+  </header>
+
+  <main class="ob-body">
+    <section class="ob-step">
+      <div class="ob-no">1</div>
+      <div class="ob-main">
+        <h3>已扫描本机的 Coding Agent</h3>
+        <p class="ob-sub" id="obScanSub">正在扫描…</p>
+        <div class="ob-agents" id="obAgents"></div>
+        <p class="ob-note">没列出的不用管：后续装好后，在托盘菜单「设置 → Agent」里都能开关与排序。</p>
+      </div>
+    </section>
+
+    <section class="ob-step">
+      <div class="ob-no">2</div>
+      <div class="ob-main">
+        <h3>选一个城市</h3>
+        <p class="ob-sub">天气与预警将按这个城市显示（之后可在设置里随时改）。</p>
+        <div class="ob-row">
+          <select id="obCity"></select>
+          <span class="ob-msg" id="obCityMsg"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="ob-step">
+      <div class="ob-no">3</div>
+      <div class="ob-main">
+        <h3>把岛停在哪条边？</h3>
+        <p class="ob-sub">之后也可以直接拖动岛身，它会自动吸附到最近的红线边。</p>
+        <div class="ob-edges" id="obEdges">
+          <button class="ob-edge" data-edge="top"><span class="ob-screen top"><i></i></span><b>顶部居中</b><em>最顺手，默认</em></button>
+          <button class="ob-edge" data-edge="left"><span class="ob-screen left"><i></i></span><b>左侧居中</b><em>竖排滑轨</em></button>
+          <button class="ob-edge" data-edge="right"><span class="ob-screen right"><i></i></span><b>右侧居中</b><em>竖排滑轨</em></button>
+        </div>
+        <label class="ob-check"><input type="checkbox" id="obAuto" checked><span>开机自动启动 Atoll</span></label>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ob-foot">
+    <span class="ob-err" id="obErr"></span>
+    <button id="obDone" class="ob-primary">完成，开始使用</button>
+  </footer>
+</div>
+<script src="js/onboarding.js"></script>
+</body>
+</html>

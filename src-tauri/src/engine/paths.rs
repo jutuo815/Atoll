@@ -60,6 +60,11 @@ pub fn quota_file() -> PathBuf {
     data_dir().join("quota.json")
 }
 
+/// 剪贴板中转站：自己的 SQLite + 文件副本（原文件删了中转站还在）
+pub fn stash_dir() -> PathBuf {
+    data_dir().join("stash")
+}
+
 /// Agent 本地真实信号：任何 CLI / 脚本往这里写 `<app>.json`，岛上的环礁就会亮。
 /// 协议见 docs/MODULE.md「Agent 信号」。
 pub fn signals_dir() -> PathBuf {
@@ -69,6 +74,16 @@ pub fn signals_dir() -> PathBuf {
 /// 和风天气 Ed25519 私钥（只留本机；绝不发给前端）
 pub fn qweather_key_file() -> PathBuf {
     data_dir().join("qweather-ed25519-private.pem")
+}
+
+/// 和风天气分接口持久化缓存（按地点区分，防重启重复扣额度）
+pub fn weather_cache_file() -> PathBuf {
+    data_dir().join("weather-cache.json")
+}
+
+/// 和风天气按本地自然日统计的调用计数（软熔断用）
+pub fn weather_quota_file() -> PathBuf {
+    data_dir().join("weather-quota.json")
 }
 
 /// 日志：数据目录下的 `atoll-debug.log`（`ATOLL_LOG` 环境变量可以改到别处，调试用）
@@ -108,6 +123,11 @@ mod tests {
             index_dir(),
             shots_dir(),
             quota_file(),
+            stash_dir(),
+            signals_dir(),
+            qweather_key_file(),
+            weather_cache_file(),
+            weather_quota_file(),
         ] {
             assert!(p.starts_with(&base), "{} 应该落在 {} 下面", p.display(), base.display());
         }
@@ -119,5 +139,7 @@ mod tests {
         assert!(quota_file().ends_with("quota.json"));
         assert!(config_file().ends_with("config.json"));
         assert!(log_file().ends_with("atoll-debug.log"));
+        assert!(weather_cache_file().ends_with("weather-cache.json"));
+        assert!(weather_quota_file().ends_with("weather-quota.json"));
     }
 }

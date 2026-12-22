@@ -330,7 +330,7 @@ impl Module for Calendar {
         });
 
         let note = if days.is_empty() {
-            "法定节假日没取到（离线且没有缓存），网格只标公历｜农历/节气仍未接".to_string()
+            "法定节假日没取到（离线且没有缓存），网格只标公历｜农历/节气：本机离线算法".to_string()
         } else {
             let how = match state {
                 "net" => "联网更新",
@@ -338,7 +338,7 @@ impl Module for Calendar {
                 _ => "未知",
             };
             format!(
-                "节假日：{SRC} {}（{how}）｜农历·节气未接",
+                "节假日：{SRC} {}（{how}）｜农历·节气：本机离线算法",
                 got_years
                     .iter()
                     .map(|y| y.to_string())
@@ -346,6 +346,8 @@ impl Module for Calendar {
                     .join("/")
             )
         };
+
+        let almanac = crate::engine::almanac::day_info(t.year as i64, t.month as i64, t.day as i64);
 
         // 下一轮在下一个本地零点之后：跨零点自动重算今日高亮
         self.next_ms.store(
@@ -368,8 +370,8 @@ impl Module for Calendar {
             "next_work": next_work,
             "source": SRC,
             "state": state,
-            "lunar": Value::Null,
-            "solar_terms": Value::Null,
+            "lunar": almanac["lunar"],
+            "solar_terms": almanac["solar_terms"],
             "note": note,
         }))
     }

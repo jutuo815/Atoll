@@ -241,6 +241,79 @@ pub fn to_dib(bgra: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// CF_DIB 字节 → BGRA(top-down) + 宽高（剪贴板里拷来的图片转存用）
+///
+/// 认 BI_RGB 的 24/32 位 DIB（正高度=自底向上，负高度=自顶向下），以及 32 位 BI_BITFIELDS
+/// （最常见的 BGRA 掩码布局）。alpha 一律写 255：剪贴板里的图 alpha 常常是 0。
+pub fn dib_to_bgra(dib: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    if dib.len() < 40 {
+        return Err("DIB 太短".into());
+    }
+    let u32_at = |at: usize| u32::from_le_bytes([dib[at], dib[at + 1], dib[at + 2], dib[at + 3]]);
+    let bi_size = u32_at(0) as usize;
+    let w = i32::from_le_bytes([dib[4], dib[5], dib[6], dib[7]]);
+    let h_raw = i32::from_le_bytes([dib[8], dib[9], dib[10], dib[11]]);
+    let bpp = u16::from_le_bytes([dib[14], dib[15]]) as usize;
+    let compression = u32_at(16);
+    if w <= 0 || h_raw == 0 {
+        return Err("DIB 尺寸不对".into());
+    }
+    if bpp != 24 && bpp != 32 {
+        return Err(format!("不支持的 DIB 位深：{bpp}"));
+    }
+    if compression != 0 && !(compression == 3 && bpp == 32) {
+        return Err(format!("不支持的 DIB 压缩方式：{compression}"));
+    }
+    let header = bi_size.max(40);
+    // BI_BITFIELDS 且头只有 40 字节时，后面还跟 12 字节掩码
+    let offset = if compression == 3 && header == 40 {
+        40 + 12
+    } else {
+        header
+    };
+    let wu = w as usize;
+    let hu = h_raw.unsigned_abs() as usize;
+    let top_down = h_raw < 0;
+    let src_stride = (wu * bpp).div_ceil(32) * 4;
+    let need = offset + src_stride * hu;
+    if dib.len() < need {
+        return Err("DIB 数据不够一整张图".into());
+    }
+    let mut out = vec![0u8; wu * hu * 4];
+    for row in 0..hu {
+        let src_row = if top_down { row } else { hu - 1 - row };
+        let s = offset + src_row * src_stride;
+        let d = row * wu * 4;
+        if bpp == 32 {
+            for x in 0..wu {
+                let p = s + x * 4;
+                let q = d + x * 4;
+                out[q] = dib[p];
+                out[q + 1] = dib[p + 1];
+                out[q + 2] = dib[p + 2];
+                out[q + 3] = 255;
+            }
+        } else {
+            for x in 0..wu {
+                let p = s + x * 3;
+                let q = d + x * 4;
+                out[q] = dib[p];
+                out[q + 1] = dib[p + 1];
+                out[q + 2] = dib[p + 2];
+                out[q + 3] = 255;
+            }
+        }
+    }
+    Ok((out, w as u32, hu as u32))
+}
+
+/// CF_DIB 字节 → PNG 字节（剪贴板里的图存进中转站）
+pub fn dib_to_png(dib: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let (bgra, w, h) = dib_to_bgra(dib)?;
+    let png = to_png(&bgra, w, h)?;
+    Ok((png, w, h))
+}
+
 pub fn set_clipboard_dib(dib: &[u8]) -> Result<(), String> {
     crate::modules::clipboard::set_dib(dib)
 }

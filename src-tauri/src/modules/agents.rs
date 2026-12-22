@@ -91,6 +91,8 @@ struct Signal {
     state: String,
     text: String,
     need_id: String,
+    /// 单次任务耗时（毫秒）：来自上报的 duration_ms / started_at
+    elapsed_ms: Option<u64>,
 }
 
 const SIGNAL_TTL_DEFAULT: u64 = 300;
@@ -113,27 +115,80 @@ fn parse_signal(app_hint: &str, v: &Value, age_secs: u64) -> Option<Signal> {
     if age_secs > ttl {
         return None;
     }
-    let text = v
-        .get("text")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
     let raw_state = v
         .get("state")
         .and_then(|x| x.as_str())
         .unwrap_or("")
         .trim()
         .to_lowercase();
+    // 任务耗时：直接给 duration_ms，或给 started_at（毫秒时间戳）由这里算
+    let mut elapsed_ms: Option<u64> = v
+        .get("duration_ms")
+        .and_then(|x| x.as_u64())
+        .or_else(|| v.get("elapsed_ms").and_then(|x| x.as_u64()));
+    if elapsed_ms.is_none() {
+        if let Some(st) = v.get("started_at").and_then(|x| x.as_u64()) {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            if now_ms > st {
+                elapsed_ms = Some(now_ms - st);
+            }
+        }
+    }
+    let elapsed_text = elapsed_ms.filter(|&ms| ms >= 1000).map(|ms| {
+        let sec = ms / 1000;
+        if sec < 60 {
+            format!("{sec} 秒")
+        } else if sec < 3600 {
+            format!("{} 分 {} 秒", sec / 60, sec % 60)
+        } else {
+            format!("{} 小时 {} 分", sec / 3600, (sec % 3600) / 60)
+        }
+    });
+    let finished = matches!(
+        raw_state.as_str(),
+        "done" | "complete" | "completed" | "finish" | "finished" | "idle"
+    );
+    let mut text = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if matches!(raw_state.as_str(), "done" | "complete" | "completed" | "finish" | "finished")
+        && !text.starts_with("做完了")
+    {
+        if text.is_empty() {
+            text = "做完了".to_string();
+        } else {
+            text = format!("做完了 · {text}");
+        }
+    }
+    if finished {
+        if let Some(et) = &elapsed_text {
+            if !text.contains("用时") {
+                text = if text.is_empty() {
+                    format!("用时 {et}")
+                } else {
+                    format!("{text} · 用时 {et}")
+                };
+            }
+        }
+    }
     let state = match raw_state.as_str() {
-        "wait" | "waiting" | "need" => "wait",
-        "run" | "running" | "busy" => "run",
-        "err" | "error" | "failed" => "err",
-        "idle" | "done" => "idle",
+        "wait" | "waiting" | "need" | "approval" | "approve" | "wait_approval" | "ask" => "wait",
+        "run" | "running" | "busy" | "thinking" | "think" | "planning" | "plan" => "run",
+        "err" | "error" | "failed" | "fail" => "err",
+        "idle" | "done" | "complete" | "completed" | "finish" | "finished" => "idle",
         "" if !text.is_empty() => "wait",
         _ => return None, // 未知状态不猜
     }
     .to_string();
+    if state == "run" && text.is_empty() && matches!(raw_state.as_str(), "thinking" | "think" | "planning" | "plan") {
+        text = "思考中…".to_string();
+    }
     let need_id = v
         .get("need_id")
         .and_then(|x| x.as_str())
@@ -145,6 +200,7 @@ fn parse_signal(app_hint: &str, v: &Value, age_secs: u64) -> Option<Signal> {
         state,
         text,
         need_id,
+        elapsed_ms,
     })
 }
 
@@ -200,6 +256,150 @@ fn parse_needs(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// 真实数据源适配（方案 §3.1）：只读本地库 / 文件，不改它们，也不编状态
+#[derive(Clone, Debug)]
+struct AdapterInfo {
+    /// Some("run") = 库里明确显示在跑；None = 只换文案
+    state: Option<&'static str>,
+    activity: String,
+    when: String,
+}
+
+fn human_ago(ms: i64) -> String {
+    let d = (crate::engine::clock::unix_ms() - ms).max(0);
+    if d < 60_000 {
+        "刚刚".into()
+    } else if d < 3_600_000 {
+        format!("{} 分钟前", d / 60_000)
+    } else if d < 86_400_000 {
+        format!("{} 小时前", d / 3_600_000)
+    } else {
+        format!("{} 天前", d / 86_400_000)
+    }
+}
+
+/// OpenCode：只读打开 `~/.local/share/opencode/opencode.db`（WAL 库），看最近一个会话。
+/// `time_busy > time_idle` = 正在跑；空闲落定 15 分钟内显示「做完了 · 任务名」。
+fn opencode_info() -> Option<AdapterInfo> {
+    let home = std::env::var("USERPROFILE").ok()?;
+    let db = std::path::PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("opencode")
+        .join("opencode.db");
+    if !db.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(300));
+    let (id, title, tb, ti, outcome): (String, String, i64, i64, String) = conn
+        .query_row(
+            "SELECT id, COALESCE(title,''), COALESCE(time_busy,0), COALESCE(time_idle,0), COALESCE(idle_outcome,'')
+             FROM session_v2 ORDER BY time_updated DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .ok()?;
+    // 最近一条消息的类型与时间（'assistant' = 还在产出；'idle' = 收尾）
+    let last: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT COALESCE(type,''), COALESCE(time_created,0) FROM session_message
+             WHERE session_id = ?1 ORDER BY time_created DESC LIMIT 1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let now = crate::engine::clock::unix_ms();
+    let title = title.trim().trim_end_matches([' ', '-']).to_string();
+    let busy_now = tb > ti && now.saturating_sub(tb.max(1)) < 6 * 3_600_000;
+    if busy_now {
+        let last_t = last.as_ref().map(|x| x.1).unwrap_or(tb).max(tb);
+        return Some(AdapterInfo {
+            state: Some("run"),
+            activity: if title.is_empty() { "正在跑".into() } else { clip(&title, 30) },
+            when: human_ago(last_t),
+        });
+    }
+    if outcome == "succeeded" && ti > 0 && now.saturating_sub(ti) < 15 * 60_000 {
+        return Some(AdapterInfo {
+            state: None,
+            activity: if title.is_empty() {
+                "做完了".into()
+            } else {
+                format!("做完了 · {}", clip(&title, 26))
+            },
+            when: human_ago(ti),
+        });
+    }
+    // 不在跑也不算「刚做完」：能读到的只有最近活动时间
+    if ti > 0 || tb > 0 {
+        let last_t = ti.max(tb).max(last.as_ref().map(|x| x.1).unwrap_or(0));
+        return Some(AdapterInfo {
+            state: None,
+            activity: if title.is_empty() { "OpenCode".into() } else { clip(&title, 30) },
+            when: format!("最近活动 {}", human_ago(last_t)),
+        });
+    }
+    None
+}
+
+/// Antigravity：看 `~/.gemini/antigravity/conversations/*.db` 的最新修改时间 + annotations 里的标题。
+/// 只能推断的写「最近活动 X 分钟前」，不写「正在思考」。
+fn antigravity_info() -> Option<AdapterInfo> {
+    let home = std::env::var("USERPROFILE").ok()?;
+    let base = std::path::PathBuf::from(home).join(".gemini").join("antigravity");
+    let conv = base.join("conversations");
+    let rd = std::fs::read_dir(&conv).ok()?;
+    let mut latest: Option<(String, std::time::SystemTime)> = None;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("db") {
+            continue;
+        }
+        let Ok(md) = e.metadata() else { continue };
+        let Ok(mt) = md.modified() else { continue };
+        let id = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        if latest.as_ref().map(|(_, t)| mt > *t).unwrap_or(true) {
+            latest = Some((id, mt));
+        }
+    }
+    let (id, mt) = latest?;
+    let ms = mt
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut title = String::new();
+    if let Ok(txt) = std::fs::read_to_string(base.join("annotations").join(format!("{id}.pbtxt"))) {
+        if let Some(pos) = txt.find("title:\"") {
+            let rest = &txt[pos + 7..];
+            let mut out = String::new();
+            let mut esc = false;
+            for c in rest.chars() {
+                if esc {
+                    out.push(c);
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    out.push(c);
+                }
+            }
+            title = out.trim().to_string();
+        }
+    }
+    Some(AdapterInfo {
+        state: None,
+        activity: if title.is_empty() { "Antigravity".into() } else { clip(&title, 30) },
+        when: format!("最近活动 {}", human_ago(ms)),
+    })
+}
+
 impl Module for Agents {
     fn id(&self) -> &'static str {
         "agents"
@@ -214,7 +414,7 @@ impl Module for Agents {
         Cost::THREAD
     }
     /// 这一项要枚举全机进程 + 逐窗口查标题，机器忙的时候 800ms 不够，
-    /// 一超时「我自己」那行就报「取不到数据」，太吵；给 2.5s。
+    /// 超时会导致 Agent 行报「取不到数据」，给 2.5s。
     fn budget(&self) -> Duration {
         Duration::from_millis(2500)
     }
@@ -253,6 +453,9 @@ impl Module for Agents {
 
         let mut running = 0usize;
         let mut rows: Vec<Value> = Vec::new();
+        // 本地真实数据源（只读）：有 DB 才看，没有就退回进程/窗口
+        let oc_info = opencode_info();
+        let ag_info = antigravity_info();
         for s in srcs.iter() {
             let key = s.process.unwrap_or(s.app).to_ascii_lowercase();
             let probe = probes.get(&key).cloned().unwrap_or_default();
@@ -287,7 +490,29 @@ impl Module for Agents {
             // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::probe_apps），或信号说 run
             let sig_run = sig.map(|x| x.state == "run").unwrap_or(false);
             let sig_err = sig.map(|x| x.state == "err").unwrap_or(false);
-            let busy = is_up && (probe.busy_pct >= crate::engine::activate::BUSY_PCT || sig_run);
+
+            // 外部信号优先；没有信号时用本地真实数据源（OpenCode 库 / Antigravity 会话）
+            let adapter = match s.app {
+                "OpenCode" => oc_info.as_ref(),
+                "Antigravity" => ag_info.as_ref(),
+                _ => None,
+            };
+            let mut adapter_state: Option<&'static str> = None;
+            let mut when = String::new();
+            if !is_acked && sig.is_none() {
+                if let Some(a) = adapter {
+                    if is_up || a.state.is_some() {
+                        if !a.activity.is_empty() {
+                            activity = clip(&a.activity, 34);
+                        }
+                        when = a.when.clone();
+                        adapter_state = a.state;
+                    }
+                }
+            }
+            let busy = adapter_state == Some("run")
+                || sig_run
+                || (is_up && probe.busy_pct >= crate::engine::activate::BUSY_PCT);
 
             if needs_action {
                 activity = need_text.clone();
@@ -321,58 +546,31 @@ impl Module for Agents {
                     "wait"
                 } else if sig_err {
                     "err"
-                } else if is_up && busy {
+                } else if busy {
                     "run"
                 } else {
                     ""
                 },
                 "activity": activity,
-                "when": "",
+                "when": when,
                 "running": is_up,
                 "window": window,
                 "need_id": need_id,
                 "need_text": need_text,
                 "needs_action": needs_action,
                 "acked": is_acked,
+                "elapsed_ms": sig.and_then(|x| x.elapsed_ms),
                 "icon": icons.get(s.app).cloned().map(Value::String).unwrap_or(Value::Null),
             }));
         }
 
-        // ── 我自己这一行 ──────────────────────────────────────────────
-        // 岛背后那个助手（豆包）也占一格：它确实是这套系统里在跑的一员。
-        // 只写读得到的东西：进程在（就是本进程），以及"这套岛自己有没有异常"。
-        // 不写"正在思考"这种要靠猜的话——那是编的。
-        let broken = crate::engine::health::broken_modules();
-        let broken_ids = crate::engine::health::broken_ids();
-        // 模块挂了就变成"要你去看一眼"的事：红色环 + 「去处理」按钮，
-        // 按钮把岛翻到那一页（need_id 用 mod:<id> 前缀，前端照这个前缀认）
-        let self_need = broken_ids
-            .first()
-            .map(|(id, t)| (format!("mod:{id}"), format!("{t} 取不到数据 · 去看一眼")))
-            .unwrap_or_default();
-        let self_row = json!({
-            "app": "豆包",
-            "letter": "豆",
-            "state": if broken.is_empty() { "" } else { "err" },
-            "activity": if broken.is_empty() {
-                "在线 · 待命".to_string()
-            } else {
-                format!("{} 取不到数据", broken.join("、"))
-            },
-            "when": "",
-            "running": true,
-            "window": Value::Null,
-            "need_id": self_need.0.clone(),
-            "need_text": self_need.1.clone(),
-            "needs_action": !self_need.0.is_empty(),
-            "acked": false,
-            "self": true,
-            "icon": Value::Null,   // 前端用 I.icons.me 画，不走应用图标那条路
-        });
-        rows.insert(0, self_row);
-
         let total = rows.len();
-        running += 1; // 我自己总是在线
+
+// 模块异常不再伪装成「豆包」这个 Agent：作为独立的健康微状态给前端（长条小点 + 页脚提示）
+        let broken = crate::engine::health::broken_ids();
+        let health = json!({
+            "broken": broken.iter().map(|(id, t)| json!({ "id": id, "title": t })).collect::<Vec<_>>(),
+        });
 
         // 仲裁：有待处理的事就是候选（优先级 1，和 §3.3 的「等你决定」同级）
         let cands: Vec<crate::engine::headline::Candidate> = rows
@@ -416,6 +614,7 @@ impl Module for Agents {
             "headline": headline,
             "summary": { "running": running, "total": total },
             "hidden": others,
+            "health": health,
             "source": "进程与窗口扫描",
         }))
     }
@@ -531,8 +730,18 @@ mod tests {
         // 不写 app 时用文件名兜底
         let hinted = json!({ "state": "wait", "text": "等你确认" });
         assert_eq!(parse_signal("Gemini", &hinted, 0).unwrap().app, "Gemini");
-        // 未知状态 / 空文件 → 丢弃，不猜
-        assert!(parse_signal("x", &json!({ "app": "Muse", "state": "thinking" }), 0).is_none());
+        // 未知状态不猜（thinking 已在 parse_signal 映射为 run）
+        assert!(parse_signal("x", &json!({ "app": "Muse", "state": "weird" }), 0).is_none());
+        // 状态桥接协议：thinking → run，wait_approval → wait，done + duration_ms 带出耗时
+        let th = parse_signal("x", &json!({ "app": "Claude Code", "state": "thinking" }), 0).unwrap();
+        assert_eq!(th.state, "run");
+        assert!(th.text.contains("思考中"));
+        let wa = parse_signal("x", &json!({ "app": "Cursor", "state": "wait_approval", "text": "改 3 个文件" }), 0).unwrap();
+        assert_eq!(wa.state, "wait");
+        let dn = parse_signal("x", &json!({ "app": "Codex", "state": "done", "duration_ms": 83_000 }), 0).unwrap();
+        assert_eq!(dn.state, "idle");
+        assert_eq!(dn.elapsed_ms, Some(83_000));
+        assert!(dn.text.contains("用时 1 分 23 秒"), "{}", dn.text);
         assert!(parse_signal("", &json!({ "state": "wait", "text": "t" }), 0).is_none());
     }
 }

@@ -61,6 +61,16 @@ impl Module for Clip {
             };
             (c.clip.hotkey.clone(), c.clip.to.clone(), ch, model, ok)
         };
+        // 每张截图带一句 OCR 文字（后台识别完才有）：面板上能看到「图里认出了什么」
+        let ocr_map: std::collections::HashMap<String, String> =
+            crate::modules::stash::StashStore::open()
+                .map(|s| {
+                    shots
+                        .iter()
+                        .filter_map(|sh| s.shot_ocr_get(&sh.name).map(|t| (sh.name.clone(), t)))
+                        .collect()
+                })
+                .unwrap_or_default();
         Ok(json!({
             "dir": shot::shots_dir().display().to_string(),
             "total": total,
@@ -75,6 +85,8 @@ impl Module for Clip {
                 "h": s.h,
                 "bytes": s.bytes,
                 "at_ms": s.at_ms,
+                "ocr": crate::modules::stash::preview_of(ocr_map.get(&s.name).map(|x| x.as_str()).unwrap_or("")),
+                "has_ocr": ocr_map.contains_key(&s.name),
             })).collect::<Vec<_>>(),
         }))
     }
@@ -155,41 +167,60 @@ pub fn cancel(app: &tauri::AppHandle) {
 ///
 /// 顺序不能反：**先藏覆盖层、再等 120ms、再抓**。Windows 隐藏一个分层窗口要几帧，
 /// 立刻抓会把自己的压暗层一起截进去（实测过：图整体发灰）。
+///
+/// DPI：跨显示器时覆盖层里的 `devicePixelRatio` 是主屏那个值，副屏缩放不同的话
+/// 不能拿它换算；这里一律用覆盖层窗口自己的 `scale_factor()`，并夹到虚拟屏幕的
+/// 物理矩形里，保证「框里看到什么就抓到什么」。
 pub fn grab(
     app: &tauri::AppHandle,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    scale: f64,
+    _scale: f64,
 ) -> Result<ShotOut, String> {
     use tauri::Manager;
 
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    if w < 4.0 || h < 4.0 {
+    if !(w.is_finite() && h.is_finite() && x.is_finite() && y.is_finite()) || w < 4.0 || h < 4.0 {
         return Err("框太小了".into());
     }
 
+    // 抓图前记下覆盖层原点与所在显示器，抓完在选区下方浮出工具条
+    let (clip_origin, overlay_scale, mon_bounds) = {
+        use tauri::Manager;
+        match app.get_webview_window("clip") {
+            Some(w) => {
+                let pos = w.outer_position().ok();
+                let sc = w.scale_factor().unwrap_or(1.0);
+                let mon = w.current_monitor().ok().flatten().map(|m| {
+                    let s = m.scale_factor();
+                    let ps = m.position();
+                    let sz = m.size();
+                    (
+                        ps.x as f64 / s,
+                        ps.y as f64 / s,
+                        ps.x as f64 / s + sz.width as f64 / s,
+                        ps.y as f64 / s + sz.height as f64 / s,
+                    )
+                });
+                (pos, sc, mon)
+            }
+            None => (None, 1.0, None),
+        }
+    };
+    let scale = if overlay_scale.is_finite() && overlay_scale > 0.0 {
+        overlay_scale
+    } else {
+        1.0
+    };
     if let Some(win) = app.get_webview_window("clip") {
         let _ = win.hide();
     }
     std::thread::sleep(Duration::from_millis(120));
 
     let (vx, vy, vw, vh) = shot::virtual_screen();
-    let px = (x * scale).round() as i32;
-    let py = (y * scale).round() as i32;
-    let pw = (w * scale).round() as i32;
-    let ph = (h * scale).round() as i32;
-
-    // 夹到屏幕里：框可以贴边，但不能越界（越界 BitBlt 会填黑）
-    let gx = vx + px.clamp(0, vw.saturating_sub(1));
-    let gy = vy + py.clamp(0, vh.saturating_sub(1));
-    let gw = pw.clamp(1, vw - px.clamp(0, vw.saturating_sub(1)));
-    let gh = ph.clamp(1, vh - py.clamp(0, vh.saturating_sub(1)));
+    let screen = VirtualScreen { x: vx, y: vy, w: vw, h: vh };
+    let (gx, gy, gw, gh) = physical_rect(x, y, w, h, scale, screen)?;
 
     let (bgra, gw, gh) = shot::grab(gx, gy, gw, gh)?;
     let png = shot::to_png(&bgra, gw, gh)?;
@@ -197,17 +228,269 @@ pub fn grab(
     let path = shot::save_png(&png, gw, gh)?;
     let _ = shot::set_clipboard_dib(&dib);
 
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     let bytes = png.len() as u64;
-    Ok(ShotOut {
-        name: path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default(),
+
+    // 后台跑一次系统 OCR，把图里的文字写进索引（本地搜索能搜到截图内容）；失败不打扰
+    let ocr_name = name.clone();
+    let _ = std::thread::Builder::new()
+        .name("shot-ocr".into())
+        .spawn(move || crate::modules::stash::ocr_shot_quiet(ocr_name));
+
+    let out = ShotOut {
+        name,
         path: path.display().to_string(),
         w: gw,
         h: gh,
         bytes,
-    })
+    };
+    // 选区下方浮出极简工具条（复制 / OCR / 翻译 / 置顶 / 保存）
+    // 坐标换算回覆盖层逻辑像素：工具条窗口是普通窗口，位置用逻辑像素
+    let ox = clip_origin.map(|p| p.x as f64 / scale).unwrap_or(0.0);
+    let oy = clip_origin.map(|p| p.y as f64 / scale).unwrap_or(0.0);
+    let _ = open_bar(app, &out, ox + x, oy + y + h + 10.0, mon_bounds);
+    Ok(out)
+}
+
+/// 虚拟屏幕物理边界：多屏时原点可能为负。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VirtualScreen {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// 覆盖层 CSS 矩形 → 虚拟屏幕物理矩形（夹到屏幕范围内，越界 BitBlt 会填黑）。
+/// 单独抽出来给单测覆盖：多屏负原点、高 DPI、贴边裁切都在这里定。
+pub(crate) fn physical_rect(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+    screen: VirtualScreen,
+) -> Result<(i32, i32, i32, i32), String> {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    if screen.w <= 0 || screen.h <= 0 {
+        return Err("拿不到屏幕尺寸".into());
+    }
+    let fx = (x * scale).round();
+    let fy = (y * scale).round();
+    let fw = (w * scale).round();
+    let fh = (h * scale).round();
+
+    // CSS 坐标原点就是虚拟屏幕左上角；换算为虚拟屏幕物理坐标后与屏幕矩形求交。
+    let vx = screen.x as f64;
+    let vy = screen.y as f64;
+    let vx2 = vx + screen.w as f64;
+    let vy2 = vy + screen.h as f64;
+    let x1 = (vx + fx).max(vx);
+    let y1 = (vy + fy).max(vy);
+    let x2 = (vx + fx + fw).min(vx2);
+    let y2 = (vy + fy + fh).min(vy2);
+    if x2 <= x1 || y2 <= y1 {
+        return Err("选区完全在屏幕外".into());
+    }
+    Ok((x1 as i32, y1 as i32, (x2 - x1) as i32, (y2 - y1) as i32))
+}
+
+/// 选区工具条窗口（clipbar）：紧贴选区下方（下面放不下就翻到选区上方），始终置顶
+fn open_bar(
+    app: &tauri::AppHandle,
+    shot: &ShotOut,
+    sx: f64,
+    sy: f64,
+    mon: Option<(f64, f64, f64, f64)>,
+) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+    if let Some(old) = app.get_webview_window("clipbar") {
+        let _ = old.close();
+    }
+    const BAR_W: f64 = 460.0;
+    const BAR_H: f64 = 190.0;
+    let mut bx = sx;
+    let mut by = sy;
+    if let Some((mx0, my0, mx1, my1)) = mon {
+        let min_x = mx0 + 8.0;
+        let max_x = (mx1 - BAR_W - 8.0).max(min_x);
+        bx = bx.clamp(min_x, max_x);
+        let min_y = my0 + 8.0;
+        let max_y = (my1 - BAR_H - 8.0).max(min_y);
+        if by > max_y {
+            // 下面放不下：尝试翻到选区上方（sy 已经是「选区底部 + 间距」）
+            by = sy - 54.0 - BAR_H;
+        }
+        by = by.clamp(min_y, max_y);
+    }
+    let url = format!(
+        "clipbar.html?name={}&w={}&h={}",
+        percent_encode(&shot.name),
+        shot.w,
+        shot.h
+    );
+    let win = WebviewWindowBuilder::new(app, "clipbar", WebviewUrl::App(url.into()))
+        .title("Atoll 截图工具")
+        .inner_size(BAR_W, BAR_H)
+        .position(bx, by)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(true)
+        .visible(true)
+        .build()
+        .map_err(|e| format!("建截图工具条失败：{e}"))?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+pub fn close_bar(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("clipbar") {
+        let _ = w.close();
+    }
+}
+
+/// 「保存」：复制一份到 图片\\Atoll\\ 下（不覆盖同名，冲突加 -2、-3）
+pub fn save_to_pictures(name: &str) -> Result<String, String> {
+    let src = shot::shots_dir().join(sanitize(name)?);
+    if !src.is_file() {
+        return Err("这张截图已经不在了".into());
+    }
+    let home = std::env::var("USERPROFILE").map_err(|_| "读不到 USERPROFILE".to_string())?;
+    let dir = std::path::PathBuf::from(home).join("Pictures").join("Atoll");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
+    let stem = name.trim_end_matches(".png");
+    let mut target = dir.join(name);
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{stem}-{n}.png"));
+        n += 1;
+    }
+    std::fs::copy(&src, &target).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(target.display().to_string())
+}
+
+/// 截图的本机绝对路径（贴图窗口 / 拖出用）
+pub fn shot_path(name: &str) -> Result<String, String> {
+    let p = shot::shots_dir().join(sanitize(name)?);
+    if !p.is_file() {
+        return Err("这张截图已经不在了".into());
+    }
+    Ok(p.display().to_string())
+}
+
+/// 贴图悬浮置顶：开一个无边框置顶小窗显示截图，可拖动、滚轮缩放、双击关闭
+///
+/// 注意：
+///   · `skip_taskbar(true)` 并在建窗后补 `WS_EX_TOOLWINDOW`，贴图只挂在桌面上，绝不出现在任务栏；
+///   · 尺寸按逻辑像素算（无边框窗口的 inner_size 本来就是逻辑像素），
+///     不能把物理像素宽高直接塞进去，否则 150%/200% DPI 下会放大 1.5~2 倍；
+///   · 窗口落在光标所在的显示器（多屏时在鼠标那块屏上），不固定主屏；
+///   · 先 `visible(false)` 建好、摆好位置再 show，避免左上角闪一下。
+pub fn pin_image(app: &tauri::AppHandle, name: &str) -> Result<String, String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    let p = shot::shots_dir().join(sanitize(name)?);
+    if !p.is_file() {
+        return Err("这张截图已经不在了".into());
+    }
+    if let Some(old) = app.get_webview_window("clippin") {
+        let _ = old.close();
+    }
+    let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+    let (_, pw, ph) = shot::png_to_rgba(&bytes)?;
+    let (w, h) = (pw as f64, ph as f64);
+    let scale = (360.0 / w.max(1.0)).min(1.0);
+    let iw = (w * scale).max(120.0);
+    let ih = (h * scale).max(80.0);
+    let url = format!("pin.html?name={}", percent_encode(name));
+    let (ax, ay) = pin_pos(app, iw, ih);
+    let win = WebviewWindowBuilder::new(app, "clippin", WebviewUrl::App(url.into()))
+        .title("Atoll 贴图")
+        .inner_size(iw, ih)
+        .position(ax, ay)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .focused(true)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("开贴图窗口失败：{e}"))?;
+    // 无边框置顶窗：补一次「不进任务栏」的扩展样式，防止 Tauri 建窗时又加回 APPWINDOW
+    #[cfg(windows)]
+    {
+        let _ = crate::apply_no_activate(&win);
+    }
+    let _ = win.show();
+    let _ = win.set_always_on_top(true);
+    Ok("已贴到屏幕上（拖动移动 · 滚轮缩放 · 双击 / 右键关闭）".into())
+}
+
+/// 贴图窗口落点（逻辑坐标）：落在光标所在显示器，没有光标信息就更到主屏居中
+fn pin_pos(app: &tauri::AppHandle, iw: f64, ih: f64) -> (f64, f64) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        let has = unsafe { GetCursorPos(&mut pt) }.is_ok();
+        let monitor = if has {
+            app.available_monitors()
+                .ok()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|m| {
+                    let mp = m.position();
+                    let ms = m.size();
+                    pt.x >= mp.x && pt.x < mp.x + ms.width as i32 && pt.y >= mp.y && pt.y < mp.y + ms.height as i32
+                })
+                .or_else(|| app.primary_monitor().ok().flatten())
+        } else {
+            app.primary_monitor().ok().flatten()
+        };
+        if let Some(m) = monitor {
+            let s = m.scale_factor();
+            let pos = m.position().to_logical::<f64>(s);
+            let size = m.size().to_logical::<f64>(s);
+            let x = pos.x + ((size.width - iw) / 2.0).max(0.0);
+            let y = pos.y + ((size.height - ih) / 2.0).max(0.0);
+            return (x, y);
+        }
+    }
+    let _ = (app, iw, ih);
+    (120.0, 120.0)
+}
+
+pub fn close_pin(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("clippin") {
+        let _ = w.close();
+    }
 }
 
 /// 缩略图（最长边 260px 的 data URL）。面板里一行一张，前端自己缓存。
@@ -217,7 +500,7 @@ pub fn thumb(name: &str) -> Result<String, String> {
 }
 
 /// 用系统默认程序打开路径（文件或目录）
-fn open_path(p: &std::path::Path) -> Result<String, String> {
+pub fn open_path(p: &std::path::Path) -> Result<String, String> {
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
@@ -468,5 +751,40 @@ mod tests {
         assert!(sanitize("a\\b.png").is_err());
         assert!(sanitize("config.json").is_err());
         assert!(sanitize("").is_err());
+    }
+
+    fn vs(x: i32, y: i32, w: i32, h: i32) -> VirtualScreen {
+        VirtualScreen { x, y, w, h }
+    }
+
+    #[test]
+    fn physical_rect_scales_and_clamps_on_negative_virtual_origin() {
+        // 副屏在主屏左边：虚拟屏幕原点为负。100% DPI，选区在第二屏。
+        let (gx, gy, gw, gh) = physical_rect(100.0, 50.0, 400.0, 300.0, 1.0, vs(-1920, 0, 4480, 1440)).unwrap();
+        assert_eq!((gx, gy, gw, gh), (-1820, 50, 400, 300));
+
+        // 150% DPI：CSS 矩形 × 1.5 换算到物理像素。
+        let (gx, gy, gw, gh) = physical_rect(100.0, 50.0, 400.0, 300.0, 1.5, vs(0, 0, 3840, 2160)).unwrap();
+        assert_eq!((gx, gy, gw, gh), (150, 75, 600, 450));
+
+        // 200% DPI：数字取整不丢像素。
+        let (_, _, gw, gh) = physical_rect(10.2, 10.7, 200.4, 100.1, 2.0, vs(0, 0, 5120, 2880)).unwrap();
+        assert_eq!((gw, gh), (401, 200));
+    }
+
+    #[test]
+    fn physical_rect_clamps_selection_to_screen_edge() {
+        // 选区拖出屏幕右/下边缘：不能越界（BitBlt 越界会填黑）。
+        let (gx, gy, gw, gh) = physical_rect(3700.0, 2050.0, 500.0, 400.0, 1.0, vs(0, 0, 3840, 2160)).unwrap();
+        assert_eq!((gx, gy, gw, gh), (3700, 2050, 140, 110));
+
+        // 负坐标（从屏幕外往内拖）贴到虚拟屏幕原点。
+        let (gx, gy, gw, gh) = physical_rect(-30.0, -20.0, 200.0, 100.0, 1.0, vs(-1920, 0, 1920, 1080)).unwrap();
+        assert_eq!((gx, gy, gw, gh), (-1920, 0, 170, 80));
+
+        // 异常缩放回退到 1.0；屏幕尺寸非法报错。
+        let (_, _, gw, _) = physical_rect(0.0, 0.0, 100.0, 100.0, f64::NAN, vs(0, 0, 1920, 1080)).unwrap();
+        assert_eq!(gw, 100);
+        assert!(physical_rect(0.0, 0.0, 100.0, 100.0, 1.0, vs(0, 0, 0, 1080)).is_err());
     }
 }
