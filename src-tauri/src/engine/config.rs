@@ -181,14 +181,35 @@ impl Default for QWeatherCfg {
     }
 }
 
-/// Agent 列表的顺序与隐藏（面板里 Agent 行右侧「⋯」改的就是这两个）
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Agent 列表的顺序、隐藏与桥接/审批/提醒偏好
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentsCfg {
     /// 被隐藏的应用名（本次不显示，数据照常刷新）
     pub hidden: Vec<String>,
     /// 自定义顺序（应用名）；不在表里的排在后面，保持默认相对顺序
     pub order: Vec<String>,
+    /// 是否允许在岛内直接审批工具权限（Allow / Deny）；默认关（克制只展示）
+    pub inline_approval: bool,
+    /// 长任务完成 / 等审批 / 报错时播放柔和提示音（全屏自动静音）；默认关
+    pub sound_notify: bool,
+    /// 触发「完成」提示音的最短任务时长（秒），默认 30 秒
+    pub sound_min_secs: u32,
+    /// 本地桥接监听端口，默认 17850
+    pub bridge_port: u16,
+}
+
+impl Default for AgentsCfg {
+    fn default() -> Self {
+        Self {
+            hidden: Vec::new(),
+            order: Vec::new(),
+            inline_approval: false,
+            sound_notify: false,
+            sound_min_secs: 30,
+            bridge_port: 17850,
+        }
+    }
 }
 
 /// 截图（`clip`）的口径

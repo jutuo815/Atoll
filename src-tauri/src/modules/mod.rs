@@ -6,6 +6,9 @@
 // prefs（设置）已从后台轮询模块下线：设置页只存在于托盘打开的独立窗口
 // （ui/prefs.html + prefs.js），岛的长条/面板里不再有这一页，也不再为它每 3s 读一次 config.json。
 
+pub mod agent_install;
+pub mod agent_probes;
+pub mod agent_store;
 pub mod agentbridge;
 pub mod agents;
 pub mod calendar;

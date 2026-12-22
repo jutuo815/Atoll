@@ -1302,10 +1302,68 @@
       return;
     }
 
+    const appr = e.target.closest("[data-appr-act]");
+    if (appr) {
+      e.stopPropagation();
+      const decision = appr.dataset.apprAct || "fallback";
+      const approvalId = appr.dataset.apprId || "";
+      const app = appr.dataset.app || "";
+      const pid = appr.dataset.pid ? Number(appr.dataset.pid) : null;
+      const project = appr.dataset.project || null;
+      const card = appr.closest(".agent-appr-card");
+      if (card) card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      try {
+        const msg = await I.invoke("resolve_agent_approval", {
+          approvalId,
+          decision,
+          reason: null,
+          app,
+          pid,
+          project,
+        });
+        I.log(`岛内审批：${msg}`);
+      } catch (err) {
+        I.log(`岛内审批失败：${err}`);
+        if (card) card.querySelectorAll("button").forEach((b) => (b.disabled = false));
+      }
+      return;
+    }
+
+    const histBtn = e.target.closest("[data-agent-hist-toggle]");
+    if (histBtn) {
+      e.stopPropagation();
+      if (I.toggleAgentHistory) I.toggleAgentHistory();
+      I.invoke("refresh_module", { id: "agents" }).catch(() => {});
+      return;
+    }
+
+    const subRow = e.target.closest(".agent-sub-row");
+    if (subRow) {
+      e.stopPropagation();
+      const app = subRow.dataset.app || "";
+      const pid = subRow.dataset.pid ? Number(subRow.dataset.pid) : null;
+      const project = subRow.dataset.project || null;
+      if (app) {
+        I.invoke("focus_agent_session", { app, pid, project })
+          .then((msg) => I.log(`精准跳窗：${msg}`))
+          .catch((err) => I.log(`精准跳窗失败 ${app}：${err}`));
+      }
+      return;
+    }
+
     const row = e.target.closest(".agent-row");
     if (row && !e.target.closest("[data-row-act]")) {
       e.stopPropagation();
-      if (row.dataset.app) focusApp(row.dataset.app);
+      if (row.dataset.app) {
+        const proj = row.dataset.project || null;
+        if (proj) {
+          I.invoke("focus_agent_session", { app: row.dataset.app, pid: null, project: proj })
+            .then((msg) => I.log(`focus：${msg}`))
+            .catch(() => focusApp(row.dataset.app));
+        } else {
+          focusApp(row.dataset.app);
+        }
+      }
       return;
     }
 

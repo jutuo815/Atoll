@@ -263,9 +263,7 @@ mod win {
         find_window(key).map(|(_, title)| title)
     }
 
-    pub fn focus(key: &str) -> Result<String, String> {
-        let (hwnd, title) = find_window(key)?;
-
+    fn bring_to_front(hwnd: HWND) {
         unsafe {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -286,8 +284,45 @@ mod win {
                 let _ = AttachThreadInput(fg_tid, me, false);
             }
         }
+    }
 
+    pub fn focus(key: &str) -> Result<String, String> {
+        let (hwnd, title) = find_window(key)?;
+        bring_to_front(hwnd);
         Ok(format!("{key} 已提到前台（{title}）"))
+    }
+
+    /// 精准跳窗：优先匹配 pid 窗口，其次匹配标题包含项目名的可见窗口，最后回退按应用名找
+    pub fn focus_precise(key: &str, pid: Option<u32>, project: Option<&str>) -> Result<String, String> {
+        if let Some(p) = pid {
+            let wins = windows_of(&[p]);
+            if let Some((hwnd, title)) = wins.get(&p) {
+                bring_to_front(*hwnd);
+                return Ok(format!("{key} 已精准切到 PID {p}（{title}）"));
+            }
+        }
+        if let Some(proj) = project.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut s = Titles {
+                wanted: Vec::new(),
+                best: HashMap::new(),
+            };
+            unsafe {
+                let _ = EnumWindows(Some(enum_titles), LPARAM(&mut s as *mut _ as isize));
+            }
+            let needle = proj.to_ascii_lowercase();
+            let mut matched: Option<(HWND, String)> = None;
+            for (_, (hwnd, _, title)) in s.best {
+                if title.to_ascii_lowercase().contains(&needle) {
+                    matched = Some((hwnd, title));
+                    break;
+                }
+            }
+            if let Some((hwnd, title)) = matched {
+                bring_to_front(hwnd);
+                return Ok(format!("{key} 已按项目「{proj}」切到窗口（{title}）"));
+            }
+        }
+        focus(key)
     }
 }
 
@@ -322,6 +357,19 @@ pub fn focus_app(app: &str) -> Result<String, String> {
     }
     #[cfg(not(windows))]
     {
+        Err(format!("{app}：当前平台不支持跳窗口"))
+    }
+}
+
+/// 精准跳窗：优先匹配 pid，其次匹配窗口标题里的项目名，最后退回按应用名查找
+pub fn focus_agent(app: &str, pid: Option<u32>, project: Option<&str>) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        win::focus_precise(app, pid, project)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, project);
         Err(format!("{app}：当前平台不支持跳窗口"))
     }
 }

@@ -147,6 +147,33 @@ pub fn known() -> Vec<Source> {
             exe: Some(format!("{la}\\Programs\\codex\\Codex.exe")),
             package_dir: None,
         },
+        Source {
+            app: "Windsurf",
+            letter: "W",
+            process: Some("windsurf"),
+            aliases: &[],
+            desktop: true,
+            exe: Some(format!("{la}\\Programs\\Windsurf\\Windsurf.exe")),
+            package_dir: None,
+        },
+        Source {
+            app: "Trae",
+            letter: "T",
+            process: Some("trae"),
+            aliases: &[],
+            desktop: true,
+            exe: Some(format!("{la}\\Programs\\Trae\\Trae.exe")),
+            package_dir: None,
+        },
+        Source {
+            app: "Kiro",
+            letter: "K",
+            process: Some("kiro"),
+            aliases: &[],
+            desktop: true,
+            exe: Some(format!("{la}\\Programs\\Kiro\\Kiro.exe")),
+            package_dir: None,
+        },
     ]
 }
 

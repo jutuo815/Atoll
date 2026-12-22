@@ -3015,3 +3015,250 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
 .atoll[data-dragging="1"] .shell {
   box-shadow: var(--shell-highlight), var(--shadow-shell), 0 0 0 1.5px var(--ring-pin);
 }
+
+/* ── Agent v2：多会话角标 / 项目标签 / 子会话 / 岛内零焦点直批卡 / 完成历史 ── */
+.agb-cnt {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--t1);
+  color: var(--bg);
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 12px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--bg);
+  pointer-events: none;
+}
+
+.agent-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.ag-cnt-pill,
+.ag-chip {
+  flex: none;
+  max-width: 82px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--t2);
+  background: color-mix(in srgb, var(--t1) 7%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-chip.sub {
+  color: var(--st-run);
+  background: color-mix(in srgb, var(--st-run) 12%, transparent);
+  font-weight: 600;
+}
+
+.agent-live-tm {
+  color: var(--st-run) !important;
+  font-weight: 600;
+}
+
+.agent-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 4px 26px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--t1) 10%, transparent);
+}
+
+.agent-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 6px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.agent-sub-row:hover {
+  background: var(--hover);
+}
+
+.agent-sub-row.wait {
+  background: color-mix(in srgb, var(--st-wait) 8%, transparent);
+}
+
+.sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--t3);
+}
+.sub-dot.run { background: var(--st-run); }
+.sub-dot.wait { background: var(--st-wait); }
+.sub-dot.err { background: var(--st-err); }
+
+.sub-proj {
+  font-weight: 600;
+  color: var(--t1);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub-br {
+  font-size: 10px;
+  color: var(--t3);
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub-act {
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+
+/* 岛内零焦点审批卡片 */
+.agent-appr-card {
+  margin: 4px 0 6px 26px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-wait) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--st-wait) 30%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-appr-card.danger {
+  background: color-mix(in srgb, var(--st-err) 10%, transparent);
+  border-color: color-mix(in srgb, var(--st-err) 45%, transparent);
+}
+
+.appr-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--st-wait);
+}
+
+.agent-appr-card.danger .appr-head {
+  color: var(--st-err);
+}
+
+.appr-cmd {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: var(--t1);
+  background: color-mix(in srgb, var(--t1) 6%, transparent);
+  padding: 4px 7px;
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.appr-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.appr-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 120ms ease, transform 100ms ease;
+}
+
+.appr-btn:hover { filter: brightness(1.08); }
+.appr-btn:active { transform: scale(0.97); }
+.appr-btn:disabled { opacity: 0.55; cursor: default; }
+
+.appr-btn.allow {
+  background: var(--st-run);
+  color: var(--on-accent);
+}
+.agent-appr-card.danger .appr-btn.allow {
+  background: var(--st-wait);
+}
+.appr-btn.deny {
+  background: color-mix(in srgb, var(--st-err) 18%, transparent);
+  color: var(--st-err);
+}
+.appr-btn.focus {
+  background: color-mix(in srgb, var(--t1) 9%, transparent);
+  color: var(--t2);
+  margin-left: auto;
+}
+
+/* 最近完成折叠区 */
+.agent-hist {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--t1) 8%, transparent);
+}
+
+.agent-hist-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: 0;
+  padding: 3px 4px;
+  color: var(--t3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.agent-hist-toggle:hover {
+  color: var(--t2);
+  background: var(--hover);
+}
+
+.agent-hist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.agent-hist-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  font-size: 11px;
+  color: var(--t2);
+  border-radius: 6px;
+}
+
+.agent-hist-row.err .h-txt { color: var(--st-err); }
+.agent-hist-row .h-app { font-weight: 600; color: var(--t1); flex: none; }
+.agent-hist-row .h-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-hist-row .h-dur { color: var(--t3); font-variant-numeric: tabular-nums; flex: none; }

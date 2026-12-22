@@ -1,11 +1,10 @@
-/* Agent 状态（模块 id: agents）
+/* Agent 状态（模块 id: agents · v2 多会话 + 实时计时 + 岛内零焦点直批 + 完成历史 + 柔和提示音）
  *
- * 数据契约见 agents.rs。五条硬规则写在这里，别在别处再判断一遍：
- *   · 行内容只来自进程与窗口（没在运行 / 窗口标题 / 在跑但没窗口），不推断任务状态；
- *   · 长条最左：**几个 Agent 几个零缝隙环礁徽章，挨着排**，徽章里只放应用自己的图标；
- *   · 徽章后面跟**一条状态消息**，几秒往上翻一次（上下翻页），文字颜色跟着这条的状态走；
- *   · 待处理的那条不翻页（常驻），徽章豆变琥珀、消息琥珀加粗 + 左侧圆点——「这条在喊你」；
- *   · 消息槽宽度固定、徽章宽度固定：翻页/换字都不改岛宽，避免一长一短地闪。
+ * 数据契约见 agents.rs。核心原则：
+ *   · 只画读得到的事实，不推断任务状态；
+ *   · 长条最左：每个 Agent 一颗 26×26 环礁徽章，多会话时右下角显示数字角标；
+ *   · 待审批/待处理常驻不翻页（琥珀豆 + 琥珀字），运行态实时读秒；
+ *   · 面板里多会话按 App 分组展开子会话行，支持岛内零焦点直批（允许 / 拒绝 / 去窗口）与最近完成折叠历史。
  */
 (function (I) {
   const TONE = {
@@ -15,7 +14,76 @@
     "": { cls: "", color: "var(--t2)" },
   };
 
-  /** 一条 Agent 现在的"状态色"：等你 > 出错 > 真在干活 > 开着但闲着（只看读得到的事实） */
+  let histOpen = false;
+  const prevStateByApp = new Map();
+  let audioCtx = null;
+
+  /** 柔和提示音（Web Audio 合成，零外部资源；仅在用户开启且非全屏时响） */
+  function playChime(kind) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      const now = audioCtx.currentTime;
+      const playTone = (freq, start, dur, gainPeak) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(gainPeak, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      };
+      if (kind === "wait") {
+        playTone(660, now, 0.14, 0.055);
+        playTone(880, now + 0.12, 0.18, 0.055);
+      } else if (kind === "err") {
+        playTone(330, now, 0.22, 0.06);
+      } else {
+        playTone(587.3, now, 0.16, 0.045);
+      }
+    } catch (_) {}
+  }
+
+  /** 检测状态跃迁并触发提示音（非全屏 + 开启提示音） */
+  function checkTransitions(data) {
+    const prefs = (data && data.prefs) || {};
+    const rows = rowsOf(data);
+    const canSound = !!prefs.sound_notify && !prefs.fullscreen;
+    const minMs = Math.max(5, Number(prefs.sound_min_secs || 30)) * 1000;
+    for (const r of rows) {
+      const cur = r.needs_action ? "wait" : r.state || "";
+      const prev = prevStateByApp.get(r.app);
+      if (prev !== undefined && prev !== cur && canSound) {
+        if (cur === "wait") {
+          playChime("wait");
+        } else if (cur === "err") {
+          playChime("err");
+        } else if (prev === "run" && cur === "" && (r.elapsed_ms || 0) >= minMs) {
+          playChime("done");
+        }
+      }
+      prevStateByApp.set(r.app, cur);
+    }
+  }
+
+  function fmtLiveElapsed(startedAt, nowMs) {
+    if (!startedAt || startedAt <= 0) return "";
+    const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    if (m >= 60) {
+      const h = Math.floor(m / 60);
+      return `${h}:${String(m % 60).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
   function toneOf(r) {
     if (r.needs_action) return "wait";
     if (r.state === "err") return "err";
@@ -26,7 +94,6 @@
   const isOff = (r) =>
     r.online === false || (r.online === undefined && r.running === false);
 
-  /** 翻页：旧的往上走、新的从下面进来（180ms，别拖） */
   function flip(b, text, color) {
     b.style.transition = "transform .16s ease, opacity .16s ease";
     b.style.transform = "translateY(-100%)";
@@ -44,26 +111,27 @@
     }, 160);
   }
 
-  /** 一条 Agent 要说的那句话 */
   function msgOf(r) {
-    if (r.needs_action) return `${r.app} ${r.need_text || "等你处理"}`;
+    const proj = r.project ? `[${r.project}] ` : "";
+    if (r.needs_action) return `${r.app} ${proj}${r.need_text || "等你处理"}`;
     if (r.state === "run") {
-      return `${r.app} 正在跑${r.activity ? " · " + r.activity : ""}`;
+      const sub = r.subagent_count > 0 ? ` (+${r.subagent_count})` : "";
+      return `${r.app} ${proj}${r.activity || "正在跑"}${sub}`;
     }
     if (r.state === "err") {
-      return `${r.app} ${r.activity || "出错了"}`;
+      return `${r.app} ${proj}${r.activity || "出错了"}`;
     }
     if (!r.online && !r.running) return `${r.app} 没在运行`;
-    // 在线但没有真实工作信号：稳态显示待命，环礁静止、豆薄荷绿
+    if (r.activity && r.activity.startsWith("做完了")) return `${r.app} ${r.activity}`;
     return `${r.app} · 在线 · 待命`;
   }
 
-  /** 面板 .st 文案：名字列已有 app，这里只放状态半句 */
   function stText(r) {
     if (r.needs_action) return r.activity || r.need_text || "等你处理";
     if (r.state === "run") return r.activity || "正在跑";
     if (r.state === "err") return r.activity || "出错了";
     if (!r.online && !r.running) return "没在运行";
+    if (r.activity && r.activity.startsWith("做完了")) return r.activity;
     return "在线 · 待命";
   }
 
@@ -77,10 +145,31 @@
   }
 
   function rowTitle(r) {
-    return (r.window || r.activity || r.app) + " · 点击跳到窗口";
+    const bits = [r.window || r.activity || r.app];
+    if (r.project) bits.push(`项目：${r.project}${r.branch ? " (" + r.branch + ")" : ""}`);
+    bits.push("点击跳到窗口");
+    return bits.join(" · ");
+  }
+
+  function metaHtml(r) {
+    const chips = [];
+    if (r.project) {
+      chips.push(
+        `<span class="ag-chip" title="${I.esc(r.branch ? r.project + " · " + r.branch : r.project)}">${I.esc(
+          r.project
+        )}</span>`
+      );
+    }
+    if (r.subagent_count > 0) {
+      chips.push(`<span class="ag-chip sub" title="并发子任务数">+${r.subagent_count}</span>`);
+    }
+    return chips.join("");
   }
 
   function tailHtml(r) {
+    if (r.approval_id) {
+      return "";
+    }
     if (r.needs_action) {
       return `<button class="go" data-go="${I.esc(r.app)}" data-need="${I.esc(
         r.need_id
@@ -89,106 +178,153 @@
     return r.acked ? `<span class="ok">已处理</span>` : "";
   }
 
-  function rowHtml(r) {
-    const when = r.when ? `<span class="tm">${I.esc(r.when)}</span>` : "";
+  /** 岛内零焦点直批卡片（Allow / Deny / 去窗口） */
+  function approvalCardHtml(app, s) {
+    if (!s || !s.approval_id) return "";
+    const danger = !!s.danger;
+    const tool = s.tool_name || "工具调用";
+    const preview = s.tool_preview || s.activity || "等待授权执行";
+    const pid = s.pid != null ? String(s.pid) : "";
+    const proj = s.project || "";
     return `
+      <div class="agent-appr-card${danger ? " danger" : ""}" data-appr-id="${I.esc(s.approval_id)}">
+        <div class="appr-head">
+          <span class="appr-tool">${danger ? "⚠ 高危 · " : ""}${I.esc(tool)}</span>
+          ${proj ? `<span class="ag-chip">${I.esc(proj)}</span>` : ""}
+        </div>
+        <div class="appr-cmd" title="${I.esc(preview)}">${I.esc(preview)}</div>
+        <div class="appr-btns">
+          <button class="appr-btn allow" data-appr-act="allow" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">${danger ? "确认允许" : "允许"}</button>
+          <button class="appr-btn deny" data-appr-act="deny" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">拒绝</button>
+          <button class="appr-btn focus" data-appr-act="fallback" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">去窗口</button>
+        </div>
+      </div>`;
+  }
+
+  /** 多会话展开子行（>=2 个会话时渲染） */
+  function subSessionsHtml(r) {
+    const sessions = Array.isArray(r.sessions) ? r.sessions : [];
+    const cards = [];
+    if (sessions.length <= 1) {
+      if (r.approval_id) {
+        cards.push(approvalCardHtml(r.app, sessions[0] || r));
+      }
+      return cards.join("");
+    }
+    const nowMs = Date.now();
+    const items = sessions
+      .map((s) => {
+        const tone = s.needs_action ? "wait" : s.coarse || "";
+        const live = s.started_at ? fmtLiveElapsed(s.started_at, nowMs) : "";
+        const tm = live
+          ? `<span class="tm agent-live-tm" data-started-at="${s.started_at}">${live}</span>`
+          : s.when
+          ? `<span class="tm">${I.esc(s.when)}</span>`
+          : "";
+        const pid = s.pid != null ? String(s.pid) : "";
+        const proj = s.project || s.session_id || "会话";
+        const branch = s.branch ? `<span class="sub-br">${I.esc(s.branch)}</span>` : "";
+        const subCard = s.approval_id ? approvalCardHtml(r.app, s) : "";
+        return `
+          <div class="agent-sub-item">
+            <div class="agent-sub-row${tone ? " " + tone : ""}" data-app="${I.esc(r.app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(s.project || "")}" title="点击精准跳到该会话窗口">
+              <i class="sub-dot ${tone || "idle"}"></i>
+              <span class="sub-proj">${I.esc(proj)}</span>
+              ${branch}
+              <span class="sub-act">${I.esc(s.activity || "待命")}</span>
+              <span class="grow"></span>
+              ${tm}
+            </div>
+            ${subCard}
+          </div>`;
+      })
+      .join("");
+    return `<div class="agent-sub-list">${items}</div>`;
+  }
+
+  function rowHtml(r) {
+    const nowMs = Date.now();
+    const live = r.state === "run" && r.started_at ? fmtLiveElapsed(r.started_at, nowMs) : "";
+    const when = live
+      ? `<span class="tm agent-live-tm" data-started-at="${r.started_at}">${live}</span>`
+      : r.when
+      ? `<span class="tm">${I.esc(r.when)}</span>`
+      : "";
+    const cnt = r.session_count > 1 ? `<span class="ag-cnt-pill">${r.session_count} 会话</span>` : "";
+    return `
+      <div class="agent-group" data-app="${I.esc(r.app)}">
         <div class="row agent-row${isOff(r) ? " off" : ""}${r.needs_action ? " wait" : ""}" data-app="${I.esc(
           r.app
-        )}" data-state="${I.esc(r.state || "")}" title="${I.esc(rowTitle(r))}">
+        )}" data-state="${I.esc(r.state || "")}" data-project="${I.esc(r.project || "")}" title="${I.esc(rowTitle(r))}">
           ${I.agentBadge(r)}
           <span class="name">${I.esc(r.app)}</span>
+          ${cnt}
+          ${metaHtml(r)}
           <span class="st">${I.esc(stText(r))}</span>
           <span class="grow"></span>
           ${when}
           ${tailHtml(r)}
           <button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>
-        </div>`;
+        </div>
+        ${subSessionsHtml(r)}
+      </div>`;
   }
 
-  function patchRow(node, r) {
-    const keep = [];
-    if (node.classList.contains("hl")) keep.push("hl");
-    if (node.classList.contains("menu-open")) keep.push("menu-open");
-    const wantCls = `row agent-row${isOff(r) ? " off" : ""}${r.needs_action ? " wait" : ""}${
-      keep.length ? " " + keep.join(" ") : ""
-    }`;
-    if (node.className !== wantCls) node.className = wantCls;
-    const state = r.state || "";
-    if (node.dataset.state !== state) node.dataset.state = state;
-    const title = rowTitle(r);
-    if (node.title !== title) node.title = title;
-    const badge = node.querySelector(":scope > .badge.agent");
-    if (badge) {
-      const wantBadge = badgeClass(r);
-      if (badge.className !== wantBadge) badge.className = wantBadge;
-      // 复用旋转层：只切 .agb-ring 的 src 到对应状态豆色图，节点不销毁、动画不重启
-      const ring = badge.querySelector(":scope > .agb-ring");
-      if (ring) {
-        const src = I.agentRingSrc(toneOf(r), isOff(r));
-        if (ring.dataset.ring !== src) {
-          ring.dataset.ring = src;
-          ring.src = src;
-        }
-      }
-    }
-    const name = node.querySelector(":scope > .name");
-    if (name && name.textContent !== r.app) name.textContent = r.app;
-    const st = node.querySelector(":scope > .st");
-    if (st && st.textContent !== stText(r)) st.textContent = stText(r);
-    const more = node.querySelector(":scope > .row-more");
-    let tm = node.querySelector(":scope > .tm");
-    if (r.when) {
-      if (!tm) {
-        tm = document.createElement("span");
-        tm.className = "tm";
-        const anchor = node.querySelector(":scope > .go, :scope > .ok, :scope > .row-more");
-        node.insertBefore(tm, anchor);
-      }
-      if (tm.textContent !== r.when) tm.textContent = r.when;
-    } else if (tm) {
-      tm.remove();
-    }
-    let go = node.querySelector(":scope > .go");
-    let ok = node.querySelector(":scope > .ok");
-    if (r.needs_action) {
-      if (ok) ok.remove();
-      if (!go) {
-        go = document.createElement("button");
-        go.className = "go";
-        go.title = "标记已处理，并跳到窗口";
-        node.insertBefore(go, more);
-      }
-      const need = r.need_id || "";
-      if (go.dataset.go !== r.app || go.dataset.need !== need) {
-        go.dataset.go = r.app;
-        go.dataset.need = need;
-        go.disabled = false;
-        go.textContent = "去处理";
-      }
-    } else if (r.acked) {
-      if (go) go.remove();
-      if (!ok) {
-        ok = document.createElement("span");
-        ok.className = "ok";
-        node.insertBefore(ok, more);
-      }
-      if (ok.textContent !== "已处理") ok.textContent = "已处理";
-    } else {
-      if (go) go.remove();
-      if (ok) ok.remove();
-    }
+  function historyHtml(data) {
+    const hist = (data && Array.isArray(data.history) && data.history) || [];
+    if (!hist.length) return "";
+    const rows = histOpen
+      ? `<div class="agent-hist-list">${hist
+          .slice(0, 6)
+          .map(
+            (h) => `
+          <div class="agent-hist-row${h.state === "err" ? " err" : ""}">
+            <span class="h-app">${I.esc(h.app)}</span>
+            ${h.project ? `<span class="ag-chip">${I.esc(h.project)}</span>` : ""}
+            <span class="h-txt" title="${I.esc(h.text)}">${I.esc(h.text)}</span>
+            <span class="grow"></span>
+            ${h.duration_text ? `<span class="h-dur">${I.esc(h.duration_text)}</span>` : ""}
+            <span class="tm">${I.esc(h.when || "")}</span>
+          </div>`
+          )
+          .join("")}</div>`
+      : "";
+    return `
+      <div class="agent-hist">
+        <button class="agent-hist-toggle" data-agent-hist-toggle="1">
+          <span>最近完成（${hist.length}）</span>
+          <span>${histOpen ? "收起 ▴" : "展开 ▾"}</span>
+        </button>
+        ${rows}
+      </div>`;
   }
 
-  /** 面板刷新：按 data-app 复用已有 .agent-row 节点，只改状态 class / 文字 / 时间 */
+  /** 更新面板内所有实时读秒标签（每秒一次，不销毁 DOM） */
+  function refreshLiveTimers(root) {
+    if (!root) return;
+    const now = Date.now();
+    root.querySelectorAll(".agent-live-tm[data-started-at]").forEach((el) => {
+      const st = Number(el.dataset.startedAt || 0);
+      if (st > 0) {
+        const txt = fmtLiveElapsed(st, now);
+        if (el.textContent !== txt) el.textContent = txt;
+      }
+    });
+  }
+
+  /** 面板增量刷新：对单会话普通行做原地 patch（保环礁动画不重启），有审批卡或多会话结构变化时精准更新容器 */
   function patchPanel(pbody, data) {
+    checkTransitions(data);
     const list = pbody.querySelector(".agent-list");
     if (!list) return;
     const rows = rowsOf(data);
     const byApp = new Map(rows.map((r) => [r.app, r]));
-    list.querySelectorAll(".agent-row").forEach((node) => {
+
+    list.querySelectorAll(":scope > .agent-group").forEach((node) => {
       if (!byApp.has(node.dataset.app)) node.remove();
     });
-    let empty = list.querySelector(".agent-empty");
+
+    let empty = list.querySelector(":scope > .agent-empty");
     if (!rows.length) {
       if (!empty) {
         empty = document.createElement("div");
@@ -199,49 +335,130 @@
     } else if (empty) {
       empty.remove();
     }
+
     for (const r of rows) {
-      let node = null;
-      for (const n of list.querySelectorAll(".agent-row")) {
+      let group = null;
+      for (const n of list.querySelectorAll(":scope > .agent-group")) {
         if (n.dataset.app === r.app) {
-          node = n;
+          group = n;
           break;
         }
       }
-      if (!node) {
+      const subHtml = subSessionsHtml(r);
+      const subSig = subHtml;
+      if (!group) {
         const tmp = document.createElement("div");
         tmp.innerHTML = rowHtml(r);
-        node = tmp.firstElementChild;
-        list.appendChild(node);
+        group = tmp.firstElementChild;
+        group.dataset.subSig = subSig;
+        list.appendChild(group);
       } else {
-        patchRow(node, r);
+        const rowNode = group.querySelector(":scope > .agent-row");
+        if (rowNode) {
+          const keep = [];
+          if (rowNode.classList.contains("hl")) keep.push("hl");
+          if (rowNode.classList.contains("menu-open")) keep.push("menu-open");
+          const wantCls = `row agent-row${isOff(r) ? " off" : ""}${r.needs_action ? " wait" : ""}${
+            keep.length ? " " + keep.join(" ") : ""
+          }`;
+          if (rowNode.className !== wantCls) rowNode.className = wantCls;
+          const state = r.state || "";
+          if (rowNode.dataset.state !== state) rowNode.dataset.state = state;
+          const badge = rowNode.querySelector(":scope > .badge.agent");
+          if (badge) {
+            const wantBadge = badgeClass(r);
+            if (badge.className !== wantBadge) badge.className = wantBadge;
+            const ring = badge.querySelector(":scope > .agb-ring");
+            if (ring) {
+              const src = I.agentRingSrc(toneOf(r), isOff(r));
+              if (ring.dataset.ring !== src) {
+                ring.dataset.ring = src;
+                ring.src = src;
+              }
+            }
+          }
+          const st = rowNode.querySelector(":scope > .st");
+          const wantSt = stText(r);
+          if (st && st.textContent !== wantSt) st.textContent = wantSt;
+          // 实时计时 / 时间文本
+          const nowMs = Date.now();
+          const live = r.state === "run" && r.started_at ? fmtLiveElapsed(r.started_at, nowMs) : "";
+          let tm = rowNode.querySelector(":scope > .tm");
+          const wantTm = live || r.when || "";
+          if (wantTm) {
+            if (!tm) {
+              tm = document.createElement("span");
+              const anchor = rowNode.querySelector(":scope > .go, :scope > .ok, :scope > .row-more");
+              rowNode.insertBefore(tm, anchor);
+            }
+            tm.className = live ? "tm agent-live-tm" : "tm";
+            if (live) tm.dataset.startedAt = String(r.started_at);
+            else delete tm.dataset.startedAt;
+            if (tm.textContent !== wantTm) tm.textContent = wantTm;
+          } else if (tm) {
+            tm.remove();
+          }
+          // 尾部按钮（非直批卡时）
+          const more = rowNode.querySelector(":scope > .row-more");
+          let go = rowNode.querySelector(":scope > .go");
+          let ok = rowNode.querySelector(":scope > .ok");
+          if (r.needs_action && !r.approval_id) {
+            if (ok) ok.remove();
+            if (!go) {
+              go = document.createElement("button");
+              go.className = "go";
+              go.title = "标记已处理，并跳到窗口";
+              rowNode.insertBefore(go, more);
+            }
+            const need = r.need_id || "";
+            if (go.dataset.go !== r.app || go.dataset.need !== need) {
+              go.dataset.go = r.app;
+              go.dataset.need = need;
+              go.disabled = false;
+              go.textContent = "去处理";
+            }
+          } else if (r.acked && !r.approval_id) {
+            if (go) go.remove();
+            if (!ok) {
+              ok = document.createElement("span");
+              ok.className = "ok";
+              ok.textContent = "已处理";
+              rowNode.insertBefore(ok, more);
+            }
+          } else {
+            if (go) go.remove();
+            if (ok) ok.remove();
+          }
+        }
+        // 子会话 / 审批卡区域：仅内容变化时更新
+        if (group.dataset.subSig !== subSig) {
+          group.dataset.subSig = subSig;
+          group
+            .querySelectorAll(":scope > .agent-sub-list, :scope > .agent-appr-card")
+            .forEach((n) => n.remove());
+          if (subHtml) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = subHtml;
+            while (tmp.firstElementChild) group.appendChild(tmp.firstElementChild);
+          }
+        }
       }
     }
-    // 仅当集合或顺序变化时重排（常规刷新不动节点，环礁动画不重启）
-    const want = rows.map((r) => r.app);
-    const cur = [...list.querySelectorAll(".agent-row")].map((n) => n.dataset.app);
-    if (want.join("\u0001") !== cur.join("\u0001")) {
-      const hidden = list.querySelector(".agent-hidden");
-      for (const app of want) {
-        const node = [...list.querySelectorAll(".agent-row")].find(
-          (n) => n.dataset.app === app
-        );
-        if (node) list.insertBefore(node, hidden || null);
+
+    // 历史折叠区
+    const hHtml = historyHtml(data);
+    let histNode = list.querySelector(":scope > .agent-hist");
+    if (hHtml) {
+      if (!histNode || histNode.dataset.sig !== hHtml) {
+        if (histNode) histNode.remove();
+        const tmp = document.createElement("div");
+        tmp.innerHTML = hHtml;
+        histNode = tmp.firstElementChild;
+        histNode.dataset.sig = hHtml;
+        list.appendChild(histNode);
       }
-    }
-    let hidden = list.querySelector(".agent-hidden");
-    if (data && data.hidden) {
-      if (!hidden) {
-        hidden = document.createElement("div");
-        hidden.className = "row muted agent-hidden";
-        hidden.innerHTML = `<span class="name" style="width:auto"></span>`;
-        list.appendChild(hidden);
-      }
-      const span = hidden.querySelector(".name");
-      const text = `另有 ${data.hidden} 条也在等你`;
-      if (span.textContent !== text) span.textContent = text;
-      if (list.lastElementChild !== hidden) list.appendChild(hidden);
-    } else if (hidden) {
-      hidden.remove();
+    } else if (histNode) {
+      histNode.remove();
     }
   }
 
@@ -269,8 +486,23 @@
     if (dot.title !== title) dot.title = title;
   }
 
-  /** 长条刷新：按 data-agent 复用 .agb 节点与正在旋转的 .agb-ring <img>，只改属性/文字/ring src */
+  function syncBadgeCount(badge, count) {
+    let cnt = badge.querySelector(":scope > .agb-cnt");
+    if (count > 1) {
+      if (!cnt) {
+        cnt = document.createElement("i");
+        cnt.className = "agb-cnt";
+        badge.appendChild(cnt);
+      }
+      const txt = count > 9 ? "9+" : String(count);
+      if (cnt.textContent !== txt) cnt.textContent = txt;
+    } else if (cnt) {
+      cnt.remove();
+    }
+  }
+
   function syncBar(bi, data) {
+    checkTransitions(data);
     const rows = rowsOf(data);
     const agbs = bi.querySelector(":scope > .agbs");
     if (!rows.length) {
@@ -328,16 +560,13 @@
         }
       }
       if (!badge) {
-        const tmp = document.createElement("span");
-        tmp.innerHTML = `<span></span>`;
-        badge = tmp.firstElementChild;
+        badge = document.createElement("span");
         badge.className = `agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}`;
         badge.dataset.agent = r.app;
         badge.innerHTML = I.agentSvg(r);
         box.appendChild(badge);
       } else {
         setClassIfChanged(badge, `agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}`);
-        // 复用旋转层：只切 .agb-ring 的 src 到对应状态豆色图，<img> 不销毁、匀速动画不重启
         const ring = badge.querySelector(":scope > .agb-ring");
         if (ring) {
           const src = I.agentRingSrc(toneOf(r), isOff(r));
@@ -347,6 +576,7 @@
           }
         }
       }
+      syncBadgeCount(badge, r.session_count || 0);
       const title = msgOf(r);
       if (badge.title !== title) badge.title = title;
     }
@@ -396,12 +626,15 @@
       return `<span class="agbs"><span class="agb">${I.agentSvg({ letter: "·" })}</span></span><span class="txt">暂无运行中的 Agent</span>`;
     }
     const pills = rows
-      .map(
-        (r) =>
-          `<span class="agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}" data-agent="${I.esc(
-            r.app
-          )}" title="${I.esc(msgOf(r))}">${I.agentSvg(r)}</span>`
-      )
+      .map((r) => {
+        const cnt =
+          r.session_count > 1
+            ? `<i class="agb-cnt">${r.session_count > 9 ? "9+" : r.session_count}</i>`
+            : "";
+        return `<span class="agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}" data-agent="${I.esc(
+          r.app
+        )}" title="${I.esc(msgOf(r))}">${I.agentSvg(r)}${cnt}</span>`;
+      })
       .join("");
     const first = rows.find((r) => r.needs_action) || rows[0];
     const msgs = rows.map((r) => ({ app: r.app, text: msgOf(r), color: TONE[toneOf(r)].color }));
@@ -412,6 +645,12 @@
       TONE[toneOf(first)].color
     }">${I.esc(msgOf(first))}</b></span>`;
   }
+
+  // 供 app.js 切换历史折叠态
+  I.toggleAgentHistory = () => {
+    histOpen = !histOpen;
+    return histOpen;
+  };
 
   I.registry.defineModule({
     id: "agents",
@@ -429,18 +668,18 @@
         data && data.hidden
           ? `<div class="row muted agent-hidden"><span class="name" style="width:auto">另有 ${data.hidden} 条也在等你</span></div>`
           : "";
-      return `<div class="agent-list">${list}${hidden}</div>`;
+      return `<div class="agent-list">${list}${hidden}${historyHtml(data)}</div>`;
     },
 
     patch: (pbody, { data }) => patchPanel(pbody, data),
 
     barItem,
 
-    /** 长条最左：复用节点增量刷新 */
     syncBar: (bi, { data }) => syncBar(bi, data),
 
-    /** 上下翻页：有活儿的时候每 3.2s 换一条；待处理常驻不翻 */
+    /** 1s 心跳：顺手刷新面板实时读秒 + 3.2s 长条翻页 */
     tickBar: (el, now) => {
+      refreshLiveTimers(document.getElementById("pbody"));
       const agn = el.querySelector(".agn");
       const b = agn && agn.querySelector("b");
       if (!b || agn.dataset.pin === "1") return;

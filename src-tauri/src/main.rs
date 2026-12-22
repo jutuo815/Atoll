@@ -664,6 +664,70 @@ fn focus_app(app: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn focus_agent_session(
+    app: String,
+    pid: Option<u32>,
+    project: Option<String>,
+) -> Result<String, String> {
+    let mut last = String::new();
+    for key in agent_process_keys(&app) {
+        match engine::activate::focus_agent(&key, pid, project.as_deref()) {
+            Ok(msg) => return Ok(msg),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+#[tauri::command]
+fn resolve_agent_approval(
+    state: State<'_, AtollState>,
+    approval_id: String,
+    decision: String,
+    reason: Option<String>,
+    app: Option<String>,
+    pid: Option<u32>,
+    project: Option<String>,
+) -> Result<String, String> {
+    let dec = match decision.trim().to_ascii_lowercase().as_str() {
+        "allow" | "approve" => crate::modules::agent_store::ApprovalDecision::Allow,
+        "deny" | "reject" => crate::modules::agent_store::ApprovalDecision::Deny(reason),
+        _ => crate::modules::agent_store::ApprovalDecision::Fallback,
+    };
+    let is_fallback = matches!(dec, crate::modules::agent_store::ApprovalDecision::Fallback);
+    let msg = crate::modules::agent_store::resolve_approval(&approval_id, dec)?;
+    state.registry.refresh("agents");
+    if is_fallback {
+        if let Some(a) = app.as_deref().filter(|s| !s.is_empty()) {
+            let _ = focus_agent_session(a.to_string(), pid, project);
+        }
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+fn agent_hooks_status() -> crate::modules::agent_install::AgentHooksStatus {
+    crate::modules::agent_install::hooks_status()
+}
+
+#[tauri::command]
+fn agent_hook_install(id: String) -> Result<String, String> {
+    crate::modules::agent_install::install_hook(&id)
+}
+
+#[tauri::command]
+fn agent_hook_uninstall(id: String) -> Result<String, String> {
+    crate::modules::agent_install::uninstall_hook(&id)
+}
+
+#[tauri::command]
+fn agent_hook_test(state: State<'_, AtollState>, app: Option<String>) -> Result<String, String> {
+    let msg = crate::modules::agent_install::send_test_signal(app.as_deref().unwrap_or("Claude Code"));
+    state.registry.refresh("agents");
+    Ok(msg)
+}
+
+#[tauri::command]
 fn peek_app(app: String) -> Result<String, String> {
     peek_agent_app(&app)
 }
@@ -1709,6 +1773,11 @@ fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
 }
 
 fn main() {
+    // 极速 CLI Hook 短路：atoll.exe --hook <agent> 不启 GUI，<15ms 转发完毕即退出
+    if let Some(code) = modules::agentbridge::maybe_run_cli_hook() {
+        std::process::exit(code);
+    }
+
     // 单实例：第二次双击 exe / 开机自启与手动启动撞车 → 后来的直接退出
     if !acquire_single_instance() {
         return;
@@ -1733,6 +1802,12 @@ fn main() {
             refresh_module,
             cursor_inside,
             focus_app,
+            focus_agent_session,
+            resolve_agent_approval,
+            agent_hooks_status,
+            agent_hook_install,
+            agent_hook_uninstall,
+            agent_hook_test,
             peek_app,
             ack_agent,
             stash_copy,

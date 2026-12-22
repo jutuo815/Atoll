@@ -17,6 +17,7 @@
     { id: "dock", key: "g.dock" },
     { id: "modules", key: "g.modules" },
     { id: "weather", key: "g.weather" },
+    { id: "agents", key: "g.agents" },
     { id: "quota", key: "g.quota" },
     { id: "hotkeys", key: "g.hotkeys" },
     { id: "about", key: "g.about" },
@@ -31,6 +32,7 @@
   let testState = { busy: false, ok: null, text: "" };
   let wxQuota = { date: "", count: 0, limit: 1000, soft_limit: 850, hard_limit: 980, mode: "normal" };
   let quotaProviders = { loading: false, error: "", agents: [] };
+  let agentHooks = { loading: false, error: "", port: 17850, listening: false, items: [] };
   let updateState = { busy: false, text: "", ok: null, res: null };
   let lastSaveAt = 0;
 
@@ -55,6 +57,22 @@
     }
     quotaProviders.loading = false;
   }
+
+  async function loadAgentHooks() {
+    agentHooks.loading = true;
+    agentHooks.error = "";
+    try {
+      const r = await I.invoke("agent_hooks_status");
+      agentHooks.port = (r && r.port) || 17850;
+      agentHooks.listening = !!(r && r.listening);
+      agentHooks.items = Array.isArray(r && r.items) ? r.items : [];
+    } catch (e) {
+      agentHooks.error = String(e && e.message ? e.message : e);
+    }
+    agentHooks.loading = false;
+  }
+
+  const agentsCfg = () => cfg().agents || {};
 
   const cfg = () => I.cfg.get();
   const ui = () => cfg().ui || {};
@@ -672,6 +690,56 @@
     ).join("");
   }
 
+  function pageAgents() {
+    const a = agentsCfg();
+    const modeLabel = (m) =>
+      m === "http_hook"
+        ? "原生 HTTP Hook"
+        : m === "cmd_hook"
+        ? "极速 CLI Hook"
+        : m === "probe"
+        ? "零配置本地探针"
+        : "进程/窗口";
+    const statusText = agentHooks.listening
+      ? `监听中 · 127.0.0.1:${agentHooks.port}`
+      : `端口 ${agentHooks.port} 未监听（仅文件通道可用）`;
+    const listHtml = agentHooks.loading
+      ? `<div class="set-row"><div class="set-l"><b>正在探测本机 Agent…</b></div></div>`
+      : (agentHooks.items || [])
+          .map((it) => {
+            const btns = it.can_install
+              ? it.hook_installed
+                ? `<button class="chip" data-act="agent-hook-uninstall" data-id="${esc(it.id)}">卸载</button>
+                   <button class="chip on" data-act="agent-hook-test" data-app="${esc(it.app)}">测试信号</button>`
+                : `<button class="chip on" data-act="agent-hook-install" data-id="${esc(it.id)}">一键接入</button>`
+              : `<button class="chip" data-act="agent-hook-test" data-app="${esc(it.app)}">测试信号</button>`;
+            const badge = it.installed ? "" : "（未检测到目录）";
+            return `
+              <div class="set-row">
+                <div class="set-l">
+                  <b>${esc(it.app)}${badge} · ${esc(modeLabel(it.mode))}</b>
+                  <span style="font-size:11.5px;color:var(--t3);display:block;margin-top:2px">${esc(it.note)}</span>
+                </div>
+                <div style="display:flex;gap:6px;flex:none">${btns}</div>
+              </div>`;
+          })
+          .join("");
+    return `
+      <div class="set-card">
+        <div class="set-h">桥接与交互行为</div>
+        <div class="set-row">
+          <div class="set-l"><b>本地桥接服务</b><span style="font-size:11.5px;color:var(--t3);display:block">${esc(statusText)}</span></div>
+          <button class="chip" data-act="agent-hooks-refresh">重新探测</button>
+        </div>
+        ${row("允许在岛内直接审批（Allow / Deny）", "", sw("agent-inline-approval", !!a.inline_approval))}
+        ${row("长任务完成 / 等待审批柔和提示音（全屏自动静音）", "", sw("agent-sound-notify", !!a.sound_notify))}
+      </div>
+      <div class="set-card">
+        <div class="set-h">各 Agent 一键接入（自动备份原配置，安全合并）</div>
+        ${listHtml || `<div class="set-row"><div class="set-l"><b>暂未检测到支持的 Agent</b></div></div>`}
+      </div>`;
+  }
+
   function renderPage() {
     let html = "";
     if (page === "general") html = pageGeneral();
@@ -679,6 +747,7 @@
     else if (page === "dock") html = pageDock();
     else if (page === "modules") html = pageModules();
     else if (page === "weather") html = pageWeather();
+    else if (page === "agents") html = pageAgents();
     else if (page === "quota") html = pageQuota();
     else if (page === "hotkeys") html = pageHotkeys();
     else html = pageAbout();
@@ -1016,6 +1085,43 @@
       return renderPage();
     }
 
+    /* ── Agent 接入管理 ── */
+    if (name === "agent-hooks-refresh") {
+      await loadAgentHooks();
+      return renderPage();
+    }
+    if (name === "agent-inline-approval") {
+      const a = agentsCfg();
+      await savePatch({ agents: { ...a, inline_approval: !a.inline_approval } });
+      I.invoke("refresh_module", { id: "agents" }).catch(() => {});
+      toast(!a.inline_approval ? "已开启岛内直接审批" : "已关闭岛内直接审批（回退终端确认）");
+      return renderPage();
+    }
+    if (name === "agent-sound-notify") {
+      const a = agentsCfg();
+      await savePatch({ agents: { ...a, sound_notify: !a.sound_notify } });
+      I.invoke("refresh_module", { id: "agents" }).catch(() => {});
+      toast(!a.sound_notify ? "已开启柔和提示音" : "已关闭提示音");
+      return renderPage();
+    }
+    if (name === "agent-hook-install") {
+      const msg = await I.invoke("agent_hook_install", { id: d.id });
+      toast(String(msg || "接入成功"));
+      await loadAgentHooks();
+      return renderPage();
+    }
+    if (name === "agent-hook-uninstall") {
+      const msg = await I.invoke("agent_hook_uninstall", { id: d.id });
+      toast(String(msg || "已卸载"));
+      await loadAgentHooks();
+      return renderPage();
+    }
+    if (name === "agent-hook-test") {
+      const msg = await I.invoke("agent_hook_test", { app: d.app || "Claude Code" });
+      toast(String(msg || "已发送测试信号"));
+      return;
+    }
+
     /* ── 额度接入：API Key 保存 / 清除、账号连接 / 完成连接 / 断开 ── */
     if (name === "quota-key-save") {
       const key = readVal(`qk-${d.provider}`);
@@ -1123,6 +1229,7 @@
       keyStatus = (await I.invoke("qweather_key_status")) || keyStatus;
     } catch (_) {}
     await loadWxQuota();
+    await loadAgentHooks();
     await loadQuotaProviders();
     try {
       catalog = (await I.invoke("module_catalog")) || [];
@@ -1151,6 +1258,7 @@
         renderNav();
         renderPage();
         if (page === "weather") loadWxQuota().then(renderPage);
+        if (page === "agents") loadAgentHooks().then(renderPage);
         if (page === "quota") loadQuotaProviders().then(renderPage);
         return;
       }
