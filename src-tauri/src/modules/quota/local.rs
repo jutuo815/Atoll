@@ -4,7 +4,9 @@
 // 读不到数据就返回 None，由上层降级为 kind=none，绝不编数字。
 
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Default, Clone, Debug)]
@@ -14,6 +16,12 @@ pub struct LocalStats {
     pub week_tokens: u64,
     pub today_cost: f64,
     pub month_cost: f64,
+    pub week_cost: f64,
+    /// 今日细分 Token（用于计算缓存命中率）
+    pub today_input: u64,
+    pub today_output: u64,
+    pub today_cache_read: u64,
+    pub today_cache_write: u64,
     /// 今日会话 / 活跃条目数
     pub today_msgs: u64,
     /// 近 7 天条目数
@@ -22,6 +30,52 @@ pub struct LocalStats {
     pub today_rounds: u64,
     /// 本周会话数
     pub week_sessions: u64,
+}
+
+impl LocalStats {
+    /// Prompt Cache 命中率（0..=100），无缓存数据时返回 None
+    pub fn cache_hit_pct(&self) -> Option<u64> {
+        let denom = self.today_input + self.today_cache_read + self.today_cache_write;
+        if denom == 0 || self.today_cache_read == 0 {
+            return None;
+        }
+        Some(((self.today_cache_read as f64 / denom as f64) * 100.0).round() as u64)
+    }
+}
+
+/// 离线主流模型单价估算（美元 / 1M tokens：input, output, cache_read, cache_write）
+pub fn estimate_cost_usd(
+    model: &str,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+) -> f64 {
+    let m = model.to_ascii_lowercase();
+    let (pi, po, pcr, pcw) = if m.contains("opus") {
+        (15.0, 75.0, 1.5, 18.75)
+    } else if m.contains("haiku") {
+        (0.8, 4.0, 0.08, 1.0)
+    } else if m.contains("sonnet") || m.contains("claude") {
+        (3.0, 15.0, 0.3, 3.75)
+    } else if m.contains("o3") || m.contains("gpt-5") || m.contains("codex") {
+        (2.5, 10.0, 0.625, 2.5)
+    } else if m.contains("gpt-4o-mini") || m.contains("mini") {
+        (0.15, 0.6, 0.075, 0.15)
+    } else if m.contains("gpt-4") {
+        (2.5, 10.0, 1.25, 2.5)
+    } else if m.contains("deepseek") {
+        (0.55, 2.19, 0.14, 0.55)
+    } else if m.contains("gemini") {
+        (1.25, 10.0, 0.31, 1.25)
+    } else {
+        (3.0, 15.0, 0.3, 3.75)
+    };
+    (input as f64 * pi
+        + output as f64 * po
+        + cache_read as f64 * pcr
+        + cache_write as f64 * pcw)
+        / 1_000_000.0
 }
 
 pub fn home_dir() -> PathBuf {
@@ -119,19 +173,27 @@ pub fn opencode_stats(base: &Path) -> Option<LocalStats> {
     let rows = stmt
         .query_map([], |r| {
             let created: i64 = r.get(0).unwrap_or(0);
-            let toks: i64 = (1..=5).map(|i| r.get::<_, i64>(i).unwrap_or(0)).sum();
+            let inp: i64 = r.get(1).unwrap_or(0);
+            let out: i64 = r.get(2).unwrap_or(0);
+            let reas: i64 = r.get(3).unwrap_or(0);
+            let cr: i64 = r.get(4).unwrap_or(0);
+            let cw: i64 = r.get(5).unwrap_or(0);
             let cost: f64 = r.get(6).unwrap_or(0.0);
-            Ok((created, toks, cost))
+            Ok((created, inp, out, reas, cr, cw, cost))
         })
         .ok()?;
 
     let mut st = LocalStats::default();
     for row in rows.flatten() {
-        let (created, toks, cost) = row;
+        let (created, inp, out, reas, cr, cw, cost) = row;
         let created = normalize_ms(created);
-        let toks = toks.max(0) as u64;
+        let toks = (inp + out + reas + cr + cw).max(0) as u64;
         if in_today(created) {
             st.today_tokens += toks;
+            st.today_input += inp.max(0) as u64;
+            st.today_output += (out + reas).max(0) as u64;
+            st.today_cache_read += cr.max(0) as u64;
+            st.today_cache_write += cw.max(0) as u64;
             st.today_cost += cost;
         }
         if in_month(created) {
@@ -142,43 +204,125 @@ pub fn opencode_stats(base: &Path) -> Option<LocalStats> {
     Some(st)
 }
 
-// ── Claude Code / Codex：jsonl usage 字段 ──────────────────────────────────
+// ── Claude Code / Codex：jsonl usage 字段（增量缓存 + 离线单价估算）─────────
 
-fn usage_tokens(v: &Value) -> (u64, Option<i64>) {
+#[derive(Clone, Debug)]
+struct UsageRec {
+    ms: i64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cost: f64,
+}
+
+fn jsonl_cache() -> &'static Mutex<HashMap<PathBuf, (u64, i64, Vec<UsageRec>)>> {
+    static C: OnceLock<Mutex<HashMap<PathBuf, (u64, i64, Vec<UsageRec>)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn usage_record(v: &Value, fallback_ms: i64) -> Option<UsageRec> {
     let usage = v
         .pointer("/message/usage")
-        .or_else(|| v.get("usage"));
-    let Some(u) = usage else { return (0, None) };
-    let n = |k: &str| u.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as u64;
-    let tokens = n("input_tokens")
-        + n("output_tokens")
-        + n("cache_creation_input_tokens")
-        + n("cache_read_input_tokens");
+        .or_else(|| v.get("usage"))
+        .or_else(|| v.pointer("/payload/info/last_token_usage"))?;
+    let n = |k: &str| usage.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+    let input = n("input_tokens");
+    let output = n("output_tokens");
+    let cache_read = n("cache_read_input_tokens") + n("cached_input_tokens");
+    let cache_write = n("cache_creation_input_tokens");
+    if input + output + cache_read + cache_write == 0 {
+        return None;
+    }
+    let model = v
+        .pointer("/message/model")
+        .or_else(|| v.get("model"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let cost = v
+        .get("costUSD")
+        .and_then(|x| x.as_f64())
+        .unwrap_or_else(|| estimate_cost_usd(model, input, output, cache_read, cache_write));
     let ts = v
         .pointer("/message/timestamp")
         .and_then(|x| x.as_str())
         .or_else(|| v.get("timestamp").and_then(|x| x.as_str()))
-        .and_then(parse_ts_ms);
-    (tokens, ts)
+        .and_then(parse_ts_ms)
+        .unwrap_or(fallback_ms);
+    Some(UsageRec {
+        ms: ts,
+        input,
+        output,
+        cache_read,
+        cache_write,
+        cost,
+    })
 }
 
 fn scan_jsonl_file(p: &Path, st: &mut LocalStats) {
-    let Ok(text) = std::fs::read_to_string(p) else { return };
-    let mtime = file_mtime_ms(p);
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
+    let Ok(meta) = p.metadata() else { return };
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    // 7 天前未修改的旧日志直接跳过，不打开文件
+    if mtime > 0 && !in_week(mtime) {
+        return;
+    }
+
+    let cached = jsonl_cache()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.get(p)
+                .filter(|(cl, cm, _)| *cl == len && *cm == mtime)
+                .map(|(_, _, recs)| recs.clone())
+        });
+
+    let recs = match cached {
+        Some(r) => r,
+        None => {
+            let Ok(text) = std::fs::read_to_string(p) else { return };
+            let mut parsed = Vec::new();
+            for line in text.lines() {
+                let l = line.trim();
+                if l.is_empty() || !l.starts_with('{') {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(l) {
+                    if let Some(rec) = usage_record(&v, mtime) {
+                        parsed.push(rec);
+                    }
+                }
+            }
+            if let Ok(mut g) = jsonl_cache().lock() {
+                if g.len() > 512 {
+                    g.clear();
+                }
+                g.insert(p.to_path_buf(), (len, mtime, parsed.clone()));
+            }
+            parsed
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        let (tokens, ts) = usage_tokens(&v);
-        let ms = ts.unwrap_or(mtime);
-        if in_today(ms) {
+    };
+
+    for rec in recs {
+        let tokens = rec.input + rec.output + rec.cache_read + rec.cache_write;
+        if in_today(rec.ms) {
             st.today_tokens += tokens;
+            st.today_input += rec.input;
+            st.today_output += rec.output;
+            st.today_cache_read += rec.cache_read;
+            st.today_cache_write += rec.cache_write;
+            st.today_cost += rec.cost;
             st.today_msgs += 1;
         }
-        if in_week(ms) {
+        if in_week(rec.ms) {
             st.week_msgs += 1;
             st.week_tokens += tokens;
+            st.week_cost += rec.cost;
         }
     }
 }

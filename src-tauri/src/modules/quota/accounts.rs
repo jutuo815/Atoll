@@ -17,9 +17,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+pub const OAUTH_CACHE_TTL: Duration = Duration::from_secs(3 * 60);
 
 /// 走 API Key 查余额的 provider
-pub const KEY_PROVIDERS: [&str; 3] = ["openrouter", "deepseek", "siliconflow"];
+pub const KEY_PROVIDERS: [&str; 5] = [
+    "openrouter",
+    "deepseek",
+    "siliconflow",
+    "moonshot",
+    "zhipu",
+];
 /// 走内嵌登录窗收割会话的 provider
 pub const LOGIN_PROVIDERS: [&str; 3] = ["claude", "chatgpt", "cursor"];
 
@@ -79,21 +86,36 @@ fn persist(acc: &Accounts) {
     let _ = std::fs::write(&path, out.to_string());
 }
 
-// ── 结果缓存（30 分钟）─────────────────────────────────────────────────────
+// ── 结果缓存（分级 TTL）+ 429 指数退避 ─────────────────────────────────────
 
 fn cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
     static C: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn backoff_map() -> &'static Mutex<HashMap<String, (Instant, u32)>> {
+    static B: OnceLock<Mutex<HashMap<String, (Instant, u32)>>> = OnceLock::new();
+    B.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn cache_get(key: &str) -> Option<Value> {
-    let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache_get_ttl(key, CACHE_TTL)
+}
+
+pub fn cache_get_ttl(key: &str, ttl: Duration) -> Option<Value> {
+    let map = cache().lock().unwrap_or_else(|e| e.into_inner());
     let (at, v) = map.get(key)?;
-    if at.elapsed() > CACHE_TTL {
-        map.remove(key);
+    if at.elapsed() > ttl {
         return None;
     }
     Some(v.clone())
+}
+
+/// 即使过期也取回最近一次有效快照（429 退避或断网时兜底，不掉成空白）
+pub fn cache_get_stale(key: &str) -> Option<(Value, u64)> {
+    let map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let (at, v) = map.get(key)?;
+    Some((v.clone(), at.elapsed().as_secs()))
 }
 
 pub fn cache_put(key: &str, v: Value) {
@@ -101,10 +123,38 @@ pub fn cache_put(key: &str, v: Value) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key.to_string(), (Instant::now(), v));
+    backoff_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(key);
+}
+
+/// 记录 HTTP 429 限流：指数退避 5m → 15m → 30m
+pub fn record_rate_limit(key: &str) {
+    let mut map = backoff_map().lock().unwrap_or_else(|e| e.into_inner());
+    let strikes = map.get(key).map(|(_, n)| (*n + 1).min(3)).unwrap_or(1);
+    map.insert(key.to_string(), (Instant::now(), strikes));
+}
+
+pub fn is_backed_off(key: &str) -> bool {
+    let map = backoff_map().lock().unwrap_or_else(|e| e.into_inner());
+    let Some((at, strikes)) = map.get(key) else {
+        return false;
+    };
+    let wait_secs = match strikes {
+        1 => 5 * 60,
+        2 => 15 * 60,
+        _ => 30 * 60,
+    };
+    at.elapsed().as_secs() < wait_secs
 }
 
 pub fn cache_clear() {
     cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    backoff_map()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();

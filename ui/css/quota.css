@@ -187,3 +187,103 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* ── 额度 v2：顶部微栏 / 双窗口进度条 / 节奏基准线 / 不计额收尾 ── */
+.q-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 6px;
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.q-top-btn,
+.q-conn-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 10.5px;
+  color: var(--t2);
+  background: var(--hover);
+  cursor: pointer;
+}
+
+.q-top-btn:hover,
+.q-conn-btn:hover {
+  color: var(--t1);
+  background: color-mix(in srgb, var(--t1) 14%, transparent);
+}
+
+.q-row.q-dual {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  height: auto;
+  padding: 8px 0;
+}
+
+.q-win-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.q-win-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.q-win-lbl {
+  width: 24px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.qbar {
+  position: relative;
+}
+
+.q-pace-mark {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+  background: color-mix(in srgb, var(--t1) 65%, transparent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.q-pace-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--st-wait);
+  background: color-mix(in srgb, var(--st-wait) 14%, transparent);
+  white-space: nowrap;
+}
+
+.q-local-line {
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-unmetered {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--divider);
+  font-size: 11px;
+  color: var(--t3);
+}

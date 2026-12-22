@@ -1336,6 +1336,27 @@
       return;
     }
 
+    const openQuotaPrefs = e.target.closest("[data-open-quota-prefs]");
+    if (openQuotaPrefs) {
+      e.stopPropagation();
+      I.invoke("prefs_open", { page: "quota" }).catch((err) => I.log(`打开额度设置失败：${err}`));
+      return;
+    }
+
+    const qRefresh = e.target.closest("[data-quota-refresh]");
+    if (qRefresh) {
+      e.stopPropagation();
+      qRefresh.disabled = true;
+      qRefresh.textContent = "刷新中…";
+      I.invoke("quota_refresh")
+        .catch((err) => I.log(`刷新额度失败：${err}`))
+        .finally(() => {
+          qRefresh.disabled = false;
+          qRefresh.textContent = "刷新";
+        });
+      return;
+    }
+
     const histBtn = e.target.closest("[data-agent-hist-toggle]");
     if (histBtn) {
       e.stopPropagation();

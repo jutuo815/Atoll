@@ -42,6 +42,17 @@ pub struct WatchRule {
     pub paths: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuotaRule {
+    /// "none" | "api_key" | "jsonl"
+    pub kind: String,
+    /// kind == "api_key" 时指定 provider（openrouter / deepseek / siliconflow / moonshot / zhipu）
+    pub provider: String,
+    /// kind == "jsonl" 时指定日志目录列表
+    pub paths: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentAdapterSpec {
@@ -53,6 +64,7 @@ pub struct AgentAdapterSpec {
     pub enabled: bool,
     pub uia: Option<UiaRule>,
     pub watch: Option<WatchRule>,
+    pub quota: Option<QuotaRule>,
 }
 
 impl Default for AgentAdapterSpec {
@@ -66,6 +78,7 @@ impl Default for AgentAdapterSpec {
             enabled: true,
             uia: None,
             watch: None,
+            quota: None,
         }
     }
 }
@@ -142,6 +155,10 @@ pub fn builtin_adapters() -> Vec<AgentAdapterSpec> {
                     "%LOCALAPPDATA%\\Doubao\\User Data\\Default\\IndexedDB\\*\\*.log".into(),
                 ],
             }),
+            quota: Some(QuotaRule {
+                kind: "none".into(),
+                ..Default::default()
+            }),
         },
         AgentAdapterSpec {
             app: "Muse".into(),
@@ -170,6 +187,10 @@ pub fn builtin_adapters() -> Vec<AgentAdapterSpec> {
                     "%LOCALAPPDATA%\\Packages\\Facebook.Muse_*\\LocalState\\*\\*.log".into(),
                     "%LOCALAPPDATA%\\Packages\\Facebook.Muse_*\\LocalState\\*.db-wal".into(),
                 ],
+            }),
+            quota: Some(QuotaRule {
+                kind: "none".into(),
+                ..Default::default()
             }),
         },
     ]

@@ -1308,6 +1308,13 @@ fn quota_disconnect(
     Ok(serde_json::json!({ "ok": true }))
 }
 
+#[tauri::command]
+fn quota_refresh(state: State<'_, AtollState>) -> Result<(), String> {
+    crate::modules::quota::accounts::cache_clear();
+    state.registry.refresh("quota");
+    Ok(())
+}
+
 /// 和风天气：GeoAPI 城市搜索
 #[tauri::command]
 async fn qweather_search(
@@ -1980,6 +1987,7 @@ fn main() {
             quota_connect,
             quota_finish_connect,
             quota_disconnect,
+            quota_refresh,
             onboarding_open,
             onboarding_close,
             onboarding_scan,

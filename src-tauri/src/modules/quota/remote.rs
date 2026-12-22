@@ -43,6 +43,53 @@ fn http_get(
     }
 }
 
+fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: i64 = s[5..7].parse().ok()?;
+    let d: i64 = s[8..10].parse().ok()?;
+    let hh: i64 = s[11..13].parse().ok()?;
+    let mm: i64 = s[14..16].parse().ok()?;
+    let ss: i64 = s[17..19].parse().ok()?;
+    let days = crate::engine::clock::days_from_civil(y, m, d)
+        - crate::engine::clock::days_from_civil(1970, 1, 1);
+    Some(days * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1_000)
+}
+
+/// 将 resets_at 格式化成精准倒计时（如 "2h 18m" / "42m" / "3d 4h"），解析失败退回短日期
+pub fn format_countdown(resets_at: &str, now_ms: i64) -> String {
+    if let Some(target) = parse_rfc3339_ms(resets_at) {
+        let diff_s = ((target - now_ms) / 1000).max(0);
+        if diff_s < 60 {
+            return "即将重置".into();
+        }
+        let mins = diff_s / 60;
+        if mins < 60 {
+            return format!("{mins}m");
+        }
+        let hrs = mins / 60;
+        let rem_m = mins % 60;
+        if hrs < 24 {
+            return if rem_m > 0 {
+                format!("{hrs}h {rem_m}m")
+            } else {
+                format!("{hrs}h")
+            };
+        }
+        let days = hrs / 24;
+        let rem_h = hrs % 24;
+        return if rem_h > 0 {
+            format!("{days}d {rem_h}h")
+        } else {
+            format!("{days}d")
+        };
+    }
+    short_day(resets_at)
+}
+
 fn f64_at(v: &Value, ptr: &str) -> Option<f64> {
     let node = v.pointer(ptr)?;
     node.as_f64().or_else(|| node.as_str()?.parse::<f64>().ok())
@@ -156,6 +203,28 @@ fn siliconflow_row(v: &Value) -> Option<Value> {
     ))
 }
 
+/// Moonshot (Kimi)：data.available_balance
+fn moonshot_row(v: &Value) -> Option<Value> {
+    let balance = f64_at(v, "/data/available_balance").or_else(|| f64_at(v, "/data/cash_balance"))?;
+    Some(stats_row(
+        vec![item("可用余额", &format!("¥{balance:.2}"))],
+        &format!("Moonshot 余额 ¥{balance:.2}"),
+        "API Key",
+    ))
+}
+
+/// 智谱 GLM：兼容通用余额字段
+fn zhipu_row(v: &Value) -> Option<Value> {
+    let balance = f64_at(v, "/data/balance")
+        .or_else(|| f64_at(v, "/balance"))
+        .or_else(|| f64_at(v, "/data/available_balance"))?;
+    Some(stats_row(
+        vec![item("账户余额", &format!("¥{balance:.2}"))],
+        &format!("智谱余额 ¥{balance:.2}"),
+        "API Key",
+    ))
+}
+
 /// 按 provider 查 Key 余额；带 30 分钟缓存。失败 / 解析不出返回 None。
 pub fn key_row(provider: &str, key: &str) -> Option<Value> {
     let cache_key = format!("key:{provider}");
@@ -187,6 +256,22 @@ pub fn key_row(provider: &str, key: &str) -> Option<Value> {
         )
         .ok()
         .and_then(|v| siliconflow_row(&v)),
+        "moonshot" => http_get(
+            "https://api.moonshot.cn/v1/users/me/balance",
+            Some(key),
+            None,
+            &[],
+        )
+        .ok()
+        .and_then(|v| moonshot_row(&v)),
+        "zhipu" => http_get(
+            "https://open.bigmodel.cn/api/paas/v4/account/balance",
+            Some(key),
+            None,
+            &[],
+        )
+        .ok()
+        .and_then(|v| zhipu_row(&v)),
         _ => None,
     };
     if let Some(ref r) = row {
@@ -195,13 +280,19 @@ pub fn key_row(provider: &str, key: &str) -> Option<Value> {
     row
 }
 
-// ── 官方用量窗口（5h / 7d）解析 ────────────────────────────────────────────
+// ── 官方双窗口（5h + 7d）+ 消耗节奏标尺（Pacing）解析 ──────────────────────
 
-/// 取 5h / 7d 两个窗口里更紧的那个（剩余百分比更低）。返回 (pct, reset 短文本)。
-fn usage_windows(v: &Value) -> Option<(i64, String)> {
-    let mut best: Option<(f64, String)> = None;
-    for win in ["five_hour", "seven_day"] {
-        let Some(w) = v.pointer(&format!("/{win}")) else {
+/// 解析 5h / 7d 双窗口，返回 `(最紧剩余 pct, 最紧重置倒计时, windows 数组)`。
+pub fn parse_dual_windows(v: &Value, now_ms: i64) -> Option<(i64, String, Vec<Value>)> {
+    let specs = [
+        ("five_hour", "5h", 5 * 3_600_000i64),
+        ("seven_day", "7d", 7 * 86_400_000i64),
+    ];
+    let mut windows = Vec::new();
+    let mut worst: Option<(f64, String)> = None;
+
+    for (key, label, span_ms) in specs {
+        let Some(w) = v.pointer(&format!("/{key}")) else {
             continue;
         };
         let util = w
@@ -212,72 +303,169 @@ fn usage_windows(v: &Value) -> Option<(i64, String)> {
                     .and_then(|x| x.as_f64())
                     .map(|x| x / 100.0)
             })
-            .unwrap_or(0.0);
-        let pct = ((1.0 - util) * 100.0).clamp(0.0, 100.0);
-        let reset = w
-            .get("resets_at")
-            .and_then(|x| x.as_str())
-            .map(short_day)
-            .unwrap_or_default();
-        if best.as_ref().map(|(b, _)| pct < *b).unwrap_or(true) {
-            best = Some((pct, reset));
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let pct_f = ((1.0 - util) * 100.0).clamp(0.0, 100.0);
+        let pct = pct_f.round() as i64;
+        let resets_raw = w.get("resets_at").and_then(|x| x.as_str()).unwrap_or("");
+        let reset = if resets_raw.is_empty() {
+            String::new()
+        } else {
+            format_countdown(resets_raw, now_ms)
+        };
+
+        // 节奏标尺：用 resets_at 反推窗口已流逝比例，判断消耗是否超速
+        let (time_pct, pace, eta) = if let Some(target) = parse_rfc3339_ms(resets_raw) {
+            let rem_ms = (target - now_ms).clamp(0, span_ms);
+            let elapsed_ms = (span_ms - rem_ms).max(0);
+            let time_ratio = elapsed_ms as f64 / span_ms as f64;
+            let tp = (time_ratio * 100.0).round() as i64;
+            if util - time_ratio > 0.15 && pct < 85 {
+                let eta_str = if util > 0.05 && time_ratio > 0.02 {
+                    let rate = util / (elapsed_ms as f64 / 60_000.0); // per minute
+                    let rem_util = (1.0 - util).max(0.0);
+                    let eta_min = (rem_util / rate).round() as i64;
+                    if eta_min > 0 && eta_min < 24 * 60 {
+                        if eta_min >= 60 {
+                            format!("约 {}h{}m 触顶", eta_min / 60, eta_min % 60)
+                        } else {
+                            format!("约 {eta_min}m 触顶")
+                        }
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                (Some(tp), "fast", eta_str)
+            } else {
+                (Some(tp), "ok", String::new())
+            }
+        } else {
+            (None, "ok", String::new())
+        };
+
+        if worst.as_ref().map(|(b, _)| pct_f < *b).unwrap_or(true) {
+            worst = Some((pct_f, reset.clone()));
         }
+        windows.push(json!({
+            "label": label,
+            "pct": pct,
+            "level": level_of(pct_f),
+            "reset": reset,
+            "time_pct": time_pct,
+            "pace": pace,
+            "eta": eta,
+        }));
     }
-    let (pct, reset) = best?;
-    Some((pct.round() as i64, reset))
+
+    let (best_pct, best_reset) = worst?;
+    Some((best_pct.round() as i64, best_reset, windows))
 }
 
-// ── 登录会话查询（cookie 已存本地）──────────────────────────────────────────
+fn dual_percent_row(v: &Value, note: &str, source: &str) -> Option<Value> {
+    let now = crate::engine::clock::unix_ms();
+    let (pct, reset, windows) = parse_dual_windows(v, now)?;
+    let mut row = percent_row(pct, reset, note, source);
+    row["windows"] = json!(windows);
+    Some(row)
+}
+
+/// 带 3 分钟缓存 + 429 指数退避 + 陈旧兜底的远程查询包装器
+fn cached_remote<F>(cache_key: &str, fetch: F) -> Option<Value>
+where
+    F: FnOnce() -> Result<Value, String>,
+{
+    if let Some(hit) = accounts::cache_get_ttl(cache_key, accounts::OAUTH_CACHE_TTL) {
+        return Some(hit);
+    }
+    if accounts::is_backed_off(cache_key) {
+        if let Some((mut stale, age_s)) = accounts::cache_get_stale(cache_key) {
+            stale["note"] = json!(format!("缓存 · {} 分钟前", (age_s / 60).max(1)));
+            return Some(stale);
+        }
+        return None;
+    }
+    match fetch() {
+        Ok(row) => {
+            accounts::cache_put(cache_key, row.clone());
+            Some(row)
+        }
+        Err(e) => {
+            if e.contains("HTTP 429") {
+                accounts::record_rate_limit(cache_key);
+            }
+            if let Some((mut stale, age_s)) = accounts::cache_get_stale(cache_key) {
+                stale["note"] = json!(format!("缓存 · {} 分钟前", (age_s / 60).max(1)));
+                return Some(stale);
+            }
+            None
+        }
+    }
+}
+
+// ── 登录会话查询（cookie 已存本地，3 分钟缓存防 429）────────────────────────
 
 fn claude_login_row(cookies: &str) -> Option<Value> {
-    let orgs = http_get("https://claude.ai/api/organizations", None, Some(cookies), &[]).ok()?;
-    let arr = orgs
-        .get("data")
-        .and_then(|x| x.as_array())
-        .or_else(|| orgs.as_array())?;
-    let org = arr.first()?;
-    let uuid = org.get("uuid").and_then(|x| x.as_str())?;
-    let usage = http_get(
-        &format!("https://claude.ai/api/organizations/{uuid}/usage"),
-        None,
-        Some(cookies),
-        &[],
-    )
-    .ok()?;
-    let (pct, reset) = usage_windows(&usage)?;
-    Some(percent_row(pct, reset, "Claude 官方用量", "账号连接"))
+    cached_remote("login:claude", || {
+        let orgs = http_get("https://claude.ai/api/organizations", None, Some(cookies), &[])?;
+        let arr = orgs
+            .get("data")
+            .and_then(|x| x.as_array())
+            .or_else(|| orgs.as_array())
+            .ok_or_else(|| "无组织列表".to_string())?;
+        let uuid = arr
+            .first()
+            .and_then(|o| o.get("uuid"))
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| "无组织 uuid".to_string())?;
+        let usage = http_get(
+            &format!("https://claude.ai/api/organizations/{uuid}/usage"),
+            None,
+            Some(cookies),
+            &[],
+        )?;
+        dual_percent_row(&usage, "Claude 官方用量", "账号连接")
+            .ok_or_else(|| "用量解析失败".to_string())
+    })
 }
 
 fn chatgpt_login_row(cookies: &str) -> Option<Value> {
-    let usage = http_get(
-        "https://chatgpt.com/backend-api/wham/usage",
-        None,
-        Some(cookies),
-        &[],
-    )
-    .ok()?;
-    let (pct, reset) = usage_windows(&usage)?;
-    Some(percent_row(pct, reset, "ChatGPT 官方用量", "账号连接"))
+    cached_remote("login:chatgpt", || {
+        let usage = http_get(
+            "https://chatgpt.com/backend-api/wham/usage",
+            None,
+            Some(cookies),
+            &[],
+        )?;
+        dual_percent_row(&usage, "ChatGPT 官方用量", "账号连接")
+            .ok_or_else(|| "用量解析失败".to_string())
+    })
 }
 
-fn cursor_login_row(cookies: &str) -> Option<Value> {
-    let token = cookies.split(';').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        if k.trim() == "WorkosCursorSessionToken" {
-            Some(v.trim().to_string())
-        } else {
-            None
+fn parse_cursor_usage(usage: &Value) -> Option<Value> {
+    // 2025-2026 新版 usage-summary：individualUsage.plan.{used, limit}
+    if let (Some(used), Some(lim)) = (
+        f64_at(usage, "/individualUsage/plan/used"),
+        f64_at(usage, "/individualUsage/plan/limit"),
+    ) {
+        if lim > 0.0 {
+            let rem = (lim - used).max(0.0);
+            let pct = (rem / lim * 100.0).clamp(0.0, 100.0);
+            let reset = usage
+                .get("billingCycleEnd")
+                .and_then(|x| x.as_str())
+                .map(|s| format_countdown(s, crate::engine::clock::unix_ms()))
+                .unwrap_or_default();
+            return Some(percent_row(
+                pct.round() as i64,
+                reset,
+                "Cursor 官方套餐",
+                "账号连接",
+            ));
         }
-    })?;
-    let ident = token.split("::").next()?;
-    let user = ident.strip_prefix("user_").unwrap_or(ident);
-    let usage = http_get(
-        &format!("https://cursor.com/api/usage?user={user}"),
-        None,
-        Some(cookies),
-        &[],
-    )
-    .ok()?;
+    }
+    // 兼容旧版 /api/usage
     let remaining = usage
         .get("remaining_requests")
         .and_then(|x| x.as_f64())
@@ -305,6 +493,37 @@ fn cursor_login_row(cookies: &str) -> Option<Value> {
     ))
 }
 
+fn cursor_login_row(cookies: &str) -> Option<Value> {
+    cached_remote("login:cursor", || {
+        // 优先尝试 2025-2026 新版 usage-summary
+        if let Ok(summary) = http_get("https://cursor.com/api/usage-summary", None, Some(cookies), &[]) {
+            if let Some(row) = parse_cursor_usage(&summary) {
+                return Ok(row);
+            }
+        }
+        let token = cookies
+            .split(';')
+            .find_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                if k.trim() == "WorkosCursorSessionToken" {
+                    Some(v.trim().to_string())
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| "缺 WorkosCursorSessionToken".to_string())?;
+        let ident = token.split("::").next().unwrap_or("");
+        let user = ident.strip_prefix("user_").unwrap_or(ident);
+        let usage = http_get(
+            &format!("https://cursor.com/api/usage?user={user}"),
+            None,
+            Some(cookies),
+            &[],
+        )?;
+        parse_cursor_usage(&usage).ok_or_else(|| "Cursor 用量解析失败".to_string())
+    })
+}
+
 pub fn login_row(provider: &str, cookies: &str) -> Option<Value> {
     match provider {
         "claude" => claude_login_row(cookies),
@@ -314,34 +533,36 @@ pub fn login_row(provider: &str, cookies: &str) -> Option<Value> {
     }
 }
 
-// ── 本机已有 OAuth 凭证（~/.claude、~/.codex）──────────────────────────────
+// ── 本机已有 OAuth 凭证（~/.claude、~/.codex，3 分钟缓存防 429）────────────
 
 pub fn claude_oauth_row(token: &str) -> Option<Value> {
-    let v = http_get(
-        "https://api.anthropic.com/api/oauth/usage",
-        Some(token),
-        None,
-        &[("anthropic-beta", "oauth-2025-04-20")],
-    )
-    .ok()?;
-    let (pct, reset) = usage_windows(&v)?;
-    Some(percent_row(pct, reset, "Claude 官方用量", "本地会话"))
+    cached_remote("oauth:claude", || {
+        let v = http_get(
+            "https://api.anthropic.com/api/oauth/usage",
+            Some(token),
+            None,
+            &[("anthropic-beta", "oauth-2025-04-20")],
+        )?;
+        dual_percent_row(&v, "Claude 官方用量", "本地会话")
+            .ok_or_else(|| "Claude OAuth 解析失败".to_string())
+    })
 }
 
 pub fn codex_oauth_row(token: &str, account_id: Option<&str>) -> Option<Value> {
-    let extra: Vec<(&str, &str)> = account_id
-        .map(|a| ("ChatGPT-Account-Id", a))
-        .into_iter()
-        .collect();
-    let v = http_get(
-        "https://chatgpt.com/backend-api/wham/usage",
-        Some(token),
-        None,
-        extra.as_slice(),
-    )
-    .ok()?;
-    let (pct, reset) = usage_windows(&v)?;
-    Some(percent_row(pct, reset, "ChatGPT 官方用量", "本地会话"))
+    cached_remote("oauth:codex", || {
+        let extra: Vec<(&str, &str)> = account_id
+            .map(|a| ("ChatGPT-Account-Id", a))
+            .into_iter()
+            .collect();
+        let v = http_get(
+            "https://chatgpt.com/backend-api/wham/usage",
+            Some(token),
+            None,
+            extra.as_slice(),
+        )?;
+        dual_percent_row(&v, "ChatGPT 官方用量", "本地会话")
+            .ok_or_else(|| "Codex OAuth 解析失败".to_string())
+    })
 }
 
 /// 从 `~/.claude/.credentials.json` 健壮取 OAuth accessToken（结构可能嵌套）。
