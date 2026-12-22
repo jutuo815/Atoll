@@ -2,8 +2,8 @@
 #
 # 两处和以前不一样：
 #   · 设置页已经从面板里搬走（托盘右键 → 独立窗口），所以 $pages 里没有 prefs 了；
-#   · 切主题走的是**设置窗里的真芯片**（[data-set=theme][data-val=...]），不是内部函数——
-#     applySet 没暴露到 Atoll 上，而且这样才能顺便验证「设置窗改完岛跟着变」这条链路。
+#   · 切主题走的是**设置窗里的真按钮**（V3 设置页：左侧导航 + 右侧卡片，[data-act=theme][data-val=...]），
+#     不是内部函数——这样才能顺便验证「设置窗改完岛跟着变」这条链路。
 #
 # 用法：pwsh -File tools\shots-all.ps1   （要求 atoll.exe 已带 --remote-debugging-port=9222 启动）
 $root = "C:\WorkXingYao\Atoll"
@@ -17,9 +17,9 @@ function Set-Theme([string]$theme) {
   # 开设置窗（已开就是 show，不重建），点那颗芯片，再顺手拍一张设置窗自己
   & $cdp -Page main -Await -Expr "Atoll.invoke('prefs_open').then(()=>'ok')" 2>&1 | Out-Null
   Start-Sleep -Milliseconds 700
-  $r = & $cdp -Page prefs -Expr "(()=>{const b=document.querySelector('[data-set=theme][data-val=$theme]');if(!b)return 'missing';b.click();return 'ok'})()" 2>&1 | Select-Object -Last 1
+  $r = & $cdp -Page prefs -Expr "(()=>{const b=document.querySelector('[data-act=theme][data-val=$theme]');if(!b)return 'missing';b.click();return 'ok'})()" 2>&1 | Select-Object -Last 1
   Start-Sleep -Milliseconds 900
-  & $cdp -Page prefs -Shot "$root\shot-atoll-prefs-win-$theme.png" -ShotW 560 -ShotH 660 2>&1 | Select-Object -Last 1
+  & $cdp -Page prefs -Shot "$root\shot-atoll-prefs-win-$theme.png" -ShotW 680 -ShotH 600 2>&1 | Select-Object -Last 1
   $now = CdpAwait "document.documentElement.dataset.theme"
   "主题 $theme → $r / 岛实际 $now"
 }

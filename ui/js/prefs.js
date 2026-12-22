@@ -1,31 +1,54 @@
-/* 设置窗的启动脚本
+/* 设置窗（V3）：左侧 7 组导航 + 右侧卡片
  *
- * 做的事情很少：把岛的那套「配置 + 模块目录 + 快照」搬到这个窗口里，
- * 然后直接复用 js/modules/settings.js 的 render（同一个文件、两份入口，
- * 所以设置页永远不会和岛里的写法跑偏）。
- *
- * 这里没有 app.js 的布局逻辑（长条/面板/热区/NOACTIVATE 那一套），
- * 只做三件事：渲染 → 点芯片 / 填输入框改配置 → 监听 cfg-changed 重拉重画。
+ * 分组：通用 / 外观与排版 / 停靠与长条 / 模块管理 / 天气 / 翻译与热键 / 关于
+ * 所有改动走 I.cfg.save（后端 save_config 负责：模块开关即时生效、热键重注册、开机自启写注册表、
+ * 停靠位置变化重新贴边，并广播 atoll://cfg-changed 给岛和搜索窗）。
+ * 外观（字体/字号/缩放/圆角）与语言：保存后立即 apply，不用重启。
  */
 (function (I) {
   const root = I.el("pwRoot");
-  let snaps = {}; // id → 模块快照（设置页要用 quota 的快照说额度文件在哪）
-  let catalog = []; // 模块目录（含 enabled）
+  const nav = I.el("pwNav");
+  const t = (k) => I.t(k);
+  const esc = I.esc;
+
+  const PAGES = [
+    { id: "general", key: "g.general" },
+    { id: "appearance", key: "g.appearance" },
+    { id: "dock", key: "g.dock" },
+    { id: "modules", key: "g.modules" },
+    { id: "weather", key: "g.weather" },
+    { id: "hotkeys", key: "g.hotkeys" },
+    { id: "about", key: "g.about" },
+  ];
+
+  let page = "general";
+  let catalog = [];
   let cfgPath = "";
-  let applying = false;
+  let keyStatus = { exists: false, path: "" };
+  let trRoutes = { items: [], current: "" };
+  let searchState = { q: "", items: [], busy: false, err: "" };
+  let testState = { busy: false, ok: null, text: "" };
   let lastSaveAt = 0;
 
-  /** 模块开关的唯一真相：配置里写了就用配置，没写就听后端的默认值 */
+  const cfg = () => I.cfg.get();
+  const ui = () => cfg().ui || {};
+  const ap = () => cfg().appearance || {};
+  const wx = () => cfg().weather || {};
+  const qw = () => (cfg().weather && cfg().weather.qweather) || {};
+  const clips = () => cfg().clip || {};
+  const searchs = () => cfg().search || {};
+  const barCfg = () => cfg().bar || { left: [], right: [] };
+
   function isEnabled(id) {
-    const c = catalog.find((x) => x.id === id);
-    const m = (I.cfg.get().modules || {})[id];
+    const m = (cfg().modules || {})[id];
     if (m !== undefined) return !!m;
+    const c = catalog.find((x) => x.id === id);
     return !!(c && c.enabled);
   }
 
-  /** settings.js 只用到 get / isEnabled / order / refresh / reloadCatalog，给个最小实现 */
-  I.store = {
-    get: (id) => snaps[id] || { id, data: null, status: "loading" },
+  /* settings.js 可能要用到的极小 store 垫片（兼容保留） */
+  I.store = I.store || {
+    get: () => ({ id: "prefs", data: null, status: "ok" }),
     isEnabled,
     order: () => catalog.filter((c) => isEnabled(c.id)).map((c) => c.id),
     refresh: (id) => I.invoke("refresh_module", { id }).catch(() => {}),
@@ -33,52 +56,487 @@
       catalog = (await I.invoke("module_catalog")) || [];
       return catalog;
     },
-    all: () => Object.values(snaps),
+    all: () => [],
   };
 
-  /* ── 渲染 ─────────────────────────────────────────────── */
-  function cfgData() {
-    const cfg = I.cfg.get();
-    return {
-      ...cfg,
-      path: cfgPath,
-      bar: cfg.bar || { left: [], right: [] },
-      weather: cfg.weather || {},
-      clip: cfg.clip || {},
-      search: cfg.search || {},
-      agents: cfg.agents || { hidden: [], order: [] },
-    };
+  /* ── 小控件生成器 ─────────────────────────────────────── */
+  function seg(act, cur, opts) {
+    return `<div class="seg-ctl">${opts
+      .map(
+        (o) =>
+          `<button class="seg-btn${String(o.v) === String(cur) ? " on" : ""}" data-act="${act}" data-val="${esc(
+            String(o.v)
+          )}">${esc(o.label)}</button>`
+      )
+      .join("")}</div>`;
+  }
+
+  function sw(act, on, extra) {
+    return `<button class="sw${on ? " on" : ""}" data-act="${act}" ${extra || ""} aria-pressed="${on ? "true" : "false"}"><i></i></button>`;
+  }
+
+  function row(label, desc, control) {
+    return `<div class="set-row"><div class="set-l"><b>${esc(label)}</b>${
+      desc ? `<span>${esc(desc)}</span>` : ""
+    }</div>${control || ""}</div>`;
+  }
+
+  function chip(label, attrs, on) {
+    return `<button class="chip${on ? " on" : ""}" ${attrs || ""}>${esc(label)}</button>`;
+  }
+
+  const PRESET_FONTS = ["system", "harmony", "sourcehan", "yahei", "mono"];
+
+  /* ── 各分组页 ─────────────────────────────────────────── */
+  function pageGeneral() {
+    const c = cfg();
+    const themeCur = c.theme || "auto";
+    const langCur = ui().lang || "system";
+    const hc = Number(ui().hover_close_ms) || 1500;
+    const he = Number(ui().hover_expand_ms);
+    const sens = he <= 110 ? "quick" : he >= 280 ? "calm" : "normal";
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.general"))}</div>
+      <div class="set-card">
+        ${row(
+          t("set.theme"),
+          t("set.theme.desc"),
+          seg("theme", themeCur, [
+            { v: "ink", label: t("set.theme.ink") },
+            { v: "porcelain", label: t("set.theme.porcelain") },
+            { v: "auto", label: t("set.theme.auto") },
+          ])
+        )}
+        ${row(
+          t("set.lang"),
+          t("set.lang.desc"),
+          seg("lang", langCur, [
+            { v: "zh", label: t("set.lang.zh") },
+            { v: "en", label: t("set.lang.en") },
+            { v: "system", label: t("set.lang.system") },
+          ])
+        )}
+        ${row(t("set.autostart"), t("set.autostart.desc"), sw("autostart", !!ui().autostart))}
+        ${row(t("set.fullscreen"), t("set.fullscreen.desc"), sw("fullscreen", ui().fullscreen_avoid !== false))}
+        ${row(
+          t("set.hover_close"),
+          t("set.hover_close.desc"),
+          seg("hover-close", hc <= 1000 ? 800 : hc >= 2200 ? 3000 : 1500, [
+            { v: 800, label: t("set.hover_close.800") },
+            { v: 1500, label: t("set.hover_close.1500") },
+            { v: 3000, label: t("set.hover_close.3000") },
+          ])
+        )}
+        ${row(
+          t("set.hover_sens"),
+          t("set.hover_sens.desc"),
+          seg("hover-sens", sens, [
+            { v: "quick", label: t("set.hover_sens.quick") },
+            { v: "normal", label: t("set.hover_sens.normal") },
+            { v: "calm", label: t("set.hover_sens.calm") },
+          ])
+        )}
+        ${row(t("set.privacy"), t("set.privacy.desc"), sw("privacy", c.privacy !== false))}
+      </div>
+    </div>`;
+  }
+
+  function pageAppearance() {
+    const a = ap();
+    const font = a.font || "system";
+    const isPreset = PRESET_FONTS.includes(font);
+    const fs = Number(a.font_size) || 14;
+    const sc = Number(a.scale) || 1;
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.appearance"))}</div>
+      <div class="set-card">
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.font"))}</b><span>${esc(
+            t("set.font.desc")
+          )}</span></div>
+          <div class="chips" style="padding-top:4px">
+            ${PRESET_FONTS.map((f) => chip(t("set.font." + f), `data-act="font" data-val="${f}"`, font === f)).join("")}
+          </div>
+          <div class="set-form" style="flex-basis:100%; padding-top:4px">
+            <input class="set-in grow" id="fontCustom" data-change="font-custom" placeholder="${esc(
+              t("set.font.custom_ph")
+            )}" value="${isPreset ? "" : esc(font)}" />
+            <button class="chip" data-act="font-custom">${esc(t("set.font.custom"))}</button>
+          </div>
+        </div>
+        ${row(
+          t("set.font_size"),
+          t("set.font_size.desc"),
+          seg(
+            "font-size",
+            fs,
+            [12, 13, 14, 15, 16].map((n) => ({ v: n, label: String(n) + " px" }))
+          )
+        )}
+        ${row(
+          t("set.scale"),
+          t("set.scale.desc"),
+          seg(
+            "scale",
+            sc,
+            [0.9, 1.0, 1.1, 1.2].map((n) => ({ v: n, label: Math.round(n * 100) + "%" }))
+          )
+        )}
+        ${row(
+          t("set.radius"),
+          t("set.radius.desc"),
+          seg("radius", a.radius === "square" ? "square" : "round", [
+            { v: "round", label: t("set.radius.round") },
+            { v: "square", label: t("set.radius.square") },
+          ])
+        )}
+      </div>
+      <div class="set-hint">${esc(t("set.live_hint"))}</div>
+    </div>`;
+  }
+
+  function barSideHtml(side) {
+    const list = (barCfg()[side] || []).slice();
+    const rows = list.length
+      ? list
+          .map((id, i) => {
+            const spec = I.registry.get(id);
+            const title = spec ? spec.title : id;
+            return `<div class="set-item">
+              <span class="nm">${esc(title)}</span>
+              <button class="mv" data-act="bar-move" data-side="${side}" data-id="${esc(id)}" data-dir="-1" title="上移" ${
+              i === 0 ? "disabled" : ""
+            }>↑</button>
+              <button class="mv" data-act="bar-move" data-side="${side}" data-id="${esc(id)}" data-dir="1" title="下移" ${
+              i === list.length - 1 ? "disabled" : ""
+            }>↓</button>
+              <button class="mv rm" data-act="bar-rm" data-side="${side}" data-id="${esc(id)}" title="移出">✕</button>
+            </div>`;
+          })
+          .join("")
+      : `<div class="set-empty">${esc(t("set.bar_empty"))}</div>`;
+
+    const other = side === "left" ? "right" : "left";
+    const avail = I.registry
+      .list()
+      .filter((s) => s.id !== "prefs" && s.id !== "agents" && s.barItem && isEnabled(s.id))
+      .filter((s) => !list.includes(s.id) && !(barCfg()[other] || []).includes(s.id));
+    const addKey = side === "left" ? "bar.add_left" : "bar.add_right";
+    const add =
+      avail.length > 0
+        ? `<div class="set-avail">${avail
+            .map((s) => chip(`${t(addKey)} ${s.title}`, `data-act="bar-add" data-side="${side}" data-id="${s.id}"`))
+            .join("")}</div>`
+        : "";
+    return `<div class="set-block"><div class="set-l"><b>${esc(
+      t(side === "left" ? "set.bar_left" : "set.bar_right")
+    )}</b><span>${esc(t(side === "left" ? "set.bar_left.desc" : "set.bar_right.desc"))}</span></div>${rows}${add}</div>`;
+  }
+
+  function pageDock() {
+    const w = cfg().window || {};
+    const edgeCur = w.edge || "top";
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.dock"))}</div>
+      <div class="set-card">
+        ${row(
+          t("set.dock_edge"),
+          t("set.dock_edge.desc"),
+          seg("dock", edgeCur, [
+            { v: "top", label: t("set.dock_edge.top") },
+            { v: "left", label: t("set.dock_edge.left") },
+            { v: "right", label: t("set.dock_edge.right") },
+          ])
+        )}
+        ${row(
+          t("set.recenter"),
+          t("set.recenter.desc"),
+          chip(t("set.recenter.btn"), `data-act="recenter"`)
+        )}
+      </div>
+      <div class="set-card" style="padding:0 12px">${barSideHtml("left")}${barSideHtml("right")}</div>
+      <div class="set-hint">${esc(t("set.bar_note"))}</div>
+    </div>`;
+  }
+
+  function pageModules() {
+    const rows = catalog
+      .filter((c) => c.id !== "prefs" && c.id !== "settings")
+      .map((c) => {
+        const on = isEnabled(c.id);
+        const th = c.cost && c.cost.threads ? ` · ${c.cost.threads} ${t("set.modules.threads")}` : "";
+        return `<div class="set-item">
+          <span class="nm">${esc(c.title || c.id)}<small>${esc(c.id + th)}</small></span>
+          ${sw("module", on, `data-id="${esc(c.id)}"`)}
+        </div>`;
+      })
+      .join("");
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.modules"))}<small>${esc(t("set.modules.desc"))}</small></div>
+      <div class="set-card">${rows || `<div class="set-empty">—</div>`}</div>
+    </div>`;
+  }
+
+  function pageWeather() {
+    const w = wx();
+    const q = qw();
+    const srcCur = w.source === "open-meteo" ? "open-meteo" : "qweather";
+    const locs = searchState.items.length
+      ? `<div class="set-loc">${searchState.items
+          .map((it, i) => {
+            const label = it.label || [it.adm1, it.name].filter(Boolean).join(" · ") || it.name || "?";
+            return `<button data-act="place-pick" data-i="${i}"><span>${esc(label)}</span><small>${Number(
+              it.lat
+            ).toFixed(2)}, ${Number(it.lon).toFixed(2)}</small></button>`;
+          })
+          .join("")}</div>`
+      : "";
+    const searchErr = searchState.err
+      ? `<div class="set-out bad"><span class="k">!</span><span>${esc(searchState.err)}</span></div>`
+      : "";
+    const testCls = testState.busy ? "" : testState.ok === true ? "ok" : testState.ok === false ? "bad" : "";
+    const testHtml = testState.busy
+      ? `<div class="set-out"><span class="k">…</span><span>${esc(t("set.qw_test.running"))}</span></div>`
+      : testState.text
+      ? `<div class="set-out ${testCls}"><span class="k">${
+          testState.ok ? "✓ " + esc(t("set.qw_test.ok")) : "✕ " + esc(t("set.qw_test.fail"))
+        }</span><span>${esc(testState.text)}</span></div>`
+      : `<div class="set-out" id="qwTestOut"></div>`;
+
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.weather"))}</div>
+
+      <div class="set-card">
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.place"))}</b><span>${esc(
+            t("set.place.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="wxPlaceInput" data-change="place-input" placeholder="${esc(
+              t("set.place.ph")
+            )}" value="${esc(searchState.q || w.place || "")}" />
+            <button class="chip" data-act="place-search" ${searchState.busy ? "disabled" : ""}>${
+      searchState.busy ? esc(t("set.place.searching")) : esc(t("set.place.search"))
+    }</button>
+          </div>
+          ${locs}
+          ${searchErr}
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.latlon"))}</b><span>${esc(
+            t("set.latlon.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in num" id="wxLatInput" data-change="lat-input" value="${esc(
+              String(w.lat ?? "")
+            )}" placeholder="lat" />
+            <input class="set-in num" id="wxLonInput" data-change="lon-input" value="${esc(
+              String(w.lon ?? "")
+            )}" placeholder="lon" />
+            <button class="chip" data-act="latlon-save">${esc(t("btn.save"))}</button>
+          </div>
+        </div>
+        ${row(
+          t("set.source"),
+          t("set.source.desc"),
+          seg("wx-source", srcCur, [
+            { v: "qweather", label: t("set.source.qweather") },
+            { v: "open-meteo", label: t("set.source.open") },
+          ])
+        )}
+      </div>
+
+      <div class="set-card">
+        ${row(t("set.qw_enabled"), t("set.qw_enabled.desc"), sw("qw-enabled", q.enabled !== false))}
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_kid"))}</b><span>${esc(
+            t("set.qw_kid.desc")
+          )}</span></div>
+          <input class="set-in full" id="qwKid" data-change="qw-kid" value="${esc(q.kid || "")}" placeholder="Pxxxxxxxxx" />
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_sub"))}</b><span>${esc(
+            t("set.qw_sub.desc")
+          )}</span></div>
+          <input class="set-in full" id="qwSub" data-change="qw-sub" value="${esc(q.sub || "")}" placeholder="Project ID" />
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_host"))}</b><span>${esc(
+            t("set.qw_host.desc")
+          )}</span></div>
+          <input class="set-in full" id="qwHost" data-change="qw-host" value="${esc(
+            q.host || ""
+          )}" placeholder="${esc(t("set.qw_host_ph"))}" />
+        </div>
+        <div class="set-row">
+          <div class="set-l"><b>${esc(t("set.qw_key"))}</b><span>${esc(t("set.qw_key.desc"))}</span></div>
+          <div class="set-val"><span class="set-dot ${keyStatus.exists ? "ok" : "bad"}"></span>${
+      keyStatus.exists ? esc(t("set.qw_key.found")) : esc(t("set.qw_key.missing"))
+    }<br />${esc(keyStatus.path || "")}</div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.qw_test"))}</b><span>${esc(
+            t("set.qw_test.desc")
+          )}</span></div>
+          <div class="chips">
+            ${chip(testState.busy ? t("set.qw_test.running") : t("set.qw_test.btn"), `data-act="qw-test" ${
+      testState.busy ? "disabled" : ""
+    }`)}
+            ${chip(t("set.qw_refresh"), `data-act="wx-refresh"`)}
+          </div>
+          <div style="flex-basis:100%">${testHtml}</div>
+        </div>
+      </div>
+      <div class="set-hint">${esc(t("set.qw_note"))}</div>
+    </div>`;
+  }
+
+  function pageHotkeys() {
+    const c = clips();
+    const route = c.route === "zen" ? "zen" : "magpie";
+    const to = String(c.to || "中文").toLowerCase() === "english" || c.to === "en" ? "en" : "zh";
+    const gwOptions = (trRoutes.items || [])
+      .map((it) => `<option value="${esc(it.id)}" ${it.id === c.gw_model ? "selected" : ""}>${esc(it.name || it.id)}</option>`)
+      .join("");
+    const hasGw = (trRoutes.items || []).some((it) => it.id === c.gw_model);
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.hotkeys"))}</div>
+      <div class="set-card">
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.clip_hotkey"))}</b><span>${esc(
+            t("set.clip_hotkey.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="clipHotkey" value="${esc(c.hotkey || "")}" placeholder="Alt+\`" />
+          </div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.search_hotkey"))}</b><span>${esc(
+            t("set.search_hotkey.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="searchHotkey" value="${esc(searchs().hotkey || "")}" placeholder="Alt+S" />
+            <button class="chip" data-act="hotkeys-save">${esc(t("btn.apply_hk"))}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-card">
+        ${row(
+          t("set.tr_route"),
+          t("set.tr_route.desc"),
+          seg("tr-route", route, [
+            { v: "magpie", label: t("set.tr_route.magpie") },
+            { v: "zen", label: t("set.tr_route.zen") },
+          ])
+        )}
+        ${row(
+          t("set.tr_to"),
+          t("set.tr_to.desc"),
+          seg("tr-to", to, [
+            { v: "zh", label: t("set.tr_to.zh") },
+            { v: "en", label: t("set.tr_to.en") },
+          ])
+        )}
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_base"))}</b><span>${esc(
+            t("set.gw_base.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="gwBase" value="${esc(c.gw_base || "")}" placeholder="http://127.0.0.1:3425/v1" />
+            <button class="chip" data-act="gw-base-save">${esc(t("btn.save"))}</button>
+          </div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_model"))}</b><span>${esc(
+            t("set.gw_model.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <select class="set-sel" id="gwModel" data-change="gw-model" style="flex:1 1 150px">
+              ${!hasGw && c.gw_model ? `<option value="${esc(c.gw_model)}" selected>${esc(c.gw_model)}</option>` : ""}
+              ${gwOptions || `<option value="">—</option>`}
+            </select>
+          </div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_key"))}</b><span>${esc(
+            t("set.zen_key.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="zenKey" type="password" autocomplete="off" placeholder="${esc(
+              c.zen_key ? t("set.zen_key.saved_ph") : t("set.zen_key.ph")
+            )}" />
+            <button class="chip" data-act="zen-key-save">${esc(t("btn.save"))}</button>
+          </div>
+        </div>
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_model"))}</b><span>${esc(
+            t("set.zen_model.desc")
+          )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="zenModel" data-change="zen-model" value="${esc(c.zen_model || "")}" placeholder="gpt-5-mini" />
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function pageAbout() {
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.about"))}</div>
+      <div class="pw-about">
+        <svg class="mark" viewBox="140 140 744 744" aria-hidden="true">
+          <path d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" />
+          <circle cx="738.27" cy="285.73" r="72" />
+        </svg>
+        <b>Atoll</b>
+        <span>${esc(t("set.about.tagline"))}</span>
+      </div>
+      <div class="set-card">
+        ${row(t("set.about.version"), "", `<span class="set-val">v0.3.0 · Release</span>`)}
+        ${row(t("set.about.config"), "", `<span class="set-val">${esc(cfgPath || "—")}</span>`)}
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.about.preview"))}</b><span>${esc(
+            t("set.about.preview.desc")
+          )}</span></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderNav() {
+    nav.innerHTML = PAGES.map(
+      (p) =>
+        `<button data-nav="${p.id}" class="${p.id === page ? "on" : ""}"><span class="n-dot"></span><span>${esc(
+          t(p.key)
+        )}</span></button>`
+    ).join("");
+  }
+
+  function renderPage() {
+    let html = "";
+    if (page === "general") html = pageGeneral();
+    else if (page === "appearance") html = pageAppearance();
+    else if (page === "dock") html = pageDock();
+    else if (page === "modules") html = pageModules();
+    else if (page === "weather") html = pageWeather();
+    else if (page === "hotkeys") html = pageHotkeys();
+    else html = pageAbout();
+    root.innerHTML = html;
+    // 切页时回到顶部
+    root.scrollTop = 0;
   }
 
   function render() {
-    const spec = I.registry.get("prefs");
-    if (!spec) {
-      root.innerHTML = `<div class="set-blk"><div class="set-h">设置模块没加载</div></div>`;
-      return;
-    }
-    root.innerHTML = spec.render({ data: cfgData(), snap: snaps, esc: I.esc, hhmm: I.hhmm });
-    // 每次 render 后都调（幂等）：路由组缓存直接回填，没拉过才去问网关
-    if (spec.onMount) {
-      try {
-        spec.onMount(root, { data: cfgData() });
-      } catch (e) {
-        I.log(`设置 onMount 异常：${e && e.message ? e.message : e}`);
-      }
-    }
+    renderNav();
+    renderPage();
   }
 
-  /* ── 重拉配置 + 快照（别的窗口改了配置，或自己保存后广播回来）── */
-  async function reloadState() {
-    await I.cfg.load();
-    I.theme.apply();
-    try {
-      const bundle = (await I.invoke("snapshot_all")) || {};
-      catalog = (bundle.catalog || []).slice();
-      snaps = {};
-      for (const s of bundle.modules || []) snaps[s.id] = s;
-    } catch (e) {
-      I.log(`设置窗读快照失败：${e}`);
-    }
+  /* ── 保存工具 ─────────────────────────────────────────── */
+  async function savePatch(patch) {
+    lastSaveAt = Date.now();
+    await I.cfg.save(patch);
+    lastSaveAt = Date.now();
   }
 
   function readVal(id) {
@@ -108,190 +566,330 @@
     return keys === 1 && parts.filter((p) => mods.includes(p)).length >= 1;
   }
 
-  async function savePatch(patch) {
-    lastSaveAt = Date.now();
-    await I.cfg.save(patch);
-    lastSaveAt = Date.now();
-  }
+  const isEn = () => (I.i18n && I.i18n.lang() === "en") || document.documentElement.lang === "en";
+  const toast = (m) => (I.toast ? I.toast(m) : I.log(m));
+  const savedMsg = () => (isEn() ? "Saved" : "已保存");
 
-  /* ── 点芯片 / 填输入框：改配置 ───────────────────────── */
-  async function apply(act, d) {
-    const cfg = I.cfg.get();
+  /* ── 点按钮：改配置 ───────────────────────────────────── */
+  async function act(name, d) {
+    const c = cfg();
+    const u = ui();
+    const a = ap();
+    const w = wx();
+    const q = qw();
 
-    if (act === "theme") {
+    if (name === "theme") {
       lastSaveAt = Date.now();
       I.theme.set(d.val === "auto" ? null : d.val);
       lastSaveAt = Date.now();
+      return renderPage();
+    }
+    if (name === "lang") {
+      await savePatch({ ui: { lang: d.val } });
+      if (I.i18n) I.i18n.refresh();
+      if (I.appearance) I.appearance.apply();
       return render();
     }
-    if (act === "quit") {
-      I.invoke("quit_atoll").catch((e) => I.log(`退出失败：${e}`));
-      return;
+    if (name === "autostart") return savePatch({ ui: { autostart: !u.autostart } }).then(renderPage);
+    if (name === "fullscreen")
+      return savePatch({ ui: { fullscreen_avoid: u.fullscreen_avoid === false } }).then(renderPage);
+    if (name === "hover-close")
+      return savePatch({ ui: { hover_close_ms: Number(d.val) || 1500 } }).then(renderPage).then(() => toast(savedMsg()));
+    if (name === "hover-sens") {
+      const map = {
+        quick: { hover_expand_ms: 80, hover_switch_ms: 40 },
+        normal: { hover_expand_ms: 180, hover_switch_ms: 70 },
+        calm: { hover_expand_ms: 320, hover_switch_ms: 110 },
+      };
+      return savePatch({ ui: map[d.val] || map.normal }).then(renderPage);
     }
-    if (act === "refresh-all") {
-      for (const c of catalog) I.store.refresh(c.id);
-      return render();
+    if (name === "privacy") {
+      await savePatch({ privacy: c.privacy === false });
+      I.invoke("refresh_module", { id: "quota" }).catch(() => {});
+      return renderPage();
     }
-    if (act === "recenter") {
-      await savePatch({ window: { cx: null, cy: 0 } });
-      return render();
+    if (name === "font") {
+      await savePatch({ appearance: { ...a, font: d.val } });
+      if (I.appearance) I.appearance.apply();
+      return renderPage();
     }
-    if (act === "place") {
-      await savePatch({
-        weather: { place: d.place, lat: Number(d.lat), lon: Number(d.lon) },
-      });
-      I.store.refresh("weather");
-      return render();
+    if (name === "font-custom") {
+      const name2 = readVal("fontCustom");
+      if (!name2) return toast(isEn() ? "Type a font name first" : "先填一个字体名");
+      await savePatch({ appearance: { ...a, font: name2 } });
+      if (I.appearance) I.appearance.apply();
+      return renderPage();
     }
-    if (act === "place-custom") {
-      const place = readVal("wxPlaceInput");
+    if (name === "font-size") {
+      await savePatch({ appearance: { ...a, font_size: Number(d.val) || 14 } });
+      if (I.appearance) I.appearance.apply();
+      return renderPage();
+    }
+    if (name === "scale") {
+      await savePatch({ appearance: { ...a, scale: Number(d.val) || 1 } });
+      if (I.appearance) I.appearance.apply();
+      return renderPage();
+    }
+    if (name === "radius") {
+      await savePatch({ appearance: { ...a, radius: d.val === "square" ? "square" : "round" } });
+      if (I.appearance) I.appearance.apply();
+      return renderPage();
+    }
+    if (name === "dock") {
+      await I.invoke("set_dock", { edge: d.val });
+      await I.cfg.load();
+      I.theme.apply();
+      if (I.appearance) I.appearance.apply();
+      return renderPage();
+    }
+    if (name === "recenter") {
+      await I.invoke("recenter_atoll");
+      await I.cfg.load();
+      I.theme.apply();
+      return renderPage().then(() => toast(savedMsg()));
+    }
+    if (name === "bar-move") {
+      const side = d.side === "right" ? "right" : "left";
+      const list = (barCfg()[side] || []).slice();
+      const i = list.indexOf(d.id);
+      const j = i + (Number(d.dir) || 0);
+      if (i < 0 || j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+      await savePatch({ bar: { ...barCfg(), [side]: list } });
+      return renderPage();
+    }
+    if (name === "bar-rm") {
+      const side = d.side === "right" ? "right" : "left";
+      const list = (barCfg()[side] || []).filter((x) => x !== d.id);
+      await savePatch({ bar: { ...barCfg(), [side]: list } });
+      return renderPage();
+    }
+    if (name === "bar-add") {
+      const side = d.side === "right" ? "right" : "left";
+      const other = side === "left" ? "right" : "left";
+      const nextBar = {
+        left: (barCfg().left || []).filter((x) => x !== d.id),
+        right: (barCfg().right || []).filter((x) => x !== d.id),
+      };
+      nextBar[side] = nextBar[side].concat([d.id]);
+      void other;
+      await savePatch({ bar: nextBar });
+      return renderPage();
+    }
+    if (name === "module") {
+      const on = !isEnabled(d.id);
+      await savePatch({ modules: { ...(c.modules || {}), [d.id]: on } });
+      try {
+        catalog = (await I.invoke("module_catalog")) || catalog;
+      } catch (_) {}
+      return renderPage();
+    }
+    if (name === "place-search") {
+      const qq = readVal("wxPlaceInput");
+      if (!qq) return toast(isEn() ? "Type a city name" : "先填城市名");
+      searchState = { q: qq, items: [], busy: true, err: "" };
+      renderPage();
+      try {
+        const arr = await I.invoke("qweather_search", { q: qq });
+        searchState = { q: qq, items: Array.isArray(arr) ? arr : [], busy: false, err: "" };
+        if (!searchState.items.length) searchState.err = t("set.place.none");
+      } catch (e) {
+        searchState = { q: qq, items: [], busy: false, err: String(e && e.message ? e.message : e) };
+      }
+      return renderPage();
+    }
+    if (name === "place-pick") {
+      const it = searchState.items[Number(d.i)];
+      if (!it) return;
+      await savePatch({ weather: { place: it.name || it.label || "", lat: Number(it.lat), lon: Number(it.lon) } });
+      searchState = { q: "", items: [], busy: false, err: "" };
+      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
+      return renderPage().then(() => toast(isEn() ? `Location: ${it.name || it.label}` : `地点改成 ${it.name || it.label}`));
+    }
+    if (name === "latlon-save") {
       const lat = parseFloat(readVal("wxLatInput"));
       const lon = parseFloat(readVal("wxLonInput"));
-      if (!place) return I.toast("先填城市名");
-      if (!Number.isFinite(lat) || lat < -90 || lat > 90) return I.toast("纬度要在 -90 到 90 之间");
-      if (!Number.isFinite(lon) || lon < -180 || lon > 180) return I.toast("经度要在 -180 到 180 之间");
-      await savePatch({ weather: { place, lat, lon } });
-      I.store.refresh("weather");
-      I.toast(`地点改成 ${place}`);
-      return render();
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) return toast(isEn() ? "Latitude must be -90..90" : "纬度要在 -90 到 90 之间");
+      if (!Number.isFinite(lon) || lon < -180 || lon > 180) return toast(isEn() ? "Longitude must be -180..180" : "经度要在 -180 到 180 之间");
+      await savePatch({ weather: { lat, lon } });
+      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
+      return renderPage().then(() => toast(savedMsg()));
     }
-    if (act === "bar-pos") {
-      // V2 长条布局：每个模块三选一（左 / 右 / 不在长条）；同一项永远只会在一边
-      const cur = cfg.bar || { left: [], right: [] };
-      const nextBar = {
-        left: (cur.left || []).filter((x) => x !== d.id),
-        right: (cur.right || []).filter((x) => x !== d.id),
-      };
-      if (d.val === "left") nextBar.left.push(d.id);
-      else if (d.val === "right") nextBar.right.push(d.id);
-      await savePatch({ bar: nextBar });
-      return render();
+    if (name === "wx-source") {
+      await savePatch({ weather: { source: d.val === "open-meteo" ? "open-meteo" : "qweather" } });
+      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
+      return renderPage();
     }
-    if (act === "left" || act === "right") {
-      // 左右互斥：加到一边就从另一边移走，避免同一模块同时挂两侧
-      const cur = cfg.bar || { left: [], right: [] };
-      const nextBar = { left: (cur.left || []).slice(), right: (cur.right || []).slice() };
-      const own = nextBar[act];
-      const opp = act === "left" ? "right" : "left";
-      if (own.includes(d.id)) {
-        nextBar[act] = own.filter((x) => x !== d.id);
-      } else {
-        nextBar[act] = own.concat([d.id]);
-        nextBar[opp] = nextBar[opp].filter((x) => x !== d.id);
+    if (name === "qw-enabled") {
+      await savePatch({ weather: { qweather: { ...q, enabled: q.enabled === false } } });
+      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
+      return renderPage();
+    }
+    if (name === "qw-test") {
+      testState = { busy: true, ok: null, text: "" };
+      renderPage();
+      try {
+        const r = await I.invoke("qweather_test");
+        const parts = [r.summary || "OK"];
+        if (r.warns) parts.push(isEn() ? `${r.warns} alert(s)` : `预警 ${r.warns} 条`);
+        if (r.aqi && r.aqi.aqi != null) parts.push(`AQI ${r.aqi.aqi} ${r.aqi.category || ""}`.trim());
+        testState = { busy: false, ok: true, text: parts.join(" · ") };
+      } catch (e) {
+        testState = { busy: false, ok: false, text: String(e && e.message ? e.message : e) };
       }
-      await savePatch({ bar: nextBar });
-      return render();
+      return renderPage();
     }
-    if (act === "module") {
-      const on = !isEnabled(d.id);
-      await savePatch({ modules: { ...(cfg.modules || {}), [d.id]: on } });
-      await I.store.reloadCatalog();
-      return render();
+    if (name === "wx-refresh") {
+      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
+      return toast(isEn() ? "Refreshing weather…" : "已让天气模块刷新");
     }
-    if (act === "privacy") {
-      await savePatch({ privacy: d.val === "1" });
-      I.store.refresh("quota");
-      return render();
-    }
-    if (act === "agent-unhide" || act === "agent-unhide-all") {
-      const ag = cfg.agents || { hidden: [], order: [] };
-      const hidden =
-        act === "agent-unhide-all" ? [] : (ag.hidden || []).filter((x) => x !== d.app);
-      await savePatch({ agents: { ...ag, hidden } });
-      I.store.refresh("agents");
-      return render();
-    }
-    if (act === "tr-route") {
-      await savePatch({ clip: { ...(cfg.clip || {}), route: d.val } });
-      return render();
-    }
-    if (act === "tr-model") {
-      await savePatch({ clip: { ...(cfg.clip || {}), gw_model: d.val } });
-      I.log(`翻译路由切到 ${d.val}`);
-      return render();
-    }
-    if (act === "tr-refresh") {
-      const spec = I.registry.get("prefs");
-      if (spec && spec.refreshRoutes) spec.refreshRoutes();
-      return;
-    }
-    if (act === "gw-base") {
-      const base = readVal("gwBase");
-      if (!/^https?:\/\/.+/i.test(base)) return I.toast("网关地址要以 http:// 或 https:// 开头");
-      await savePatch({ clip: { ...(cfg.clip || {}), gw_base: base } });
-      const spec = I.registry.get("prefs");
-      if (spec && spec.refreshRoutes) spec.refreshRoutes();
-      I.toast("网关地址已保存");
-      return render();
-    }
-    if (act === "zen-key") {
-      const key = readVal("zenKey");
-      if (!key) return I.toast("没填 key（要清空请改 config.json）");
-      await savePatch({ clip: { ...(cfg.clip || {}), zen_key: key } });
-      I.toast("Zen Key 已保存");
-      return render();
-    }
-    if (act === "hotkeys") {
+    if (name === "hotkeys-save") {
       const clipKey = readVal("clipHotkey");
       const searchKey = readVal("searchHotkey");
-      if (!validHotkey(clipKey)) return I.toast(`截图热键写法不对：${clipKey || "(空)"}`);
-      if (!validHotkey(searchKey)) return I.toast(`搜索热键写法不对：${searchKey || "(空)"}`);
-      await savePatch({
-        clip: { ...(cfg.clip || {}), hotkey: clipKey },
-        search: { ...(cfg.search || {}), hotkey: searchKey },
-      });
-      I.toast("热键已重新注册");
-      return render();
+      if (!validHotkey(clipKey)) return toast(`${isEn() ? "Bad screenshot hotkey: " : "截图热键写法不对："}${clipKey || "(空)"}`);
+      if (!validHotkey(searchKey)) return toast(`${isEn() ? "Bad search hotkey: " : "搜索热键写法不对："}${searchKey || "(空)"}`);
+      await savePatch({ clip: { ...clips(), hotkey: clipKey }, search: { ...searchs(), hotkey: searchKey } });
+      toast(isEn() ? "Hotkeys re-registered" : "热键已重新注册");
+      return renderPage();
+    }
+    if (name === "tr-route") {
+      await savePatch({ clip: { ...clips(), route: d.val === "zen" ? "zen" : "magpie" } });
+      return renderPage();
+    }
+    if (name === "tr-to") {
+      await savePatch({ clip: { ...clips(), to: d.val === "en" ? "English" : "中文" } });
+      return renderPage();
+    }
+    if (name === "gw-base-save") {
+      const base = readVal("gwBase");
+      if (!/^https?:\/\/.+/i.test(base)) return toast(isEn() ? "Gateway URL must start with http:// or https://" : "网关地址要以 http:// 或 https:// 开头");
+      await savePatch({ clip: { ...clips(), gw_base: base } });
+      toast(isEn() ? "Gateway URL saved" : "网关地址已保存");
+      return renderPage();
+    }
+    if (name === "zen-key-save") {
+      const key = readVal("zenKey");
+      if (!key) return toast(isEn() ? "Empty — key unchanged" : "没填 key（不改）");
+      await savePatch({ clip: { ...clips(), zen_key: key } });
+      toast(isEn() ? "Zen key saved" : "Zen Key 已保存");
+      return renderPage();
     }
   }
 
+  /** 输入框 / 下拉：change 时落盘（文本输入回车触发 change，失焦也触发） */
+  async function changed(key, val, el) {
+    const c = cfg();
+    const w = wx();
+    const q = qw();
+    if (key === "font-custom") {
+      // 留空不覆盖；有值才当自定义字体应用
+      if (!String(val || "").trim()) return;
+      return act("font-custom");
+    }
+    if (key === "place-input") {
+      searchState.q = String(val || "");
+      return;
+    }
+    if (key === "lat-input" || key === "lon-input") return;
+    if (key === "qw-kid" || key === "qw-sub" || key === "qw-host") {
+      const field = key === "qw-kid" ? "kid" : key === "qw-sub" ? "sub" : "host";
+      await savePatch({ weather: { qweather: { ...q, [field]: String(val || "").trim() } } });
+      I.invoke("refresh_module", { id: "weather" }).catch(() => {});
+      return toast(savedMsg());
+    }
+    if (key === "gw-model") {
+      await savePatch({ clip: { ...clips(), gw_model: String(val || "") } });
+      return;
+    }
+    if (key === "zen-model") {
+      await savePatch({ clip: { ...clips(), zen_model: String(val || "").trim() } });
+      return;
+    }
+    void w;
+    void c;
+  }
+
   /* ── 启动 ─────────────────────────────────────────────── */
-  async function boot() {
+  async function reloadState() {
     await I.cfg.load();
     I.theme.apply();
+    if (I.i18n) I.i18n.refresh();
+    if (I.appearance) I.appearance.apply();
+    try {
+      catalog = (await I.invoke("module_catalog")) || [];
+    } catch (e) {
+      I.log(`设置窗读模块目录失败：${e}`);
+    }
+  }
+
+  async function boot() {
+    try {
+      const qp = new URLSearchParams(location.search).get("page");
+      if (qp && PAGES.some((p) => p.id === qp)) page = qp;
+    } catch (_) {}
+    await I.cfg.load();
+    I.theme.apply();
+    if (I.i18n) {
+      I.i18n.refresh();
+      I.i18n.apply(root);
+    }
+    if (I.appearance) I.appearance.apply();
 
     try {
       cfgPath = (await I.invoke("config_path")) || "";
-    } catch (e) {
+    } catch (_) {
       cfgPath = "";
     }
+    try {
+      keyStatus = (await I.invoke("qweather_key_status")) || keyStatus;
+    } catch (_) {}
+    try {
+      catalog = (await I.invoke("module_catalog")) || [];
+    } catch (_) {}
+    try {
+      trRoutes = (await I.invoke("tr_routes")) || trRoutes;
+    } catch (_) {}
 
-    await reloadState();
     render();
 
-    // 岛/搜索窗改了配置（位置、主题、隐藏 Agent…）→ 后端广播过来 → 设置窗重拉重画，
-    // 不会再用旧内存副本把别处的改动盖掉。自己刚保存的回广播跳过（apply 自己会 render）。
     if (I.listen) {
       I.listen("atoll://cfg-changed", async () => {
-        if (applying || Date.now() - lastSaveAt < 250) return;
+        if (Date.now() - lastSaveAt < 250) return;
         await reloadState();
+        if (I.i18n) {
+          I.i18n.apply(document);
+        }
         render();
       });
     }
 
     document.addEventListener("click", async (e) => {
-      const btn = e.target.closest("[data-set]");
-      if (!btn) return;
-      applying = true;
+      const nb = e.target.closest("[data-nav]");
+      if (nb) {
+        page = nb.dataset.nav;
+        renderNav();
+        renderPage();
+        return;
+      }
+      const btn = e.target.closest("[data-act]");
+      if (!btn || btn.disabled) return;
+      e.preventDefault();
       try {
-        await apply(btn.dataset.set, btn.dataset);
+        await act(btn.dataset.act, btn.dataset);
       } catch (err) {
-        I.log(`设置项 ${btn.dataset.set} 失败：${err}`);
-        if (I.toast) I.toast(`没改成：${err}`);
-      } finally {
-        applying = false;
+        I.log(`设置项 ${btn.dataset.act} 失败：${err && err.message ? err.message : err}`);
+        toast(`${isEn() ? "Failed: " : "没改成："}${err && err.message ? err.message : err}`);
       }
     });
 
-    // 输入框里回车＝点同组的保存按钮
-    root.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      const form = e.target.closest && e.target.closest(".set-form");
-      if (!form) return;
-      const btn = form.querySelector("[data-set]");
-      if (btn) {
-        e.preventDefault();
-        btn.click();
+    document.addEventListener("change", async (e) => {
+      const el = e.target.closest("[data-change]");
+      if (!el) return;
+      try {
+        await changed(el.dataset.change, el.value, el);
+      } catch (err) {
+        I.log(`设置项 ${el.dataset.change} 失败：${err && err.message ? err.message : err}`);
+        toast(`${isEn() ? "Failed: " : "没改成："}${err && err.message ? err.message : err}`);
       }
     });
 
@@ -300,7 +898,7 @@
     });
 
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !(e.target && /INPUT|TEXTAREA/.test(e.target.tagName))) {
+      if (e.key === "Escape" && !(e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) {
         I.invoke("prefs_close").catch(() => {});
       }
     });

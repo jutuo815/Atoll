@@ -7,5 +7,7 @@ pub mod hotkey;
 pub mod icon;
 pub mod module;
 pub mod paths;
+pub mod resample;
 pub mod shot;
 pub mod snapshot;
+pub mod window_pos;

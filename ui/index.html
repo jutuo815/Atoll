@@ -7,8 +7,8 @@
     <link rel="stylesheet" href="css/app.css" />
   </head>
   <body>
-    <div id="atoll" class="atoll" data-mode="quiet" data-docked="1" data-pinned="0">
-      <!-- 统一外壳：长条 + 向下延展的抽屉共用一层材质（方案 §4） -->
+    <div id="atoll" class="atoll" data-mode="quiet" data-docked="1" data-edge="top">
+      <!-- 统一外壳：长条/轨道 + 抽屉共用一层材质；V3 永远贴边（data-edge = top | left | right），取消钉住 -->
       <div class="shell">
         <!-- 长条：Agent 固定最左 → 左侧自定义条目 → 弹簧 → 右侧自定义条目 → 收起 -->
         <header class="bar" id="bar">
@@ -42,6 +42,8 @@
     <script src="js/core/clockbus.js"></script>
     <script src="js/core/frame.js"></script>
     <script src="js/core/theme.js"></script>
+    <script src="js/core/i18n.js"></script>
+    <script src="js/core/appearance.js"></script>
 
     <!-- 模块：加一个模块就在这里加一行 -->
     <script src="js/modules/calendar.js"></script>

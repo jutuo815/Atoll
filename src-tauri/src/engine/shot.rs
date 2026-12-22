@@ -378,16 +378,8 @@ pub fn thumb_data_url(path: &Path, max_w: u32) -> Result<String, String> {
     let scale = (max_w as f32 / w as f32).min(1.0);
     let tw = (w as f32 * scale).round().max(1.0) as u32;
     let th = (h as f32 * scale).round().max(1.0) as u32;
-    let mut small = vec![0u8; (tw * th * 4) as usize];
-    for y in 0..th {
-        let sy = (y as f32 / scale) as u32;
-        for x in 0..tw {
-            let sx = (x as f32 / scale) as u32;
-            let si = ((sy.min(h - 1) * w + sx.min(w - 1)) * 4) as usize;
-            let di = ((y * tw + x) * 4) as usize;
-            small[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
-        }
-    }
+    // Lanczos3 高质量缩图（预乘 alpha），替换原先的最近邻抽点（锯齿/发糊）
+    let small = crate::engine::resample::resize_rgba(&rgba, w, h, tw, th);
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, tw, th);

@@ -1,8 +1,8 @@
 # Atoll
 
-屏幕顶部的 AI 仪表盘：只展示、不派活。Rust + Tauri v2 + 原生前端（无打包器）。
+屏幕边缘的 AI 仪表盘：只展示、不派活。Rust + Tauri v2 + 原生前端（无打包器）。
 
-当前版本：**0.2.0**（`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与此保持一致）。
+当前版本：**0.3.0**（`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与此保持一致）。
 
 名字取自环礁：一条贴着屏幕顶的窄环，围住一圈各自独立的小岛（模块）。
 
@@ -289,3 +289,78 @@ $env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片
 10. `quota.json` 里现在是示例数字，谁来写这份文件（各家 CLI 的用量导出？手工维护？）还没定。
 11. ~~翻译只认 OpenCode Zen~~ —— 已完成：默认走本机 Magpie 网关，设置页「翻译 → 路由组」点一下换组（清单来自网关 `/v1/models`，本机 108 个）。
 12. 截图「译」对图片里的**文字**认得一般（零散 OCR）。要么换成专门的 OCR，要么只给"看着像什么"的说明——还没定。
+
+---
+
+## V3 · 桌面常驻形态重构（0.3.0）
+
+按《Atoll-V3综合大改方案.md》落地，核心变化如下。
+
+### 1. 永远贴边（顶 / 左 / 右）
+
+- 配置：`window { edge: "top"|"left"|"right", anchor: 0~1, monitor }`，位置只由后端按**显示器 WorkArea 的逻辑坐标**计算，绝不压任务栏、绝不悬空。
+- 拖拽：按光标到三条边的距离 + **48px 迟滞**决定吸附边；拖到别的边松手必然贴边并落盘（`drag_atoll` 跟手 → `snap_atoll` 落盘 + 精确吸附）。
+- **左 / 右竖排**：收起态是 48px 宽的圆角轨道（顶部豆包徽章 / 中部模块图标 / 底部收起键）；悬停展开成 320~360px 宽的抽屉，从贴边一侧向外水平展开（左停靠向右展、右停靠向左展），面板多高轨道就跟着长多高（上限 560）。全部由 `.atoll[data-edge]` 驱动，DOM 不变、上下分组复用 `bar.left/right`。
+- 一键复位、停靠位置切换在设置页「停靠与长条」。
+
+### 2. 悬停即看（取消钉住）
+
+- 删除「钉住」：没有 `pinned`、没有 Alt+点、点空白不再钉住。
+- 鼠标停到条目上 **180ms** 展开（「外观」里可调灵敏度：80/180/320ms），展开态切页防抖 **70ms**。
+- 鼠标离开后 **1.5s** 自动合上（`ui.hover_close_ms`，设置页可选 0.8 / 1.5 / 3 秒）；合上前用系统光标坐标复核 `cursor_inside`，光标仍在岛上就不合。
+- 菜单打开、截图翻译进行中暂停合上；收起键 / `Esc` 立即合上。
+
+### 3. P0 桌面形态硬伤修复
+
+- **Release 部署**：`#![cfg_attr(not(any(debug_assertions, feature="console")), windows_subsystem="windows")]`，双击 exe 不弹 CMD 黑窗；调试日志只在 `ATOLL_DEBUG=1` 时写。
+- **任务栏零图标**：`skipTaskbar: true` + `WS_EX_TOOLWINDOW`；设置窗打开时才在任务栏出现，关闭 hide 后立刻恢复无图标。
+- **单实例**：`Global\AtollSingleInstance` 互斥锁（无权限回退 `Local\`），重复启动立刻退出。
+- **一键部署**：`pwsh -File tools\deploy-local.ps1`（编译 Release → 停旧进程 → 开始菜单快捷方式指向 `target\release\atoll.exe` → 启动）。
+
+### 4. 设置页重做（独立窗口）
+
+左侧 7 组导航 + 右侧卡片：**通用 / 外观与排版 / 停靠与长条 / 模块管理 / 天气 / 翻译与热键 / 关于**。
+
+- 外观：全局字体（系统默认 / HarmonyOS Sans / 思源黑体 / 微软雅黑 / 等宽 / 自定义字体名）、字号 12~16、缩放 90/100/110/120%、圆角圆润/方正——**实时生效、不用重启**（字体/字号/圆角走 CSS 变量，缩放走 `set_window_zoom`，岛和设置窗都吃同一份 `appearance`）。
+- 语言：简体中文 / English / 跟随系统（`ui.lang`），`core/i18n.js` 重扫 DOM，**切换即时生效**。
+- 开机自启：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Atoll` 值（不需要管理员）。
+- 全屏避让、离开延迟、悬停灵敏度、额度账号脱敏。
+- 停靠与长条：三边停靠、一键复位；长条条目按左右两组勾选、上下排序。
+- 模块管理：每个模块开关即时生效（停用会停后台线程）。
+- 天气：城市搜索（和风 GeoAPI）、经纬度、数据源、和风凭据（kid/sub/API Host）、私钥状态、测试连接、刷新。
+- 翻译与热键：截图/搜索热键（保存即重新注册）、翻译通道（Magpie 网关 / OpenCode Zen）、网关地址与路由组、Zen key/模型、译文语言。
+
+> 和风凭据里 `kid` 已带默认值 `TCWHB4R3N5`；`sub`（项目 ID）与 `API Host` 文档里标了「待确认」，设置页留空让用户填，不编造。
+> 设置页开发预览：`ui/preview-prefs.html?theme=ink&page=weather`（`page=` 7 组任意切，`lang=en` 看英文）。
+
+### 5. 和风天气（Ed25519 JWT）+ Open-Meteo 兜底
+
+- 纯 Rust `ed25519-dalek` 从 `%APPDATA%\atoll\qweather-ed25519-private.pem`（PKCS#8）读私钥签发 JWT：header `{"alg":"EdDSA","kid":kid}`、payload `{"sub":sub,"iat":now-30,"exp":now+900}`，`Authorization: Bearer <token>`，token 缓存 720 秒提前续签；私钥只在 Rust 读，不写配置、不发给界面，不经系统证书库 / Windows Hello。
+- 接口：`/v7/weather/now`、`/v7/weather/24h`、`/v7/weather/7d`、`/v7/warning/now`（官方预警）、`/v7/air/now`（失败回退 `/airquality/v1/current/{lat}/{lon}`）、`/geo/v2/city/lookup`（城市搜索）。
+- 缺凭据 / 失败自动回退 Open-Meteo，并在 `source` / `fallback_reason` 标注「来源=Open-Meteo 兜底…」。
+- 长条与面板接入新图标码（`sun/partly/cloud/overcast/rain1..4/snow/thunder/fog/ice`），面板头部多一行 AQI。
+
+### 6. 桌面常驻加固
+
+- **全屏避让**：700ms 轮询前台窗口，覆盖所在显示器整屏（非 Atoll、非桌面/任务栏类）→ 自动收起岛并禁用悬停，退出全屏恢复；`ATOLL_DISABLE_FULLSCREEN=1` 可关掉（测试用）。设置页可关 `ui.fullscreen_avoid`。
+- **系统深浅色**：2s 轮询 `SystemUsesLightTheme`，切换托盘图标（白环/深环）并广播 `atoll://system-theme`，主题=跟随系统时岛实时跟着变。
+- **Lanczos 缩图**：`engine/resample.rs` 纯 Rust Lanczos3（预乘 alpha）——托盘 256→32、截图缩略图。
+- **Agent signals 协议**：外部程序写 `%APPDATA%\atoll\signals\*.json`：`{app, state:"wait"|"run"|"err"|"idle", text, need_id, ttl}`（默认 ttl 300s，过期作废；未知 state 丢弃）；与进程/窗口读到的真实状态合并，旧 `ATOLL_DEMO_NEED` 兼容保留。
+
+### 7. 视觉资产（V3 重制）
+
+- 主图标：`image_gen` 生成 1024 母版 → 导出 `src-tauri/icons/`：`icon.ico`（16~256 多尺寸）、`icon-256.png`、`128x128.png`、`128x128@2x.png`、`32x32.png`；`ui/assets/app-icon.png` 512。
+- 托盘：按 `atoll_logo.svg` 几何（环 r=320 线宽 92，右上 50° 缺口，豆在 -45° r=72）精确矢量绘制 **256px 白环 / 深环** → `icons/tray-white.png`（深色任务栏）/ `icons/tray-dark.png`（浅色任务栏），运行时 Lanczos 缩到 32。
+- 豆包头像 512：`ui/assets/doubao-avatar.png`。
+- 天气图标 11 张透明底 PNG（256px，3D 软胶玻璃质感）：`ui/assets/weather/{sunny,partly,cloudy,overcast,rain-light,rain-moderate,rain-storm,snow,thunder,fog,ice}.png`；`icons.js` 的 `I.wx` 改为 `<img class="wx-img">`，`rain3/rain4` 共用暴雨图。
+
+### 8. 构建与验收
+
+```powershell
+cargo test --manifest-path src-tauri\Cargo.toml          # 单测（含窗口吸附/配置/和风 JWT/信号/重采样）
+pwsh -File tools\deploy-local.ps1                        # Release 编译 + 部署 + 启动
+pwsh -File tools\deploy-local.ps1 -DebugPort             # 带 9222 调试口启动，配合 tools\shots-all.ps1
+```
+
+- 前端预览（不启动 Tauri）：`ui/preview.html?theme=ink&page=weather&edge=left|right`、`ui/preview-prefs.html?theme=ink&page=appearance`。
+- 实机验证清单：任务栏 0 图标、无 CMD 黑窗、重复启动被单实例拦下、日志正常、设置窗可开可关、三边停靠与悬停展开/离开自动合上。

@@ -6,7 +6,10 @@
 (function () {
   const q = new URLSearchParams(location.search);
   const theme = q.get("theme") === "porcelain" ? "porcelain" : "ink";
-  const dockedFlag = q.get("docked") === "0" ? 0 : 1;
+  const initialEdge = q.get("edge") === "left" ? "left" : q.get("edge") === "right" ? "right" : "top";
+  let fakeEdge = initialEdge;
+  const dockedFlag = initialEdge === "top" ? 1 : 0;
+  const isPrefs = location.pathname.toLowerCase().indexOf("prefs") >= 0;
 
   const nowMs = (() => {
     const d = new Date();
@@ -33,15 +36,15 @@
   const wxHours = Array.from({ length: 6 }, (_, i) => ({
     t: (new Date().getHours() + i) % 24,
     temp: -7 - i,
-    icon: ["cloud", "cloud", "rain1", "snow", "sunCloud", "sun"][i],
+    icon: ["cloud", "overcast", "rain1", "snow", "partly", "sun"][i],
     prob: [10, 20, 60, 75, 30, 5][i],
   }));
 
   const wxDays = [
-    { date: "2026-12-22", wd: "周二", today: true, tmin: -9, tmax: -3, icon: "cloud", prob: 20, mm: 0 },
+    { date: "2026-12-22", wd: "周二", today: true, tmin: -9, tmax: -3, icon: "overcast", prob: 20, mm: 0 },
     { date: "2026-12-23", wd: "周三", tmin: -12, tmax: -5, icon: "snow", prob: 80, mm: 3.4 },
     { date: "2026-12-24", wd: "周四", tmin: -16, tmax: -8, icon: "sun", prob: 0, mm: 0 },
-    { date: "2026-12-25", wd: "周五", tmin: -14, tmax: -6, icon: "sunCloud", prob: 10, mm: 0 },
+    { date: "2026-12-25", wd: "周五", tmin: -14, tmax: -6, icon: "partly", prob: 10, mm: 0 },
     { date: "2026-12-26", wd: "周六", tmin: -11, tmax: -4, icon: "cloud", prob: 25, mm: 0 },
     { date: "2026-12-27", wd: "周日", tmin: -13, tmax: -7, icon: "rain2", prob: 55, mm: 1.8 },
     { date: "2026-12-28", wd: "周一", tmin: -15, tmax: -9, icon: "snow", prob: 60, mm: 2.2 },
@@ -152,7 +155,10 @@
         days: wxDays,
         warn: [{ level: "blue", name: "道路结冰蓝色预警", why: "路面湿滑，出行注意安全" }],
         rain: { start_h: 1, len_h: 3, level: 2, level_text: "小雪", peak_mm: 3.1, snow: true },
-        source: "Open-Meteo",
+        aqi: { aqi: 42, category: "优", level: "good" },
+        alert_kind: "官方",
+        provider: "qweather",
+        source: "和风天气 · 塔城",
       },
     },
     {
@@ -249,8 +255,23 @@
   const cfg = {
     theme,
     bar: { left: [], right: ["calendar", "weather", "quota", "tray"] },
-    window: { cx: null, cy: 0 },
-    weather: { lat: 46.75, lon: 82.98, place: "塔城" },
+    window: { edge: initialEdge, anchor: 0.5, monitor: null, cx: null, cy: null },
+    weather: {
+      lat: 46.75,
+      lon: 82.98,
+      place: "塔城",
+      source: "qweather",
+      qweather: { enabled: true, kid: "TCWHB4R3N5", sub: "预览-项目ID", host: "preview.qweatherapi.com" },
+    },
+    appearance: { font: "system", font_size: 14, scale: 1.0, radius: "round" },
+    ui: {
+      lang: q.get("lang") || "system",
+      autostart: false,
+      hover_close_ms: 1500,
+      fullscreen_avoid: true,
+      hover_expand_ms: 180,
+      hover_switch_ms: 70,
+    },
     modules: {},
     privacy: true,
     agents: { hidden: ["旧版终端"], order: [] },
@@ -296,14 +317,62 @@
   window.__TAURI__ = {
     core: {
       invoke: async (cmd, args) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         if (cmd === "snapshot_all") return { modules: snaps, catalog };
-        if (cmd === "get_config") return cfg;
-        if (cmd === "save_config") return null;
+        if (cmd === "get_config") return JSON.parse(JSON.stringify(cfg));
+        if (cmd === "save_config") {
+          if (args && args.next) {
+            for (const k of Object.keys(args.next)) cfg[k] = JSON.parse(JSON.stringify(args.next[k]));
+            if (args.next.window && args.next.window.edge) fakeEdge = args.next.window.edge;
+          }
+          return null;
+        }
         if (cmd === "cursor_inside") return false;
-        if (cmd === "atoll_rect") return [0, 0, 480, 435, dockedFlag];
+        if (cmd === "atoll_rect") {
+          const st = window.Atoll && window.Atoll.shell ? window.Atoll.shell.state() : null;
+          const w = st ? Math.round(st.winW) : isPrefs ? 680 : 480;
+          const h = st ? Math.round(st.winH) : 280;
+          const edge = st ? st.edge : initialEdge;
+          return { x: edge === "left" ? 0 : edge === "right" ? 1920 - w : 720, y: 0, w, h, edge, anchor: 0.5 };
+        }
+        if (cmd === "set_atoll_size") return null;
+        if (cmd === "set_window_zoom") return null;
+        if (cmd === "drag_atoll") return { x: 0, y: 0, edge: fakeEdge, anchor: 0.5 };
+        if (cmd === "snap_atoll") {
+          if (args && args.curEdge) fakeEdge = args.curEdge;
+          return { x: 0, y: 0, w: 480, h: 280, edge: fakeEdge, anchor: 0.5 };
+        }
+        if (cmd === "set_dock") {
+          fakeEdge = (args && args.edge) || "top";
+          return { x: 0, y: 0, w: 480, h: 280, edge: fakeEdge, anchor: 0.5 };
+        }
+        if (cmd === "recenter_atoll") return { x: 0, y: 0, w: 480, h: 280, edge: fakeEdge, anchor: 0.5 };
+        if (cmd === "show_atoll") return null;
         if (cmd === "module_catalog") return catalog;
         if (cmd === "config_path") return "C:\\Users\\Admin\\AppData\\Roaming\\atoll\\config.json";
         if (cmd === "clip_thumb") return thumbData[args && args.name] || thumbSvg("截图", 200);
+        if (cmd === "qweather_key_status" || cmd === "qweather_key_file")
+          return { exists: true, path: "C:\\Users\\Admin\\AppData\\Roaming\\atoll\\qweather-ed25519-private.pem" };
+        if (cmd === "qweather_test") {
+          await wait(350);
+          const enabled = cfg.weather && cfg.weather.qweather && cfg.weather.qweather.enabled;
+          if (!enabled) throw "未启用和风天气（当前用 Open-Meteo 兜底）";
+          return {
+            ok: true,
+            summary: "连接成功 · 晴 -7°（和风天气 · 塔城 · 预览模拟）",
+            warns: 1,
+            aqi: { aqi: 42, category: "优", level: "good" },
+          };
+        }
+        if (cmd === "qweather_search") {
+          await wait(250);
+          const qq = String((args && args.q) || "").trim();
+          if (!qq) return [];
+          return [
+            { label: "新疆维吾尔自治区 · " + qq + "地区", name: qq, adm1: "新疆维吾尔自治区", adm2: qq + "地区", lat: 46.75, lon: 82.98, id: "101130501" },
+            { label: "新疆维吾尔自治区 · " + qq + "市", name: qq + "市", adm1: "新疆维吾尔自治区", adm2: qq, lat: 46.8, lon: 83.0, id: "101130502" },
+          ];
+        }
         if (cmd === "tr_routes")
           return {
             items: [

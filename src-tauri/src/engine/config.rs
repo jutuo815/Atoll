@@ -2,32 +2,175 @@
 //
 // 为什么放 APPDATA 而不是仓库里：位置、主题、左右显示这些是"这台机器的使用习惯"，
 // 换台机器就该是默认值；仓库里只留默认值（`Config::default`）。
+//
+// V3 新增：
+//   · window.edge / anchor / monitor —— 永远贴边（top / left / right）+ 归一化锚点
+//   · appearance —— 全局字体 / 字号 / 缩放 / 圆角风格
+//   · ui —— 语言、开机自启、离开自动合上延迟、全屏避让、悬停灵敏度
+//   · weather.source / weather.qweather —— 和风天气 Ed25519 JWT 凭据（私钥不入配置）
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BarCfg {
-    /// 长条左侧显示什么，顺序即显示顺序
+    /// 长条左侧显示什么（竖排形态下 = 上半段），顺序即显示顺序
     pub left: Vec<String>,
-    /// 长条右侧显示什么
+    /// 长条右侧显示什么（竖排形态下 = 下半段）
     pub right: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WinCfg {
-    /// 长条中心 x（逻辑像素）；None = 屏幕水平居中
-    pub cx: Option<i32>,
-    /// 长条顶边 y；0 = 贴屏幕顶
-    pub cy: i32,
+impl Default for BarCfg {
+    fn default() -> Self {
+        Self {
+            left: Vec::new(),
+            right: vec![
+                "calendar".into(),
+                "weather".into(),
+                "quota".into(),
+                "tray".into(),
+            ],
+        }
+    }
+}
+
+/// 停靠边：只认这三条，别的一律回退 top
+pub const EDGES: [&str; 3] = ["top", "left", "right"];
+
+pub fn normalize_edge(edge: &str) -> String {
+    if EDGES.contains(&edge) { edge.to_string() } else { "top".to_string() }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WinCfg {
+    /// "top"（顶边横条）| "left"（左边竖条）| "right"（右边竖条）
+    pub edge: String,
+    /// 沿停靠边的归一化中心位置（0.0 ~ 1.0）；换分辨率 / 多屏不跑偏
+    pub anchor: f64,
+    /// 所在显示器名（Tauri Monitor::name）；None = 自动跟随光标/当前屏
+    pub monitor: Option<String>,
+    /// 旧版字段（V2 的窗口中心 x / 顶边 y），只为读老配置保留，不再用于布局
+    #[serde(default)]
+    pub cx: Option<i32>,
+    #[serde(default)]
+    pub cy: i32,
+}
+
+impl Default for WinCfg {
+    fn default() -> Self {
+        Self {
+            edge: "top".into(),
+            anchor: 0.5,
+            monitor: None,
+            cx: None,
+            cy: 0,
+        }
+    }
+}
+
+/// 全局外观与排版（Appearance）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceCfg {
+    /// system | harmony（HarmonyOS Sans）| sourcehan（思源黑体）| yahei（微软雅黑）| mono（等宽极客）| 自定义字体名
+    pub font: String,
+    /// 基础字号（12 ~ 16 px）
+    pub font_size: f64,
+    /// 界面缩放（0.90 紧凑 / 1.00 标准 / 1.10 舒适 / 1.20 大号）
+    pub scale: f64,
+    /// round（灵动圆润）| square（克制方正）
+    pub radius: String,
+}
+
+impl Default for AppearanceCfg {
+    fn default() -> Self {
+        Self {
+            font: "system".into(),
+            font_size: 14.0,
+            scale: 1.0,
+            radius: "round".into(),
+        }
+    }
+}
+
+/// 通用交互与桌面行为（General）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiCfg {
+    /// zh | en | system
+    pub lang: String,
+    /// 开机自动启动（写 HKCU\...\Run\Atoll）
+    pub autostart: bool,
+    /// 鼠标离开岛后多久自动合上（毫秒：800 / 1500 / 3000）
+    pub hover_close_ms: u32,
+    /// 全屏应用 / 游戏时自动隐藏、停用边缘悬停
+    pub fullscreen_avoid: bool,
+    /// 悬停展开延迟（毫秒）
+    pub hover_expand_ms: u32,
+    /// 展开态切页防抖（毫秒）
+    pub hover_switch_ms: u32,
+}
+
+impl Default for UiCfg {
+    fn default() -> Self {
+        Self {
+            lang: "system".into(),
+            autostart: false,
+            hover_close_ms: 1500,
+            fullscreen_avoid: true,
+            hover_expand_ms: 180,
+            hover_switch_ms: 70,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WxCfg {
     pub lat: f64,
     pub lon: f64,
     pub place: String,
+    /// "qweather"（和风天气官方，失败自动兜底）| "open-meteo"（只用 Open-Meteo）
+    pub source: String,
+    pub qweather: QWeatherCfg,
+}
+
+impl Default for WxCfg {
+    fn default() -> Self {
+        Self {
+            lat: 46.75,
+            lon: 82.98,
+            place: "塔城".into(),
+            source: "qweather".into(),
+            qweather: QWeatherCfg::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QWeatherCfg {
+    pub enabled: bool,
+    /// 凭据 ID（JWT header.kid）
+    pub kid: String,
+    /// 项目 ID（JWT payload.sub）
+    pub sub: String,
+    /// 专属 API Host，如 xxxx.re.qweatherapi.com（可带 https://）
+    pub host: String,
+}
+
+impl Default for QWeatherCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kid: "TCWHB4R3N5".into(),
+            sub: String::new(),
+            host: String::new(),
+        }
+    }
 }
 
 /// Agent 列表的顺序与隐藏（面板里 Agent 行右侧「⋯」改的就是这两个）
@@ -99,6 +242,8 @@ pub struct Config {
     pub bar: BarCfg,
     pub window: WinCfg,
     pub weather: WxCfg,
+    pub appearance: AppearanceCfg,
+    pub ui: UiCfg,
     /// Agent 行的顺序与隐藏
     pub agents: AgentsCfg,
     /// 截图（热键、翻译通道）
@@ -115,22 +260,11 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: None,
-            bar: BarCfg {
-                // Agent 状态不在这里配：它固定在最左端（用户要求，见 docs/MODULE.md）
-                left: Vec::new(),
-                right: vec![
-                    "calendar".into(),
-                    "weather".into(),
-                    "quota".into(),
-                    "tray".into(),
-                ],
-            },
-            window: WinCfg { cx: None, cy: 0 },
-            weather: WxCfg {
-                lat: 46.75,
-                lon: 82.98,
-                place: "塔城".into(),
-            },
+            bar: BarCfg::default(),
+            window: WinCfg::default(),
+            weather: WxCfg::default(),
+            appearance: AppearanceCfg::default(),
+            ui: UiCfg::default(),
             modules: BTreeMap::new(),
             privacy: true,
             agents: AgentsCfg::default(),
@@ -149,7 +283,15 @@ impl Config {
         let p = path();
         match std::fs::read_to_string(&p) {
             Ok(text) => match serde_json::from_str::<Config>(&text) {
-                Ok(c) => c,
+                Ok(mut c) => {
+                    // 老配置/手改配置的脏值清理
+                    c.window.edge = normalize_edge(&c.window.edge);
+                    if !c.window.anchor.is_finite() {
+                        c.window.anchor = 0.5;
+                    }
+                    c.window.anchor = c.window.anchor.clamp(0.0, 1.0);
+                    c
+                }
                 Err(e) => {
                     // 配置坏了不能让整个岛起不来：留个备份，用默认值继续
                     eprintln!("[atoll] 配置解析失败（用默认值）：{e}");
@@ -171,5 +313,62 @@ impl Config {
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_v2_config_loads_with_v3_defaults() {
+        // V2 的 config.json：没有 appearance / ui / window.edge
+        let old = r#"{
+            "theme": "porcelain",
+            "bar": { "left": [], "right": ["calendar","weather"] },
+            "window": { "cx": 1116, "cy": 0 },
+            "weather": { "lat": 46.75, "lon": 82.98, "place": "塔城" },
+            "privacy": true,
+            "modules": { "search": true }
+        }"#;
+        let c: Config = serde_json::from_str(old).expect("旧配置必须能读");
+        assert_eq!(c.window.edge, "top");
+        assert!((c.window.anchor - 0.5).abs() < 1e-9);
+        assert_eq!(c.window.cx, Some(1116), "旧字段保留但不再用于布局");
+        assert_eq!(c.appearance.font, "system");
+        assert_eq!(c.appearance.font_size, 14.0);
+        assert_eq!(c.appearance.scale, 1.0);
+        assert_eq!(c.ui.hover_close_ms, 1500);
+        assert_eq!(c.ui.lang, "system");
+        assert_eq!(c.weather.source, "qweather");
+        assert_eq!(c.weather.qweather.kid, "TCWHB4R3N5");
+        assert!(c.weather.qweather.enabled);
+        assert_eq!(c.bar.right, vec!["calendar", "weather"]);
+    }
+
+    #[test]
+    fn edges_are_normalized() {
+        assert_eq!(normalize_edge("left"), "left");
+        assert_eq!(normalize_edge("right"), "right");
+        assert_eq!(normalize_edge("bottom"), "top");
+        assert_eq!(normalize_edge(""), "top");
+    }
+
+    #[test]
+    fn new_fields_round_trip() {
+        let mut c = Config::default();
+        c.window.edge = "right".into();
+        c.window.anchor = 0.25;
+        c.appearance.font = "HarmonyOS Sans SC".into();
+        c.appearance.font_size = 15.0;
+        c.appearance.scale = 1.1;
+        c.ui.hover_close_ms = 3000;
+        let text = serde_json::to_string(&c).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.window.edge, "right");
+        assert!((back.window.anchor - 0.25).abs() < 1e-9);
+        assert_eq!(back.appearance.font, "HarmonyOS Sans SC");
+        assert!((back.appearance.font_size - 15.0).abs() < 1e-9);
+        assert_eq!(back.ui.hover_close_ms, 3000);
     }
 }

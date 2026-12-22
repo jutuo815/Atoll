@@ -69,17 +69,120 @@ fn acked_set() -> &'static Mutex<std::collections::HashSet<String>> {
     ACKED.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
-/// 某条「需要你处理」的信号。
+/// 某条「需要你处理」的信号（旧演示通道：环境变量 ATOLL_DEMO_NEED）。
 ///
-/// 真信号要各家 CLI 自己的钩子（还在待办里），所以现在只有两种来源：
-///   · 环境变量 `ATOLL_DEMO_NEED="OpenCode:等你选模型|Muse:等你确认发布"`（验收/演示用）
-///   · 以后接上真钩子就往这里塞
-/// 注意：**没有信号就没有**，不会根据「窗口标题像什么」去猜。
+/// 真信号走 `%APPDATA%\atoll\signals\*.json`（见下面的 read_signals），
+/// 环境变量这条保留给验收/演示用。
 fn needs_now() -> Vec<(String, String)> {
     match std::env::var("ATOLL_DEMO_NEED") {
         Ok(raw) => parse_needs(&raw),
         Err(_) => Vec::new(),
     }
+}
+
+/// 本地真实信号（Agent 信号协议，docs/MODULE.md）：
+///   `%APPDATA%\atoll\signals\<任意名>.json`
+///   { "app": "OpenCode", "state": "wait|run|err|idle", "text": "等你选模型",
+///     "need_id": "可选，稳定标识", "ttl": 300 }
+/// 超过 ttl 秒没更新的信号自动作废（防止三天前的"等你确认"一直亮着）。
+#[derive(Clone, Debug, PartialEq)]
+struct Signal {
+    app: String,
+    state: String,
+    text: String,
+    need_id: String,
+}
+
+const SIGNAL_TTL_DEFAULT: u64 = 300;
+
+fn parse_signal(app_hint: &str, v: &Value, age_secs: u64) -> Option<Signal> {
+    let app = v
+        .get("app")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| app_hint.trim().to_string());
+    if app.is_empty() {
+        return None;
+    }
+    let ttl = v
+        .get("ttl")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(SIGNAL_TTL_DEFAULT)
+        .clamp(5, 86_400);
+    if age_secs > ttl {
+        return None;
+    }
+    let text = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw_state = v
+        .get("state")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let state = match raw_state.as_str() {
+        "wait" | "waiting" | "need" => "wait",
+        "run" | "running" | "busy" => "run",
+        "err" | "error" | "failed" => "err",
+        "idle" | "done" => "idle",
+        "" if !text.is_empty() => "wait",
+        _ => return None, // 未知状态不猜
+    }
+    .to_string();
+    let need_id = v
+        .get("need_id")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("sig:{}:{}", app, text));
+    Some(Signal {
+        app,
+        state,
+        text,
+        need_id,
+    })
+}
+
+fn read_signals() -> Vec<Signal> {
+    let dir = crate::engine::paths::signals_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now();
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let age_secs = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| now.duration_since(m).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let stem = p
+            .file_stem()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(sig) = parse_signal(&stem, &v, age_secs) {
+            out.push(sig);
+        }
+    }
+    out
 }
 
 /// `"OpenCode:等你选模型|Muse:等你确认发布"` → [(app, text)]
@@ -134,6 +237,7 @@ impl Module for Agents {
         });
 
         let needs = needs_now();
+        let signals = read_signals();
         let acked = acked_set()
             .lock()
             .map_err(|_| "确认锁坏了".to_string())?
@@ -169,21 +273,45 @@ impl Module for Agents {
             };
 
             // 这条应用有没有待处理的事（need_id 带文字，文案变了就算新事件，会重新冒出来）
+            // 来源 1：环境变量演示信号；来源 2：%APPDATA%\atoll\signals\*.json 真信号
+            let sig = signals.iter().find(|sg| sg.app == s.app);
             let need = needs.iter().find(|(app, _)| app == s.app);
-            let (need_id, need_text) = match need {
-                Some((_, text)) => (format!("{}:{}", s.app, text), text.clone()),
-                None => (String::new(), String::new()),
+            let (need_id, need_text) = match (sig, need) {
+                (Some(sg), _) if sg.state == "wait" => (sg.need_id.clone(), sg.text.clone()),
+                (None, Some((_, text))) => (format!("{}:{}", s.app, text), text.clone()),
+                _ => (String::new(), String::new()),
             };
             let is_acked = !need_id.is_empty() && acked.contains(&need_id);
             let needs_action = !need_id.is_empty() && !is_acked;
 
-            // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::probe_apps），不是猜的
-            let busy = is_up && probe.busy_pct >= crate::engine::activate::BUSY_PCT;
+            // 「真在干活」= 刚采到的 CPU 占用过了阈值（见 activate::probe_apps），或信号说 run
+            let sig_run = sig.map(|x| x.state == "run").unwrap_or(false);
+            let sig_err = sig.map(|x| x.state == "err").unwrap_or(false);
+            let busy = is_up && (probe.busy_pct >= crate::engine::activate::BUSY_PCT || sig_run);
 
             if needs_action {
                 activity = need_text.clone();
             } else if is_acked {
                 activity = format!("{need_text} · 已处理");
+            } else if let Some(sg) = sig {
+                match sg.state.as_str() {
+                    "run" => {
+                        if !sg.text.is_empty() {
+                            activity = sg.text.clone();
+                        }
+                    }
+                    "err" => {
+                        activity = if sg.text.is_empty() {
+                            "出错了".to_string()
+                        } else {
+                            sg.text.clone()
+                        };
+                    }
+                    "idle" if !sg.text.is_empty() => {
+                        activity = sg.text.clone();
+                    }
+                    _ => {}
+                }
             }
 
             rows.push(json!({
@@ -191,6 +319,8 @@ impl Module for Agents {
                 "letter": s.letter,
                 "state": if needs_action {
                     "wait"
+                } else if sig_err {
+                    "err"
                 } else if is_up && busy {
                     "run"
                 } else {
@@ -381,5 +511,28 @@ mod tests {
         assert!(set.contains("OpenCode:等你选模型"));
         assert!(!set.contains("OpenCode:等你选别的"));
         assert!(!ack("OpenCode", ""), "空 need_id 不算处理任何事");
+    }
+
+    #[test]
+    fn signals_parse_wait_run_err_and_expire() {
+        let wait = json!({ "app": "OpenCode", "state": "wait", "text": "等你选模型", "ttl": 60 });
+        let s = parse_signal("x", &wait, 10).expect("有效信号");
+        assert_eq!(s.state, "wait");
+        assert_eq!(s.text, "等你选模型");
+        assert_eq!(s.need_id, "sig:OpenCode:等你选模型");
+
+        let run = json!({ "app": "Muse", "state": "run", "text": "正在渲染宣传片" });
+        assert_eq!(parse_signal("x", &run, 0).unwrap().state, "run");
+        let err = json!({ "app": "Muse", "state": "err", "text": "导出失败" });
+        assert_eq!(parse_signal("x", &err, 0).unwrap().state, "err");
+
+        // 过期（超过 ttl）→ 当作没有信号
+        assert!(parse_signal("x", &wait, 61).is_none());
+        // 不写 app 时用文件名兜底
+        let hinted = json!({ "state": "wait", "text": "等你确认" });
+        assert_eq!(parse_signal("Gemini", &hinted, 0).unwrap().app, "Gemini");
+        // 未知状态 / 空文件 → 丢弃，不猜
+        assert!(parse_signal("x", &json!({ "app": "Muse", "state": "thinking" }), 0).is_none());
+        assert!(parse_signal("", &json!({ "state": "wait", "text": "t" }), 0).is_none());
     }
 }

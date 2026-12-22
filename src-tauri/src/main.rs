@@ -1,24 +1,28 @@
-// Atoll · 主进程
+// Atoll · 主进程（V3「贴边形态」）
 //
-// 职责只有三件：
-//   1. 一个常驻窗口（NOACTIVATE + 透明 + 置顶 + 可拖 + 位置记在配置里）；
+// 职责：
+//   1. 一个常驻窗口（NOACTIVATE + 透明 + 置顶 + 永不悬空：永远贴顶/左/右三条边之一）；
 //   2. 跑模块框架：每个模块一个后台线程，写快照缓存，把变化推给前端；
-//   3. 提供少量命令（读快照、读目录、启停模块、手动刷新、读写配置、移动自己）。
+//   3. 提供少量命令（读快照、读目录、启停模块、手动刷新、读写配置、停靠/拖拽/吸附）；
+//   4. 桌面常驻加固：单实例互斥锁、全屏应用/游戏自动避让、系统主题联动托盘、开机自启。
 // 界面永远不直接调模块（ADR-002）。
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(any(debug_assertions, feature = "console")), windows_subsystem = "windows")]
 
 mod engine;
 mod modules;
 mod tray;
 
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use serde::Serialize;
 use tauri::State;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
 
-use crate::engine::config::Config;
+use crate::engine::config::{normalize_edge, Config};
 use crate::engine::module::{CatalogItem, Registry};
 use crate::engine::snapshot::{Snapshot, Store};
+use crate::engine::window_pos::{anchor_for, clamp_origin, dock_position, pick_edge, Work};
 
 struct AtollState {
     registry: Arc<Registry>,
@@ -32,122 +36,211 @@ struct SnapshotBundle {
     catalog: Vec<CatalogItem>,
 }
 
-/// 贴顶吸附距离（逻辑像素）：窗口顶边落在显示器顶边这个范围内就吸成贴顶态
-/// （对应前端 data-docked="1"：顶角收平、顶部不留阴影安全边距）。
-const DOCK_SNAP: f64 = 12.0;
+/// 当前是否处于全屏应用 / 游戏前台（全屏避让线程维护）
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+/// 进程内唯一一份配置句柄（托盘等没有 State 的地方用）
+static CFG_GLOBAL: OnceLock<modules::CfgHandle> = OnceLock::new();
 
-/// 离 (x, y) 最近的显示器矩形（逻辑像素）：x, y, w, h
-fn nearest_monitor(window: &tauri::WebviewWindow, x: f64, y: f64) -> Option<(f64, f64, f64, f64)> {
-    let monitors = window.available_monitors().ok()?;
-    let mut best: Option<(f64, (f64, f64, f64, f64))> = None;
-    for monitor in monitors {
-        let scale = monitor.scale_factor();
-        let msize = monitor.size().to_logical::<f64>(scale);
-        let mpos = monitor.position().to_logical::<f64>(scale);
-        let rect = (mpos.x, mpos.y, msize.width, msize.height);
-        let dx = if x < rect.0 {
-            rect.0 - x
-        } else if x > rect.0 + rect.2 {
-            x - (rect.0 + rect.2)
-        } else {
-            0.0
-        };
-        let dy = if y < rect.1 {
-            rect.1 - y
-        } else if y > rect.1 + rect.3 {
-            y - (rect.1 + rect.3)
-        } else {
-            0.0
-        };
-        let dist = dx * dx + dy * dy;
-        if best.as_ref().map_or(true, |(d, _)| dist < *d) {
-            best = Some((dist, rect));
-        }
-    }
-    best.map(|(_, r)| r)
+pub fn config_snapshot() -> Option<Config> {
+    CFG_GLOBAL
+        .get()
+        .and_then(|h| h.lock().ok().map(|c| c.clone()))
 }
 
-/// 把窗口放到 (x, y)（逻辑像素，屏幕绝对坐标），夹在显示器范围内，并吸附贴顶。
-///
-/// 注意坐标是**窗口外框**（含前端 12px/16px 的透明阴影安全留白）：
-/// 窗口水平居中即外壳居中；贴顶时窗口 y = 显示器顶边，外壳顶边与屏幕顶边齐平。
-fn place(window: &tauri::WebviewWindow, x: f64, y: f64) -> Result<(f64, f64), String> {
-    let size = window
-        .inner_size()
-        .map_err(|e| e.to_string())?
-        .to_logical::<f64>(window.scale_factor().map_err(|e| e.to_string())?);
-
-    let (mut nx, mut ny) = (x, y);
-    // 取离目标位置最近的那块显示器来夹取（副屏/多屏时不会用错显示器边界）
-    if let Some((mx, my, mw, mh)) = nearest_monitor(window, x, y) {
-        let min_x = mx;
-        let max_x = mx + mw - size.width;
-        let min_y = my;
-        let max_y = my + mh - size.height;
-        nx = nx.clamp(min_x, max_x.max(min_x));
-        ny = ny.clamp(min_y, max_y.max(min_y));
-        // 贴顶吸附：顶边靠近显示器顶边就对齐上去（拖离超过阈值才恢复悬浮）
-        if ny <= my + DOCK_SNAP {
-            ny = my;
-        }
-    }
-
-    window
-        .set_position(LogicalPosition::new(nx, ny))
-        .map_err(|e| e.to_string())?;
-    Ok((nx, ny))
+pub fn is_fullscreen_now() -> bool {
+    FULLSCREEN.load(Ordering::Relaxed)
 }
 
-/// 前端算好尺寸回传。位置沿用配置里的锚点（中心 x + 顶边 y），不无条件居中：
-/// 用户把长条拖到左边，切到 480 宽时应该还在左边附近，而不是跳回屏幕中间。
-#[tauri::command]
-fn set_atoll_size(
-    window: tauri::WebviewWindow,
-    state: State<'_, AtollState>,
-    width: f64,
-    height: f64,
-) -> Result<(), String> {
-    let width = width.max(80.0);
-    let height = height.max(24.0);
+// ───────────────────────────── 单实例 ─────────────────────────────
 
-    window
-        .set_size(LogicalSize::new(width, height))
-        .map_err(|e| e.to_string())?;
+/// 命名互斥锁：同一会话里只允许一个 Atoll。第二个实例直接静默退出。
+/// 优先 `Global\AtollSingleInstance`（跨会话唯一），无权限时退到 `Local\`。
+#[cfg(windows)]
+fn acquire_single_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
 
-    let (cx, cy) = {
-        let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
-        (cfg.window.cx, cfg.window.cy as f64)
-    };
-
-    // 没有记录过位置（第一次启动）就水平居中、贴顶
-    let x = match cx {
-        Some(cx) => cx as f64 - width / 2.0,
-        None => match window.current_monitor().map_err(|e| e.to_string())? {
-            Some(monitor) => {
-                let scale = monitor.scale_factor();
-                let size = monitor.size().to_logical::<f64>(scale);
-                let pos = monitor.position().to_logical::<f64>(scale);
-                pos.x + (size.width - width) / 2.0
+    fn try_name(name: &str) -> Option<bool> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            match CreateMutexW(None, false, PCWSTR(wide.as_ptr())) {
+                Ok(handle) => {
+                    let err = GetLastError();
+                    if err == ERROR_ALREADY_EXISTS {
+                        let _ = CloseHandle(handle);
+                        Some(false)
+                    } else {
+                        // 不关闭句柄：进程活多久锁就持有多久
+                        Some(true)
+                    }
+                }
+                Err(_) => None,
             }
-            None => 0.0,
-        },
+        }
+    }
+
+    if let Some(ok) = try_name("Global\\AtollSingleInstance") {
+        return ok;
+    }
+    // Global\ 在受限账户下可能无权创建 → 退回会话内命名
+    let _ = try_name("Local\\AtollSingleInstance").unwrap_or(true);
+    true
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> bool {
+    true
+}
+
+// ───────────────────────────── 工作区（WorkArea）─────────────────────────────
+
+#[cfg(windows)]
+fn work_at_physical(window: &tauri::WebviewWindow, phys: (i32, i32)) -> Work {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
 
-    place(&window, x, cy)?;
-    Ok(())
+    unsafe {
+        let hm = MonitorFromPoint(
+            POINT {
+                x: phys.0,
+                y: phys.1,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hm, &mut mi).as_bool() {
+            let mut scale = window.scale_factor().unwrap_or(1.0);
+            let mut base = (
+                mi.rcMonitor.left as f64 / scale,
+                mi.rcMonitor.top as f64 / scale,
+            );
+            if let Ok(ms) = window.available_monitors() {
+                for m in ms {
+                    if m.position().x == mi.rcMonitor.left && m.position().y == mi.rcMonitor.top {
+                        scale = m.scale_factor();
+                        let lp = m.position().to_logical::<f64>(scale);
+                        base = (lp.x, lp.y);
+                        break;
+                    }
+                }
+            }
+            let x = base.0 + (mi.rcWork.left - mi.rcMonitor.left) as f64 / scale;
+            let y = base.1 + (mi.rcWork.top - mi.rcMonitor.top) as f64 / scale;
+            let w = (mi.rcWork.right - mi.rcWork.left) as f64 / scale;
+            let h = (mi.rcWork.bottom - mi.rcWork.top) as f64 / scale;
+            if w > 100.0 && h > 100.0 {
+                return Work { x, y, w, h };
+            }
+        }
+    }
+    // 兜底：用 Tauri 的整屏矩形
+    fallback_work(window)
 }
 
-/// 拖拽：前端把鼠标位移换算成屏幕逻辑坐标后连续调用这个。
-/// 只挪窗口，不落盘（拖拽过程中每帧写文件既慢又没必要），落盘在松手时 save_config。
-#[tauri::command]
-fn move_atoll_to(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(f64, f64), String> {
-    place(&window, x, y)
+fn fallback_work(window: &tauri::WebviewWindow) -> Work {
+    if let Ok(Some(m)) = window.primary_monitor() {
+        let s = m.scale_factor();
+        let p = m.position().to_logical::<f64>(s);
+        let sz = m.size().to_logical::<f64>(s);
+        return Work {
+            x: p.x,
+            y: p.y,
+            w: sz.width,
+            h: sz.height,
+        };
+    }
+    Work {
+        x: 0.0,
+        y: 0.0,
+        w: 1920.0,
+        h: 1080.0,
+    }
 }
 
-/// 岛当前在哪（逻辑像素，屏幕绝对坐标）+ 当前尺寸 + 是否贴顶（1/0）。
-/// 拖拽要用它当原点；前端也要靠第 5 项切换 data-docked（贴顶/悬浮圆角与阴影留白）。
-#[tauri::command]
-fn atoll_rect(window: tauri::WebviewWindow) -> Result<(f64, f64, f64, f64, f64), String> {
+#[cfg(not(windows))]
+fn work_at_physical(window: &tauri::WebviewWindow, _phys: (i32, i32)) -> Work {
+    fallback_work(window)
+}
+
+#[cfg(windows)]
+fn cursor_physical() -> (i32, i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    (pt.x, pt.y)
+}
+
+#[cfg(not(windows))]
+fn cursor_physical() -> (i32, i32) {
+    (0, 0)
+}
+
+#[cfg(windows)]
+fn window_center_physical(window: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let raw = window.hwnd().ok()?;
+    let hwnd = HWND(raw.0 as isize as *mut core::ffi::c_void);
+    let mut rc = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut rc).ok()?;
+    }
+    Some(((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2))
+}
+
+#[cfg(not(windows))]
+fn window_center_physical(_window: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    None
+}
+
+/// 找配置里指定的显示器（按名字）；找不到就返回 None
+fn monitor_center_physical_by_name(
+    window: &tauri::WebviewWindow,
+    name: &str,
+) -> Option<(i32, i32)> {
+    let ms = window.available_monitors().ok()?;
+    for m in ms {
+        if m.name().map(|n| n == name).unwrap_or(false) {
+            return Some((
+                m.position().x + m.size().width as i32 / 2,
+                m.position().y + m.size().height as i32 / 2,
+            ));
+        }
+    }
+    None
+}
+
+/// 在配置指定的显示器上算工作区；没指定 / 找不到 → 用窗口所在屏（或光标所在屏）
+fn work_for_window(window: &tauri::WebviewWindow, monitor_name: Option<&str>) -> Work {
+    if let Some(name) = monitor_name {
+        if let Some(center) = monitor_center_physical_by_name(window, name) {
+            return work_at_physical(window, center);
+        }
+    }
+    let phys = window_center_physical(window).unwrap_or_else(cursor_physical);
+    work_at_physical(window, phys)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct RectOut {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    edge: String,
+    anchor: f64,
+}
+
+fn current_rect(window: &tauri::WebviewWindow, edge: &str, anchor: f64) -> Result<RectOut, String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let pos = window
         .outer_position()
@@ -157,33 +250,228 @@ fn atoll_rect(window: tauri::WebviewWindow) -> Result<(f64, f64, f64, f64, f64),
         .inner_size()
         .map_err(|e| e.to_string())?
         .to_logical::<f64>(scale);
-    // 贴顶判定：窗口顶边和所在显示器顶边齐平（窗口本身已含阴影安全留白；
-    // 贴顶时前端的顶部留白为 0，外壳顶边就是屏幕顶边）
-    let docked = window
-        .available_monitors()
-        .map(|ms| {
-            let cx = pos.x + size.width / 2.0;
-            ms.iter().any(|m| {
-                let s = m.scale_factor();
-                let mp = m.position().to_logical::<f64>(s);
-                let msz = m.size().to_logical::<f64>(s);
-                cx >= mp.x && cx <= mp.x + msz.width && (pos.y - mp.y).abs() <= 0.75
-            })
-        })
-        .unwrap_or(false);
-    Ok((
-        pos.x,
-        pos.y,
+    Ok(RectOut {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+        edge: edge.to_string(),
+        anchor,
+    })
+}
+
+/// 按配置（edge/anchor/monitor）把岛放到贴边位置
+pub(crate) fn reposition_atoll_window(window: &tauri::WebviewWindow, cfg: &Config) -> Result<RectOut, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale);
+    let edge = normalize_edge(&cfg.window.edge);
+    let anchor = cfg.window.anchor.clamp(0.0, 1.0);
+    let work = work_for_window(window, cfg.window.monitor.as_deref());
+    let (x, y) = dock_position(size.width, size.height, &edge, anchor, &work);
+    window
+        .set_position(LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string())?;
+    // 任何时候 set_always_on_top / show 都可能把扩展样式冲回默认（任务栏又冒图标、点击抢焦点），
+    // 所以每次重新落位都顺手把 NOACTIVATE + TOOLWINDOW 重新钉牢（样式没变时是空操作）。
+    #[cfg(windows)]
+    let _ = apply_no_activate(window);
+    current_rect(window, &edge, anchor)
+}
+
+pub fn reposition_atoll(app: &tauri::AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("atoll") else {
+        return Ok(());
+    };
+    let cfg = config_snapshot().unwrap_or_default();
+    reposition_atoll_window(&win, &cfg).map(|_| ())
+}
+
+/// 前端算好尺寸回传；位置永远按当前停靠边/锚点重新落到贴边处（不悬空）
+#[tauri::command]
+fn set_atoll_size(
+    window: tauri::WebviewWindow,
+    state: State<'_, AtollState>,
+    width: f64,
+    height: f64,
+) -> Result<RectOut, String> {
+    let width = width.max(40.0);
+    let height = height.max(24.0);
+    window
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|e| e.to_string())?;
+    let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?.clone();
+    reposition_atoll_window(&window, &cfg)
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DragOut {
+    x: f64,
+    y: f64,
+    edge: String,
+    anchor: f64,
+}
+
+/// 拖拽中：每帧把光标位置换算成窗口位置（夹在工作区内），并按 48px 迟滞算"松手会吸到哪条边"。
+/// 不落盘；松手时由 `snap_atoll` 落盘 + 精确吸附。
+#[tauri::command]
+fn drag_atoll(
+    window: tauri::WebviewWindow,
+    cursor_x: f64,
+    cursor_y: f64,
+    grab_dx: f64,
+    grab_dy: f64,
+    cur_edge: Option<String>,
+) -> Result<DragOut, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale);
+    let work = work_at_physical(&window, cursor_physical());
+    let (nx, ny) = clamp_origin(
+        cursor_x - grab_dx,
+        cursor_y - grab_dy,
         size.width,
         size.height,
-        if docked { 1.0 } else { 0.0 },
-    ))
+        &work,
+    );
+    window
+        .set_position(LogicalPosition::new(nx, ny))
+        .map_err(|e| e.to_string())?;
+    let edge = pick_edge(cursor_x, cursor_y, &work, cur_edge.as_deref());
+    let anchor = anchor_for(&edge, (nx, ny), size.width, size.height, &work);
+    Ok(DragOut {
+        x: nx,
+        y: ny,
+        edge,
+        anchor,
+    })
+}
+
+/// 松手：必然吸附到最近的一条边（带迟滞），写回配置并精确贴边。
+#[tauri::command]
+fn snap_atoll(
+    window: tauri::WebviewWindow,
+    state: State<'_, AtollState>,
+    cursor_x: f64,
+    cursor_y: f64,
+    grab_dx: f64,
+    grab_dy: f64,
+    cur_edge: Option<String>,
+) -> Result<RectOut, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale);
+    let phys = cursor_physical();
+    let work = work_at_physical(&window, phys);
+    let (ox, oy) = clamp_origin(
+        cursor_x - grab_dx,
+        cursor_y - grab_dy,
+        size.width,
+        size.height,
+        &work,
+    );
+    let edge = pick_edge(cursor_x, cursor_y, &work, cur_edge.as_deref());
+    let anchor = anchor_for(&edge, (ox, oy), size.width, size.height, &work);
+
+    // 找一下光标所在显示器名（找不到就留空 = 自动）
+    let monitor = window
+        .available_monitors()
+        .ok()
+        .and_then(|ms| {
+            ms.into_iter()
+                .find(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    phys.0 >= p.x
+                        && phys.0 < p.x + s.width as i32
+                        && phys.1 >= p.y
+                        && phys.1 < p.y + s.height as i32
+                })
+                .and_then(|m| m.name().cloned())
+        });
+
+    {
+        let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        cfg.window.edge = edge.clone();
+        cfg.window.anchor = anchor;
+        cfg.window.monitor = monitor;
+        cfg.save()?;
+    }
+    let out = reposition_atoll_window(&window, &config_snapshot().unwrap_or_default())?;
+    let _ = window.app_handle().emit("atoll://cfg-changed", ());
+    Ok(out)
+}
+
+/// 设置里「停靠位置」：直接切边（top 时锚点回正到 0.5，竖排边时上下居中）
+#[tauri::command]
+fn set_dock(
+    window: tauri::WebviewWindow,
+    state: State<'_, AtollState>,
+    edge: String,
+) -> Result<RectOut, String> {
+    let edge = normalize_edge(&edge);
+    {
+        let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        if cfg.window.edge != edge {
+            cfg.window.anchor = 0.5;
+        }
+        cfg.window.edge = edge;
+        cfg.save()?;
+    }
+    let out = reposition_atoll_window(&window, &config_snapshot().unwrap_or_default())?;
+    let _ = window.app_handle().emit("atoll://cfg-changed", ());
+    Ok(out)
+}
+
+/// 一键复位：回到主屏顶边正中
+#[tauri::command]
+fn recenter_atoll(
+    window: tauri::WebviewWindow,
+    state: State<'_, AtollState>,
+) -> Result<RectOut, String> {
+    {
+        let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        cfg.window.edge = "top".into();
+        cfg.window.anchor = 0.5;
+        cfg.window.monitor = None;
+        cfg.save()?;
+    }
+    let out = reposition_atoll_window(&window, &config_snapshot().unwrap_or_default())?;
+    let _ = window.app_handle().emit("atoll://cfg-changed", ());
+    Ok(out)
+}
+
+/// 岛当前在哪（逻辑像素）+ 当前尺寸 + 停靠边/锚点。拖拽用它当原点。
+#[tauri::command]
+fn atoll_rect(window: tauri::WebviewWindow, state: State<'_, AtollState>) -> Result<RectOut, String> {
+    let (edge, anchor) = {
+        let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        (normalize_edge(&cfg.window.edge), cfg.window.anchor)
+    };
+    current_rect(&window, &edge, anchor)
 }
 
 #[tauri::command]
-fn show_atoll(window: tauri::WebviewWindow) -> Result<(), String> {
+fn show_atoll(window: tauri::WebviewWindow, state: State<'_, AtollState>) -> Result<(), String> {
+    if is_fullscreen_now()
+        && state
+            .cfg
+            .lock()
+            .map(|c| c.ui.fullscreen_avoid)
+            .unwrap_or(true)
+    {
+        return Ok(());
+    }
     window.show().map_err(|e| e.to_string())?;
-    window.set_always_on_top(true).map_err(|e| e.to_string())
+    window.set_always_on_top(true).map_err(|e| e.to_string())?;
+    let _ = reposition_atoll_window(&window, &config_snapshot().unwrap_or_default());
+    Ok(())
 }
 
 /// 优雅退出：停掉全部模块线程 → 注销全局热键 → 退出进程
@@ -206,39 +494,73 @@ fn get_config(state: State<'_, AtollState>) -> Result<Config, String> {
     Ok(cfg.clone())
 }
 
-/// 前端改完整体回传，这里合并落盘，并立即应用模块开关。
-/// 用「整体回传」而不是「逐字段增量」：前端持有的是唯一一份 UI 状态，
-/// 回传整体最不容易出现两边各改一半、谁覆盖谁的竞态。
+/// 前端改完整体回传，这里合并落盘，并立即应用模块开关 / 热键 / 开机自启 / 停靠位置。
 #[tauri::command]
 fn save_config(
     app: tauri::AppHandle,
     state: State<'_, AtollState>,
-    next: Config,
+    mut next: Config,
 ) -> Result<(), String> {
-    let hotkeys_changed = {
-        let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
-        let changed =
-            cfg.clip.hotkey != next.clip.hotkey || cfg.search.hotkey != next.search.hotkey;
-        *cfg = next.clone();
-        cfg.save()?;
-        changed
+    // 配置值边界兜底（前端坏了也不会写出离谱的配置）
+    next.window.edge = normalize_edge(&next.window.edge);
+    next.window.anchor = if next.window.anchor.is_finite() {
+        next.window.anchor.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    next.appearance.font_size = next.appearance.font_size.clamp(11.0, 18.0);
+    next.appearance.scale = next.appearance.scale.clamp(0.8, 1.3);
+    next.appearance.radius = match next.appearance.radius.as_str() {
+        "square" => "square".into(),
+        _ => "round".into(),
+    };
+    next.ui.hover_close_ms = next.ui.hover_close_ms.clamp(200, 10_000);
+    next.ui.hover_expand_ms = next.ui.hover_expand_ms.clamp(0, 1000);
+    next.ui.hover_switch_ms = next.ui.hover_switch_ms.clamp(0, 600);
+    next.ui.lang = match next.ui.lang.as_str() {
+        "en" | "system" => next.ui.lang.clone(),
+        _ => "zh".into(),
     };
 
-    // 配置里的模块开关立刻生效（没写进 map 的模块保持现状，不动）
+    let (hotkeys_changed, autostart_changed, layout_changed) = {
+        let mut cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        let hk = cfg.clip.hotkey != next.clip.hotkey || cfg.search.hotkey != next.search.hotkey;
+        let auto = cfg.ui.autostart != next.ui.autostart;
+        let layout = cfg.window.edge != next.window.edge
+            || (cfg.window.anchor - next.window.anchor).abs() > 1e-6
+            || cfg.window.monitor != next.window.monitor;
+        *cfg = next.clone();
+        cfg.save()?;
+        (hk, auto, layout)
+    };
+
+    if autostart_changed {
+        if let Err(e) = autostart_set(next.ui.autostart) {
+            log_line(&format!("[autostart] 写入注册表失败：{e}"));
+        } else {
+            log_line(&format!(
+                "[autostart] 开机自启已{}",
+                if next.ui.autostart { "开启" } else { "关闭" }
+            ));
+        }
+    }
+
+    // 配置里的模块开关立刻生效
     for (id, on) in next.modules.iter() {
         if state.registry.module(id).is_some() {
             state.registry.set_enabled(id, *on);
         }
     }
 
-    // 只有热键真改了才注销旧绑定并重注册，避免拖长条/切主题反复折腾全局热键
     if hotkeys_changed {
         engine::hotkey::unregister_all();
         setup_hotkeys(&app, &next);
     }
 
-    // 设置窗改了配置，**所有窗口**（岛 + 搜索窗）都要跟着重排/换主题；
-    // 以前只 emit_to 岛，搜索窗主题和设置窗自己都停在旧副本上。
+    if layout_changed {
+        let _ = reposition_atoll(&app);
+    }
+
     let _ = app.emit("atoll://cfg-changed", ());
     Ok(())
 }
@@ -284,21 +606,16 @@ fn refresh_module(state: State<'_, AtollState>, id: String) -> Result<(), String
     Ok(())
 }
 
-/// 跳到某个 Agent 的窗口（长条 headline / 面板 Agent 行）
-/// 岛自己是 NOACTIVATE，不是前台进程，所以提前台得借前台身份（见 engine/activate.rs）
 #[tauri::command]
 fn focus_app(app: String) -> Result<String, String> {
     crate::engine::activate::focus_app(&app)
 }
 
-/// 只探测会跳到哪个窗口、不真提前台（调试用，避免打断用户当前窗口）
 #[tauri::command]
 fn peek_app(app: String) -> Result<String, String> {
     crate::engine::activate::peek_app(&app)
 }
 
-/// 面板 Agent 行末尾的「去处理」：标记成已处理 + 刷一轮 + **把那个应用的窗口提到前台**。
-/// 返回给前端一句话（提到窗口的结果），前端把它显示在行里 / 写日志。
 #[tauri::command]
 fn ack_agent(
     state: State<'_, AtollState>,
@@ -309,15 +626,12 @@ fn ack_agent(
         return Err("这条没有可处理的事（need_id 为空）".into());
     }
     state.registry.refresh("agents");
-    // 顺序要紧：先标记、再提窗口。提窗口可能因为窗口最小化/应用没窗口而失败，
-    // 但标记已经生效——不能让「提不起来」把「已处理」也一起失败掉。
     match crate::engine::activate::focus_app(&app) {
         Ok(msg) => Ok(format!("已处理 · {msg}")),
         Err(e) => Ok(format!("已处理 · 窗口没提起来：{e}")),
     }
 }
 
-/// 中转站：把某一条记下的文本放回剪贴板
 #[tauri::command]
 fn clip_copy(state: State<'_, AtollState>, seq: u32) -> Result<String, String> {
     let msg = crate::modules::clipboard::copy_back(seq)?;
@@ -325,17 +639,11 @@ fn clip_copy(state: State<'_, AtollState>, seq: u32) -> Result<String, String> {
     Ok(msg)
 }
 
-/// 截图：打开框选覆盖层（长条/面板按钮、全局热键、托盘都走这一个入口）
-///
-/// 必须是 `async`：同步命令跑在主线程上，而 `WebviewWindowBuilder::build()`
-/// 要把"建窗口"这件事丢回主线程再做，主线程正卡在这条命令里等它 —— 直接死锁
-/// （实测：窗口停在 about:blank，invoke 永不返回）。
 #[tauri::command]
 async fn clip_begin(app: tauri::AppHandle) -> Result<(), String> {
     crate::modules::clip::begin(&app)
 }
 
-/// 框选结束：抓、存、进剪贴板。坐标是覆盖层里的 CSS 像素，`scale` 是它的 devicePixelRatio。
 #[tauri::command]
 async fn clip_grab(
     app: tauri::AppHandle,
@@ -401,7 +709,6 @@ fn clip_delete_shot(state: State<'_, AtollState>, name: String) -> Result<String
     Ok(msg)
 }
 
-/// 把译文放回剪贴板：截图的「译」完了直接能粘，省一次选中复制
 #[tauri::command]
 fn clip_set_text(text: String) -> Result<String, String> {
     let n = crate::modules::clipboard::set_text(&text)?;
@@ -409,10 +716,7 @@ fn clip_set_text(text: String) -> Result<String, String> {
 }
 
 // ── 搜索小窗 ────────────────────────────────────────────────────────────────
-// 岛本体 NOACTIVATE 收不到键盘，所以「能打字搜」只能另开一个**可激活**窗口。
-// 建窗口的命令必须 async（见 docs/MODULE.md §3.8），否则主线程自锁。
 
-/// 叫出搜索窗；`q` 是预填的词（空 = 只开窗）。
 #[tauri::command]
 async fn search_open(app: tauri::AppHandle, q: String) -> Result<(), String> {
     crate::modules::search::open(&app, &q)
@@ -423,14 +727,11 @@ fn search_close(app: tauri::AppHandle) {
     crate::modules::search::close(&app);
 }
 
-/// 窗口刚建好时问一次：「上次叫我是为了搜什么？」
 #[tauri::command]
 fn search_seed() -> String {
     crate::modules::search::take_seed()
 }
 
-/// 在索引里按文件名找；只读索引文件，不碰磁盘内容。
-/// 用 async + spawn_blocking：查询进入后端单线程队列串行执行，不占主线程。
 #[tauri::command]
 async fn search_query(q: String, limit: Option<usize>) -> Result<Vec<serde_json::Value>, String> {
     let lim = limit.unwrap_or(60).min(200);
@@ -439,32 +740,26 @@ async fn search_query(q: String, limit: Option<usize>) -> Result<Vec<serde_json:
         .map_err(|e| e.to_string())?
 }
 
-/// 把命中文件的路径复制进剪贴板（搜索窗快捷键 / 按钮用）
 #[tauri::command]
 fn search_copy_path(path: String) -> Result<String, String> {
     crate::modules::clipboard::set_text(&path)?;
     Ok("路径已复制".into())
 }
 
-/// 打开命中的文件 / 在资源管理器里定位它
 #[tauri::command]
 fn search_hit(path: String, reveal: bool) -> Result<String, String> {
     crate::modules::search::hit(&path, reveal)
 }
 
 // ── 设置窗 ──────────────────────────────────────────────────────────────────
-// 设置从面板里搬出来，改成托盘右键弹的独立窗口。原因：岛的窗口是 WS_EX_NOACTIVATE，
-// 面板里放输入框也收不到键盘；独立窗是可激活的普通窗口，以后要加真的输入框不受限。
-// 建窗口的命令必须 async（同 search_open），否则主线程自锁。
 
-/// 叫出设置窗（已存在就 show + 提前台，不重建，保留上次滚动位置）
 pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
 
     if let Some(win) = app.get_webview_window("prefs") {
+        let _ = win.set_skip_taskbar(false);
         win.show().map_err(|e| e.to_string())?;
         let _ = win.set_focus();
-        // 岛/搜索窗可能改过配置（如隐藏模块、换主题），重开设置窗先让它重读一遍
         let _ = app.emit_to(
             tauri::EventTarget::webview_window("prefs"),
             "atoll://cfg-changed",
@@ -475,12 +770,11 @@ pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
 
     let win = WebviewWindowBuilder::new(app, "prefs", WebviewUrl::App("prefs.html".into()))
         .title("Atoll 设置")
-        .inner_size(560.0, 660.0)
-        .min_inner_size(440.0, 380.0)
+        .inner_size(680.0, 600.0)
+        .min_inner_size(560.0, 480.0)
         .decorations(false)
         .transparent(true)
         .shadow(true)
-        // 设置窗不再强制置顶：用户切到别的窗口时要能被正常盖住
         .always_on_top(false)
         .skip_taskbar(false)
         .resizable(true)
@@ -489,16 +783,16 @@ pub fn open_prefs(app: &tauri::AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("建设置窗失败：{e}"))?;
 
-    // 摆在主屏中间偏上：设置是个「回头看一眼」的窗口，别压住岛也别落到屏幕最底下
+    // 摆在主屏中间偏上
     if let Ok(Some(mon)) = win.primary_monitor() {
         let scale = mon.scale_factor();
         let size = mon.size().to_logical::<f64>(scale);
         let pos = mon.position().to_logical::<f64>(scale);
-        let w = 560.0_f64.min(size.width - 40.0);
-        let h = 660.0_f64.min(size.height - 80.0);
+        let w = 680.0_f64.min(size.width - 40.0);
+        let h = 600.0_f64.min(size.height - 80.0);
         let x = pos.x + (size.width - w) / 2.0;
-        let y = pos.y + ((size.height - h) / 2.0).max(60.0);
-        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+        let y = pos.y + ((size.height - h) / 2.0).max(50.0);
+        let _ = win.set_position(LogicalPosition::new(x, y));
     }
 
     win.show().map_err(|e| e.to_string())?;
@@ -511,28 +805,25 @@ async fn prefs_open(app: tauri::AppHandle) -> Result<(), String> {
     open_prefs(&app)
 }
 
-/// 关设置窗只 hide 不销毁：下次开秒出，也不用重新灌一遍模块
+/// 关设置窗只 hide 不销毁：下次开秒出；hide 前把它从任务栏摘掉（任务栏 0 残留）
 #[tauri::command]
 fn prefs_close(app: tauri::AppHandle) {
-    use tauri::Manager;
     if let Some(win) = app.get_webview_window("prefs") {
+        let _ = win.set_skip_taskbar(true);
         let _ = win.hide();
     }
 }
 
-/// 剪贴板里的文字（搜索窗的「搜剪贴板」用它，只读不记）
 #[tauri::command]
 fn clip_text() -> Result<String, String> {
     crate::modules::clipboard::current_text()
 }
 
-/// 翻译通道能选什么：问本机 Magpie 网关要一份路由组/模型清单（网关没起来就返回空 + 原因）
 #[tauri::command]
 async fn tr_routes() -> serde_json::Value {
     crate::modules::clip::routes()
 }
 
-/// 日历翻月 / 回到今天（面板上的 ‹ › 和「今天」）
 #[tauri::command]
 fn calendar_shift(state: State<'_, AtollState>, delta: i32) -> Result<(), String> {
     crate::modules::calendar::shift(delta);
@@ -547,8 +838,53 @@ fn calendar_reset(state: State<'_, AtollState>) -> Result<(), String> {
     Ok(())
 }
 
-/// 临时调试出口：前端写，Rust 也写（同一份日志，方便对时间线）。
-/// 正式版默认关闭，只有 `ATOLL_DEBUG=1` 时才写。
+/// 和风天气：测试连接（用当前已保存的配置 + 本机私钥，私钥不过前端）
+#[tauri::command]
+async fn qweather_test(state: State<'_, AtollState>) -> Result<serde_json::Value, String> {
+    let wx = state
+        .cfg
+        .lock()
+        .map_err(|_| "配置锁坏了".to_string())?
+        .weather
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || crate::modules::weather::test_connection(&wx))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 和风天气：GeoAPI 城市搜索
+#[tauri::command]
+async fn qweather_search(
+    state: State<'_, AtollState>,
+    q: String,
+) -> Result<serde_json::Value, String> {
+    let wx = state
+        .cfg
+        .lock()
+        .map_err(|_| "配置锁坏了".to_string())?
+        .weather
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || crate::modules::weather::geo_search(&wx, &q))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_window_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    let s = if scale.is_finite() {
+        scale.clamp(0.7, 1.5)
+    } else {
+        1.0
+    };
+    window.set_zoom(s).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn qweather_key_status() -> serde_json::Value {
+    let p = engine::paths::qweather_key_file();
+    serde_json::json!({ "exists": p.exists(), "path": p.display().to_string() })
+}
+
 #[tauri::command]
 fn dbg_log(msg: String) {
     if debug_enabled() {
@@ -556,17 +892,14 @@ fn dbg_log(msg: String) {
     }
 }
 
-/// 是否开调试日志：debug 构建默认开，release 要显式 `ATOLL_DEBUG=1`
 fn debug_enabled() -> bool {
     cfg!(debug_assertions) || std::env::var_os("ATOLL_DEBUG").is_some()
 }
 
-/// 日志：全局串行、带时间戳、单文件上限 2MB 滚动成 `.log.1`（旧方案只增不减且无锁，
-/// 多条线程同时写会交错，长期运行把磁盘写满）。
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-fn log_line(msg: &str) {
+pub fn log_line(msg: &str) {
     use std::io::Write;
     let _g = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::engine::paths::log_file();
@@ -593,10 +926,6 @@ fn log_line(msg: &str) {
 }
 
 /// 光标是否还在岛里（屏幕坐标判定，不信 DOM 的 pointerleave）
-///
-/// 为什么需要这个：面板重绘会替换 pbody 的子节点，浏览器可能因此补一对
-/// pointerleave/pointerenter；如果只信 DOM，鼠标明明还停在岛上也会被收起。
-/// 这里直接问系统：GetCursorPos 落在窗口矩形内就是里面。
 #[tauri::command]
 fn cursor_inside(window: tauri::WebviewWindow) -> bool {
     #[cfg(windows)]
@@ -634,15 +963,13 @@ fn cursor_inside(window: tauri::WebviewWindow) -> bool {
     }
 }
 
-/// 让窗口不抢焦点、不进 Alt+Tab：WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW。
-///
-/// Tauri 的 focus:false 只保证创建时不激活；用户点长条时仍会激活并把焦点从
-/// 正在用的窗口抢走。原生 ex-style 才是「点了也不成为前台窗口」。
 #[cfg(windows)]
-fn apply_no_activate(win: &tauri::WebviewWindow) -> Result<(), String> {
+pub(crate) fn apply_no_activate(win: &tauri::WebviewWindow) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW,
     };
 
     let raw = win.hwnd().map_err(|e| e.to_string())?;
@@ -650,23 +977,244 @@ fn apply_no_activate(win: &tauri::WebviewWindow) -> Result<(), String> {
 
     unsafe {
         let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let next = cur | (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
+        // 去掉 APPWINDOW（否则任务栏仍会冒出图标），补上 TOOLWINDOW + NOACTIVATE
+        let next = (cur & !(WS_EX_APPWINDOW.0 as isize))
+            | (WS_EX_NOACTIVATE.0 as isize)
+            | (WS_EX_TOOLWINDOW.0 as isize);
         if next != cur {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
     Ok(())
 }
 
-/// 注册全部全局热键（启动时 + 配置改动后重新注册）。
-/// 每个热键一条专用线程，互不影响：一个被别的程序占用不该拖累另一个。
+// ───────────────────────────── 全屏避让 ─────────────────────────────
+
+/// 前台窗口是否是一个"全屏应用/游戏"（覆盖了所在显示器的整个矩形）。
+#[cfg(windows)]
+fn detect_fullscreen() -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+        IsWindowVisible,
+    };
+
+    if std::env::var_os("ATOLL_DISABLE_FULLSCREEN").is_some() {
+        return false;
+    }
+
+    unsafe {
+        let hwnd: HWND = match GetForegroundWindow() {
+            h if h.0.is_null() => return false,
+            h => h,
+        };
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        // 自己进程的窗口不算
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
+        // 桌面 / 任务栏 / 开始菜单不算
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut cls);
+        let cls = String::from_utf16_lossy(&cls[..n as usize]);
+        if matches!(
+            cls.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "ApplicationManager_DesktopShellWindow"
+        ) {
+            return false;
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(hwnd, &mut rc).is_err() {
+            return false;
+        }
+        let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        let tol = 3;
+        rc.left <= m.left + tol
+            && rc.top <= m.top + tol
+            && rc.right >= m.right - tol
+            && rc.bottom >= m.bottom - tol
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_fullscreen() -> bool {
+    false
+}
+
+/// 全屏监听线程：进入全屏（游戏/放映）自动隐藏岛并停用悬停；退出后恢复。
+fn spawn_fullscreen_watcher(app: tauri::AppHandle, cfg: modules::CfgHandle) {
+    std::thread::Builder::new()
+        .name("atoll-fullscreen-watch".into())
+        .spawn(move || {
+            let mut hidden_by_us = false;
+            let mut last_fs = false;
+            let mut last_avoid = true;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let avoid = cfg
+                    .lock()
+                    .map(|c| c.ui.fullscreen_avoid)
+                    .unwrap_or(true);
+                let fs = detect_fullscreen();
+                FULLSCREEN.store(fs, Ordering::Relaxed);
+
+                if fs != last_fs || avoid != last_avoid {
+                    last_fs = fs;
+                    last_avoid = avoid;
+                    let _ = app.emit(
+                        "atoll://fullscreen",
+                        serde_json::json!({ "on": fs, "avoided": fs && avoid }),
+                    );
+                    if fs && avoid {
+                        log_line("[fullscreen] 检测到全屏应用/游戏 → 自动隐藏岛、停用边缘悬停");
+                    } else if !fs {
+                        log_line("[fullscreen] 已退出全屏 → 恢复岛");
+                    }
+                }
+
+                let Some(win) = app.get_webview_window("atoll") else {
+                    continue;
+                };
+                if fs && avoid {
+                    if !hidden_by_us && win.is_visible().unwrap_or(false) {
+                        let _ = win.hide();
+                        hidden_by_us = true;
+                    }
+                } else if hidden_by_us {
+                    let _ = win.show();
+                    let _ = win.set_always_on_top(true);
+                    let _ = reposition_atoll(&app);
+                    hidden_by_us = false;
+                }
+            }
+        })
+        .ok();
+}
+
+// ───────────────────────────── 开机自启（HKCU Run）─────────────────────────────
+
+#[cfg(windows)]
+fn autostart_get() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+        .encode_utf16()
+        .collect();
+    let val: Vec<u16> = "Atoll\0".encode_utf16().collect();
+    let mut buf = [0u16; 512];
+    let mut size = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            PCWSTR(val.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    rc == ERROR_SUCCESS
+}
+
+#[cfg(windows)]
+fn autostart_set(on: bool) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_SZ,
+    };
+
+    let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+        .encode_utf16()
+        .collect();
+    let val: Vec<u16> = "Atoll\0".encode_utf16().collect();
+    unsafe {
+        let mut hkey = HKEY::default();
+        let rc = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        );
+        if rc != ERROR_SUCCESS {
+            return Err(format!("打开 Run 注册表项失败：{}", rc.0));
+        }
+        let result = if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd = format!("\"{}\"", exe.display());
+            let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = wide.len() * 2;
+            let rc = RegSetValueExW(
+                hkey,
+                PCWSTR(val.as_ptr()),
+                0,
+                REG_SZ,
+                Some(std::slice::from_raw_parts(wide.as_ptr() as *const u8, bytes)),
+            );
+            if rc == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("写 Run 注册表失败：{}", rc.0))
+            }
+        } else {
+            let rc = RegDeleteValueW(hkey, PCWSTR(val.as_ptr()));
+            if rc == ERROR_SUCCESS || rc.0 == 2 {
+                Ok(())
+            } else {
+                Err(format!("删 Run 注册表失败：{}", rc.0))
+            }
+        };
+        let _ = RegCloseKey(hkey);
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn autostart_get() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn autostart_set(_on: bool) -> Result<(), String> {
+    Ok(())
+}
+
+// ───────────────────────────── 热键 ─────────────────────────────
+
 fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
-    // 截图热键：默认 Alt+`
     let clip_key = cfg.clip.hotkey.clone();
     let app_clip = app.clone();
     match engine::hotkey::setup(&clip_key, move || {
         let h = app_clip.clone();
-        // 热键线程里别干重活：开窗口这种要主线程做的事丢回去
         let _ = h.emit_to(
             tauri::EventTarget::webview_window("atoll"),
             "atoll://hotkey",
@@ -686,7 +1234,6 @@ fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
         }
     }
 
-    // 搜索窗热键：默认 Alt+S
     let search_key = cfg.search.hotkey.clone();
     let app_search = app.clone();
     match engine::hotkey::setup(&search_key, move || {
@@ -704,10 +1251,18 @@ fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
 }
 
 fn main() {
+    // 单实例：第二次双击 exe / 开机自启与手动启动撞车 → 后来的直接退出
+    if !acquire_single_instance() {
+        return;
+    }
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             set_atoll_size,
-            move_atoll_to,
+            drag_atoll,
+            snap_atoll,
+            set_dock,
+            recenter_atoll,
             atoll_rect,
             show_atoll,
             quit_atoll,
@@ -745,6 +1300,10 @@ fn main() {
             prefs_open,
             prefs_close,
             tr_routes,
+            set_window_zoom,
+            qweather_key_status,
+            qweather_test,
+            qweather_search,
             dbg_log
         ])
         .setup(|app| {
@@ -757,13 +1316,15 @@ fn main() {
                 eprintln!("[atoll] 设置 WS_EX_NOACTIVATE 失败：{err}");
             }
 
-            let cfg = Arc::new(Mutex::new(Config::load()));
+            let mut cfg_val = Config::load();
+            // 注册表是开机自启的唯一事实来源：以系统里的实际值为准
+            cfg_val.ui.autostart = autostart_get();
+            let cfg = Arc::new(Mutex::new(cfg_val));
+            let _ = CFG_GLOBAL.set(cfg.clone());
 
-            // 模块框架：store 是 UI 唯一的数据来源，notify 把变化推给前端。
             let store = Arc::new(Store::new());
             let handle = app.handle().clone();
             let notify: crate::engine::module::Notify = Arc::new(move |snap: Snapshot| {
-                // 只记录异常状态，正常刷新不写日志（避免日志把磁盘写满）
                 if snap.status != crate::engine::snapshot::Status::Ok {
                     log_line(&format!(
                         "[module] {} → {:?} {}",
@@ -790,23 +1351,34 @@ fn main() {
                 let c = cfg.lock().unwrap_or_else(|e| e.into_inner());
                 c.clone()
             };
-            // 按配置直接启动：显式关掉的模块从头到尾不起线程，不再「全启 → 逐个禁」地抖一下
             registry.start_configured(&cfg_snapshot.modules);
 
             app.manage(AtollState {
                 registry,
                 store,
-                cfg,
+                cfg: cfg.clone(),
             });
 
-            // 托盘：岛不在任务栏里，退出和叫回来都靠它
+            // 按配置的停靠边/锚点精确落位（隐藏状态下先摆好，前端量完尺寸再细调）
+            let _ = reposition_atoll_window(&window, &cfg_snapshot);
+
             if let Err(err) = tray::setup(app.handle()) {
                 eprintln!("[atoll] 托盘创建失败：{err}");
                 log_line(&format!("[tray] 创建失败 {err}"));
             }
 
-            // 全局热键（截图 + 搜索窗）：独立线程注册，这里只关心成没成
             setup_hotkeys(app.handle(), &cfg_snapshot);
+
+            // 后台加固线程
+            tray::spawn_theme_watcher(app.handle().clone());
+            spawn_fullscreen_watcher(app.handle().clone(), cfg.clone());
+
+            log_line(&format!(
+                "[boot] Atoll v{} 启动 edge={} anchor={:.3}",
+                env!("CARGO_PKG_VERSION"),
+                cfg_snapshot.window.edge,
+                cfg_snapshot.window.anchor
+            ));
 
             Ok(())
         })

@@ -58,5 +58,13 @@
     if (!localStorage.getItem(KEY)) apply();
   });
 
+  // 后端托盘主题监听也会广播系统深浅色变化（WebView 自己的 media query 在个别机器上不刷新）
+  if (I.listen) {
+    I.listen("atoll://system-theme", () => {
+      const loaded = !!(I.cfg && typeof I.cfg.isLoaded === "function" && I.cfg.isLoaded());
+      if (!loaded || !I.cfg.get().theme) apply();
+    });
+  }
+
   I.theme = { apply, set, toggle, current, system };
 })(window.Atoll);

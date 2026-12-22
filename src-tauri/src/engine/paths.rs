@@ -60,6 +60,17 @@ pub fn quota_file() -> PathBuf {
     data_dir().join("quota.json")
 }
 
+/// Agent 本地真实信号：任何 CLI / 脚本往这里写 `<app>.json`，岛上的环礁就会亮。
+/// 协议见 docs/MODULE.md「Agent 信号」。
+pub fn signals_dir() -> PathBuf {
+    data_dir().join("signals")
+}
+
+/// 和风天气 Ed25519 私钥（只留本机；绝不发给前端）
+pub fn qweather_key_file() -> PathBuf {
+    data_dir().join("qweather-ed25519-private.pem")
+}
+
 /// 日志：数据目录下的 `atoll-debug.log`（`ATOLL_LOG` 环境变量可以改到别处，调试用）
 pub fn log_file() -> PathBuf {
     if let Some(p) = std::env::var("ATOLL_LOG").ok().filter(|p| !p.is_empty()) {

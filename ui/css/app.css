@@ -17,9 +17,15 @@ body {
 }
 
 body {
-  font-family: "Segoe UI Variable Text", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
+  font-family: var(
+    --app-font,
+    "Segoe UI Variable Text",
+    "HarmonyOS Sans SC",
+    "Microsoft YaHei UI",
+    sans-serif
+  );
   color: var(--t1);
-  font-size: 14px;
+  font-size: var(--app-font-size, 14px);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   cursor: default;
@@ -127,6 +133,10 @@ body {
 .bi.active {
   background: var(--active-pill);
   color: var(--t1);
+}
+
+.bi[data-item="agents"].active::after {
+  display: none;
 }
 
 .bi.active::after {
@@ -439,10 +449,10 @@ body {
   transform: scale(1.06);
 }
 
-/* 内部图标：精确占 74%，与环礁内弧 0px 贴合，始终静止 */
+/* 内部图标：精确占 75%，与纤细环礁内弧平滑贴合，零溢色毛边，始终静止 */
 .agb-core {
-  width: 74%;
-  height: 74%;
+  width: 75%;
+  height: 75%;
   border-radius: 50%;
   overflow: hidden;
   display: flex;
@@ -450,6 +460,9 @@ body {
   justify-content: center;
   position: relative;
   z-index: 1;
+  background: var(--shell-bg);
+  -webkit-mask-image: radial-gradient(circle, #000 96%, transparent 100%);
+  mask-image: radial-gradient(circle, #000 96%, transparent 100%);
 }
 
 .agb-core img {
@@ -457,7 +470,6 @@ body {
   height: 100%;
   object-fit: cover;
   display: block;
-  transform: scale(1.04);
 }
 
 .agb-core .ch {
@@ -491,7 +503,7 @@ body {
 
 .mk-ring {
   stroke: var(--mk-ring);
-  stroke-width: 92;
+  stroke-width: 68;
   stroke-linecap: round;
   fill: none;
   transition: stroke 200ms ease;
@@ -2232,4 +2244,335 @@ body {
 .toast.on {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+ * V3 追加：高清天气图标 / 左·右竖排停靠 / 方形圆角
+ * 竖排形态全部由 .atoll[data-edge="left"|"right"] 驱动，不改 DOM 结构：
+ *   .shell 变成横向 flex：左停靠 = [轨道 bar][抽屉 drawer]（抽屉向右展开）；
+ *                        右停靠 = [抽屉 drawer][轨道 bar]（row-reverse，抽屉向左展开）。
+ * ══════════════════════════════════════════════════════════════════ */
+
+/* ── 天气 PNG 资产（ui/assets/weather/*.png，透明底 256，下采样显示）── */
+img.wx-img {
+  display: block;
+  flex: none;
+  object-fit: contain;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.wx > img.wx-img {
+  width: 17px;
+  height: 17px;
+}
+
+.wx-ico img.wx-img {
+  width: 46px;
+  height: 46px;
+}
+
+.wx-hi img.wx-img {
+  width: 22px;
+  height: 22px;
+}
+
+.wx-di img.wx-img {
+  width: 20px;
+  height: 20px;
+}
+
+/* ── 方形圆角（appearance.radius = "square"）──────────────────── */
+html[data-radius="square"] .shell {
+  border-radius: 6px;
+}
+
+html[data-radius="square"] .atoll[data-mode="busy"] .shell {
+  border-radius: 7px;
+}
+
+html[data-radius="square"] .atoll[data-docked="1"] .shell {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+html[data-radius="square"] .atoll[data-docked="1"][data-mode="busy"] .shell {
+  border-bottom-left-radius: 7px;
+  border-bottom-right-radius: 7px;
+}
+
+html[data-radius="square"] .bi,
+html[data-radius="square"] .collapse,
+html[data-radius="square"] .pfoot .retry {
+  border-radius: 3px;
+}
+
+/* ── 竖排：外壳与窗口留白 ─────────────────────────────────────── */
+.atoll[data-edge="left"] {
+  padding: 10px 18px 14px 0;
+  align-items: flex-start;
+}
+
+.atoll[data-edge="right"] {
+  padding: 10px 0 14px 18px;
+  align-items: flex-end;
+}
+
+.atoll[data-edge="left"] .shell,
+.atoll[data-edge="right"] .shell {
+  width: auto;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  border-radius: 24px;
+  transition: border-radius 200ms var(--ease), box-shadow 180ms ease;
+}
+
+.atoll[data-edge="right"] .shell {
+  flex-direction: row-reverse;
+}
+
+.atoll[data-edge="left"][data-mode="busy"] .shell,
+.atoll[data-edge="right"][data-mode="busy"] .shell {
+  border-radius: 22px;
+}
+
+html[data-radius="square"] .atoll[data-edge="left"] .shell,
+html[data-radius="square"] .atoll[data-edge="right"] .shell,
+html[data-radius="square"] .atoll[data-edge="left"][data-mode="busy"] .shell,
+html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
+  border-radius: 7px;
+}
+
+/* ── 竖排：48px 轨道（顶部徽章 / 中部图标 / 底部收起）─────────── */
+.atoll[data-edge="left"] .bar,
+.atoll[data-edge="right"] .bar {
+  flex: 0 0 48px;
+  width: 48px;
+  height: auto;
+  align-self: stretch;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 8px 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: height 200ms var(--ease);
+}
+
+.atoll[data-edge="left"] .bar .seg,
+.atoll[data-edge="right"] .bar .seg {
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* 轨道构图：顶部徽章 → （自动留白）→ 中部图标组 → （自动留白）→ 底部收起键
+   只有一个 spring 节点，竖排里让它不占位，改用两个组的外边距自动居中 */
+.atoll[data-edge="left"] .bar .spring,
+.atoll[data-edge="right"] .bar .spring {
+  flex: 0 0 0;
+  min-height: 0;
+  width: 100%;
+  display: none;
+}
+
+.atoll[data-edge="left"] .bar #bar-left,
+.atoll[data-edge="right"] .bar #bar-left {
+  margin-top: auto;
+}
+
+.atoll[data-edge="left"] .bar #bar-right,
+.atoll[data-edge="right"] .bar #bar-right {
+  margin-bottom: auto;
+}
+
+.atoll[data-edge="left"] .bar .seg:empty,
+.atoll[data-edge="right"] .bar .seg:empty {
+  display: none;
+}
+
+/* 轨道上的条目：36×32 热区，图标居中 */
+.atoll[data-edge="left"] .bar .bi,
+.atoll[data-edge="right"] .bar .bi {
+  position: relative;
+  width: 36px;
+  height: auto;
+  min-height: 32px;
+  padding: 2px 0;
+  justify-content: center;
+  gap: 0;
+}
+
+.atoll[data-edge="left"] .bar .bi:has(.bi-ico),
+.atoll[data-edge="right"] .bar .bi:has(.bi-ico) {
+  padding: 2px 0;
+}
+
+.atoll[data-edge="left"] .bar .bi .txt,
+.atoll[data-edge="right"] .bar .bi .txt {
+  display: none;
+}
+
+/* 展开中的条目：右侧一条 2px 短指示条（而不是底部） */
+.atoll[data-edge="left"] .bar .bi.active::after,
+.atoll[data-edge="right"] .bar .bi[data-item="agents"].active::after {
+  display: none;
+}
+
+.bi.active::after {
+  left: 1px;
+  right: auto;
+  top: 50%;
+  bottom: auto;
+  width: 2px;
+  height: 12px;
+  transform: translateY(-50%);
+}
+
+/* 顶部徽章：只留第一枚环礁（豆包自己），其余收进 Agents 面板 */
+.atoll[data-edge="left"] .bar .agbs,
+.atoll[data-edge="right"] .bar .agbs {
+  flex-direction: column;
+  gap: 4px;
+}
+
+.atoll[data-edge="left"] .bar .agbs .agb:not(:first-child),
+.atoll[data-edge="right"] .bar .agbs .agb:not(:first-child) {
+  display: none;
+}
+
+.atoll[data-edge="left"] .bi[data-item="agents"],
+.atoll[data-edge="right"] .bi[data-item="agents"] {
+  flex-direction: column;
+  width: 100%;
+  padding: 3px 0;
+  gap: 4px;
+}
+
+.atoll[data-edge="left"] .bi[data-item="agents"] .agn,
+.atoll[data-edge="right"] .bi[data-item="agents"] .agn {
+  display: none;
+}
+
+/* 天气条目在轨道里变成「图标在上、温度在下」 */
+.atoll[data-edge="left"] .bar .wx,
+.atoll[data-edge="right"] .bar .wx {
+  flex-direction: column;
+  gap: 0;
+  line-height: 1;
+}
+
+.atoll[data-edge="left"] .bar .wx > img.wx-img,
+.atoll[data-edge="right"] .bar .wx > img.wx-img {
+  width: 18px;
+  height: 18px;
+}
+
+.atoll[data-edge="left"] .bar .wx > svg,
+.atoll[data-edge="right"] .bar .wx > svg {
+  width: 18px;
+  height: 18px;
+}
+
+.atoll[data-edge="left"] .bar .wx b,
+.atoll[data-edge="right"] .bar .wx b {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  margin-top: 1px;
+}
+
+.atoll[data-edge="left"] .bar .wx .wx-drop,
+.atoll[data-edge="right"] .bar .wx .wx-drop {
+  display: none;
+}
+
+.atoll[data-edge="left"] .bar .clock,
+.atoll[data-edge="right"] .bar .clock {
+  font-size: 12px;
+  letter-spacing: -0.02em;
+}
+
+/* 底部收起键：箭头本身就是朝上（向岛身收回），不再旋转 */
+.atoll[data-edge="left"] .collapse,
+.atoll[data-edge="right"] .collapse {
+  width: 32px;
+  height: 26px;
+  margin-top: 2px;
+}
+
+/* ── 竖排：抽屉从贴边侧向外水平展开 ──────────────────────────── */
+.atoll[data-edge="left"] .drawer,
+.atoll[data-edge="right"] .drawer {
+  height: auto;
+  width: 0;
+  align-self: stretch;
+  flex: 0 0 auto;
+  transition: width 220ms var(--ease), opacity 170ms ease;
+  will-change: width, opacity;
+}
+
+.atoll[data-edge="left"] .drawer-inner,
+.atoll[data-edge="right"] .drawer-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(-8px);
+  transition: transform 220ms var(--ease);
+}
+
+.atoll[data-edge="right"] .drawer-inner {
+  transform: translateX(8px);
+}
+
+.atoll[data-edge="left"][data-mode="busy"] .drawer-inner,
+.atoll[data-edge="right"][data-mode="busy"] .drawer-inner {
+  transform: translateX(0);
+}
+
+.atoll[data-edge="left"] .panel,
+.atoll[data-edge="right"] .panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 14px 24px;
+  overflow: hidden;
+}
+
+.atoll[data-edge="left"] .pbody,
+.atoll[data-edge="right"] .pbody {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+.atoll[data-edge="left"] .dots,
+.atoll[data-edge="right"] .dots {
+  bottom: 7px;
+}
+
+.atoll[data-edge="left"] .divider,
+.atoll[data-edge="right"] .divider {
+  margin: 0 10px;
+}
+
+/* 竖排里面板内容不能比轨道还宽 */
+.atoll[data-edge="left"] .panel,
+.atoll[data-edge="right"] .panel {
+  overflow-x: hidden;
+}
+
+.atoll[data-edge="left"] .pbody > *,
+.atoll[data-edge="right"] .pbody > * {
+  max-width: 100%;
+}
+
+/* 拖拽中：外壳给一点「被拎起」的反馈 */
+.atoll[data-dragging="1"] .shell {
+  box-shadow: var(--shell-highlight), var(--shadow-shell), 0 0 0 1.5px var(--ring-pin);
 }

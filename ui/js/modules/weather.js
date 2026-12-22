@@ -39,10 +39,12 @@
       const days = d.days || [];
 
       const temp = d.temp_c != null ? `${d.temp_c}°` : "--";
+      const aqi = d.aqi && d.aqi.aqi != null ? `空气 ${d.aqi.aqi}${d.aqi.category ? " " + d.aqi.category : ""}` : "";
       const line1 = [
         d.place || "",
         d.feels_c != null ? `体感 ${d.feels_c}°` : "",
         d.wind != null ? `风 ${d.wind} m/s` : "",
+        aqi,
       ]
         .filter(Boolean)
         .join(" · ");
