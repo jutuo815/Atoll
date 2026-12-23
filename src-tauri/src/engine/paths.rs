@@ -72,9 +72,16 @@ pub fn signals_dir() -> PathBuf {
     data_dir().join("signals")
 }
 
-/// 声明式 Agent 适配器目录：`%APPDATA%\atoll\adapters\*.json`（热加载、零代码适配任意新 Agent）
+/// 声明式 Agent 适配器目录（旧版）：`%APPDATA%\atoll\adapters\*.json`
+/// v3 起已迁移到 `agents_dir()`，这里只保留给一次性迁移读取。
 pub fn adapters_dir() -> PathBuf {
     data_dir().join("adapters")
+}
+
+/// 统一 Agent 注册表目录（v3 单一事实来源）：`%APPDATA%\atoll\agents\<id>.json`
+/// 内置模板**不落盘**、不自动上岛；只有这里的文件才算「用户已添加的 Agent」，删文件 = 彻底移除。
+pub fn agents_dir() -> PathBuf {
+    data_dir().join("agents")
 }
 
 /// 和风天气 Ed25519 私钥（只留本机；绝不发给前端）

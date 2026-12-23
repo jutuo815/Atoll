@@ -20,13 +20,14 @@ const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 pub const OAUTH_CACHE_TTL: Duration = Duration::from_secs(3 * 60);
 
 /// 走 API Key 查余额的 provider
-pub const KEY_PROVIDERS: [&str; 6] = [
+pub const KEY_PROVIDERS: [&str; 7] = [
     "openrouter",
     "deepseek",
     "siliconflow",
     "moonshot",
     "zhipu",
     "minimax",
+    "relay",
 ];
 /// 走内嵌登录窗收割会话的 provider
 pub const LOGIN_PROVIDERS: [&str; 5] = ["claude", "chatgpt", "cursor", "trae", "trae_cn"];
@@ -35,6 +36,8 @@ pub const LOGIN_PROVIDERS: [&str; 5] = ["claude", "chatgpt", "cursor", "trae", "
 struct Accounts {
     keys: HashMap<String, String>,
     login: HashMap<String, String>,
+    /// 通用 One-API / New-API 中转站 Base URL（provider = "relay"）
+    relay_base: String,
 }
 
 fn store() -> &'static Mutex<Accounts> {
@@ -80,6 +83,11 @@ fn load() -> Accounts {
                     }
                 }
             }
+            acc.relay_base = v
+                .pointer("/relay/base_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
         }
     }
     acc
@@ -103,7 +111,7 @@ fn persist(acc: &Accounts) {
     );
     let out = json!({ "keys": Value::Object(
         acc.keys.iter().map(|(k, v)| (k.clone(), Value::String(seal_secret(v)))).collect::<Map<String, Value>>()
-    ), "login": login });
+    ), "login": login, "relay": { "base_url": acc.relay_base } });
     let _ = std::fs::write(&path, out.to_string());
 }
 
@@ -249,6 +257,37 @@ pub fn disconnect(provider: &str) -> bool {
         cache_clear();
     }
     had
+}
+
+/// 读取 One-API / New-API 中转站 Base URL
+pub fn relay_base() -> Option<String> {
+    let b = store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .relay_base
+        .trim()
+        .to_string();
+    if b.is_empty() {
+        None
+    } else {
+        Some(b)
+    }
+}
+
+/// 保存 / 清除中转站 Base URL；必须以 http:// 或 https:// 开头（传空串清除）。
+pub fn set_relay_base(base: &str) -> Result<bool, String> {
+    let b = base.trim().trim_end_matches('/').to_string();
+    if !b.is_empty() && !(b.starts_with("http://") || b.starts_with("https://")) {
+        return Err("中转站地址需以 http:// 或 https:// 开头".into());
+    }
+    let mut acc = store().lock().unwrap_or_else(|e| e.into_inner());
+    let changed = acc.relay_base != b;
+    if changed {
+        acc.relay_base = b;
+        persist(&acc);
+        cache_clear();
+    }
+    Ok(changed)
 }
 
 pub fn has_key(provider: &str) -> bool {

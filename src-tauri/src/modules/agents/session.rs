@@ -61,6 +61,27 @@ pub fn format_session_text(rec: &SessionRecord) -> String {
     text
 }
 
+/// 细态 → 前端 8 细态（thinking / run / tool / compacting / wait / done / err / idle）。
+///
+/// 契约 §2.6：前端据此渲染文案，缺失时前端回退粗态；`tool` 态需要 tool_name 才有意义。
+pub fn fine_state_of(state: &str, has_tool: bool) -> &'static str {
+    match state {
+        "thinking" => "thinking",
+        "compacting" => "compacting",
+        "run" => {
+            if has_tool {
+                "tool"
+            } else {
+                "run"
+            }
+        }
+        "wait" | "wait_approval" | "wait_input" => "wait",
+        "done" => "done",
+        "err" => "err",
+        _ => "idle",
+    }
+}
+
 pub fn session_json_from_record(
     rec: &SessionRecord,
     acked: &HashSet<String>,
@@ -68,7 +89,14 @@ pub fn session_json_from_record(
 ) -> Value {
     let coarse = rec.coarse_state();
     let is_wait = coarse == "wait";
-    let is_acked = is_wait && !rec.need_id.is_empty() && acked.contains(&rec.need_id);
+    // 探针层（UIA / IO 流 / 标题）产生的等待没有 need_id，
+    // 但岛内「已处理」必须能稳定命中同一条，否则每次刷新都会重新弹审批卡。
+    let need_id = if rec.need_id.is_empty() && is_wait {
+        format!("probe:{}:{}", rec.app, rec.text.trim())
+    } else {
+        rec.need_id.clone()
+    };
+    let is_acked = is_wait && !need_id.is_empty() && acked.contains(&need_id);
     let needs_action = is_wait && !is_acked;
     let effective_state = if needs_action {
         if rec.approval_id.is_some() {
@@ -91,6 +119,7 @@ pub fn session_json_from_record(
         "project": rec.project,
         "branch": rec.branch,
         "state": effective_state,
+        "fine_state": fine_state_of(rec.state.as_str(), rec.tool_name.is_some()),
         "coarse": if needs_action { "wait" } else if coarse == "err" { "err" } else if coarse == "run" && is_up { "run" } else { "" },
         "activity": if is_acked { format!("{text} · 已处理") } else { text },
         "when": agent_probes::human_ago(rec.updated_at),
@@ -103,7 +132,7 @@ pub fn session_json_from_record(
         "subagent_count": rec.subagent_count,
         "pid": rec.pid,
         "source": rec.source,
-        "need_id": rec.need_id,
+        "need_id": need_id,
         "needs_action": needs_action,
         "acked": is_acked,
     })
@@ -117,6 +146,7 @@ pub fn session_json_from_probe(p: &ProbeSession, is_up: bool) -> Value {
         "project": p.project,
         "branch": p.branch,
         "state": if err { "err" } else if running { "run" } else { "idle" },
+        "fine_state": if err { "err" } else if running { fine_state_of("run", p.tool_name.is_some()) } else { "idle" },
         "coarse": if err { "err" } else if running { "run" } else { "" },
         "activity": p.activity,
         "when": p.when,

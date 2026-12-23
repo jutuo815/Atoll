@@ -90,21 +90,65 @@
     return url;
   }
 
-  /** 单个徽章内层（不含外层 span）：row = { app, letter, icon, state, needs_action, online, running } */
-  const agentSvg = (row) => {
+  /** 归一化首字：优先 row.letter，缺省取 app 首字符大写；再兜底 "?" */
+  const letterOf = (row) =>
+    (row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?";
+
+  /** 仅接受 #RRGGBB；旧数据 / 非法值 / 缺失一律返回 ""，回退旧配色，绝不让底色出现脏色 */
+  const brandOf = (row) => {
+    const c = row && row.brand_color;
+    return typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c : "";
+  };
+
+  /** 按品牌色亮度选白 / 深字：深底白字、浅底深字，避免对比度不足 */
+  const brandTextOn = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum > 0.6 ? "#1f2937" : "#ffffff";
+  };
+
+  /** .agb-core 内部内容（纯图标或首字）：独立导出供增量刷新原地替换，不经过外圈 ring */
+  const coreInner = (row) => {
     const icon = row && row.icon;
-    const letter = I.esc(
-      (row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?"
-    );
-    const core = icon
+    const letter = I.esc(letterOf(row));
+    const brand = brandOf(row);
+    // 无图标时用品牌色做首字徽章底色（替代死灰）；有图标时品牌色不参与渲染
+    return icon
       ? `<img class="agb-ico" src="${I.attrUrl(icon)}" alt="" draggable="false">`
-      : `<span class="agb-ch">${letter}</span>`;
+      : `<span class="agb-ch${brand ? " has-brand" : ""}"${
+          brand ? ` style="background:${brand};color:${brandTextOn(brand)}"` : ""
+        }>${letter}</span>`;
+  };
+
+  /** 单个徽章内层（不含外层 span）：row = { app, letter, icon, brand_color, state, needs_action, online, running, icon_rev } */
+  const agentSvg = (row) => {
     let tone = (row && row.state) || "";
     if (row && row.needs_action) tone = "wait";
     const off =
       row && (row.online === false || (row.online === undefined && row.running === false));
     const src = agentRingSrc(tone, off);
-    return `<span class="agb-core">${core}</span><img class="agb-ring" src="${src}" alt="" draggable="false">`;
+    return `<span class="agb-core">${coreInner(row)}</span><img class="agb-ring" src="${src}" alt="" draggable="false">`;
+  };
+
+  /** 徽章外层需要记录的热更新标记：iconRev（图标缓存版本）+ letter（当前首字）。
+      增量刷新据此判断 .agb-core 是否需要原地替换；这里绝不写 .agb-ring 相关属性。 */
+  const badgeAttrs = (row) => {
+    const rev = row && row.icon_rev != null ? String(row.icon_rev) : "";
+    return `data-icon-rev="${I.esc(rev)}" data-letter="${I.esc(letterOf(row))}"`;
+  };
+
+  const agentBadgeClass = (row) => {
+    const state = (row && row.state) || "";
+    const off =
+      row && (row.online === false || (row.online === undefined && row.running === false)) ? " off" : "";
+    return `badge agent${state ? " " + state : ""}${off}${row && row.icon ? " has-icon" : ""}`;
+  };
+
+  const agentBadge = (row) => {
+    return `<span class="${agentBadgeClass(row)}" ${badgeAttrs(row)}>${agentSvg(row)}</span>`;
   };
 
   const ICON = {
@@ -129,14 +173,6 @@
   const badge = (tint, icon, extra = "") =>
     `<span class="badge${extra ? ` ${extra}` : ""}">${icon}</span>`;
 
-  const agentBadge = (row) => {
-    const state = (row && row.state) || "";
-    const off =
-      row && (row.online === false || (row.online === undefined && row.running === false)) ? " off" : "";
-    const cls = `badge agent${state ? " " + state : ""}${off}${row && row.icon ? " has-icon" : ""}`;
-    return `<span class="${cls}">${agentSvg(row)}</span>`;
-  };
-
   /* ── 天气专用：高清 PNG 资产（ui/assets/weather/，透明底 256px）──────────────
    * 图标码与 weather.rs 一一对应：sun / partly / cloud / overcast / rain1..4 / snow / thunder / fog / ice */
   const W = (name) => `<img class="wx-img" src="assets/weather/${name}.png" alt="" draggable="false">`;
@@ -159,6 +195,10 @@
   I.wx = WX;
   I.badge = badge;
   I.agentBadge = agentBadge;
+  I.agentBadgeClass = agentBadgeClass;
+  I.agentBadgeAttrs = badgeAttrs;
+  I.agentLetter = letterOf;
+  I.agentCoreInner = coreInner;
   I.agentSvg = agentSvg;
   I.agentRingSrc = agentRingSrc;
 })(window.Atoll);

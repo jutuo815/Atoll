@@ -19,6 +19,8 @@ pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(st) = app.try_state::<AtollState>() {
         st.registry.stop_all();
     }
+    // Agent 状态机是 2 秒节流落盘的：退出前必须强制刷一次，否则最后 2 秒的会话与历史会丢
+    crate::modules::agent_store::flush_now();
     crate::engine::hotkey::unregister_all();
     app.exit(0);
 }
@@ -282,4 +284,10 @@ pub(crate) fn autostart_get() -> bool {
 #[cfg(not(windows))]
 pub(crate) fn autostart_set(_on: bool) -> Result<(), String> {
     Ok(())
+}
+
+/// 前端「关于」页读取真实版本号（构建时由 Cargo.toml 注入）
+#[tauri::command]
+pub fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
 }

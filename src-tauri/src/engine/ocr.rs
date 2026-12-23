@@ -3,6 +3,9 @@
 // 只在用户点「提取文字 / 翻译」或存图后后台跑一次；识别失败就把原因原样带回去，
 // 不假装认出来了。调用方负责在后台线程里调（IAsyncOperation::get 会阻塞等结果）。
 
+/// 缺语言包时返回给前端的可操作指引（OCR = 可选能力，提示要告诉用户怎么装）
+pub const MISSING_LANG_PACK: &str = "本机缺 OCR 语言包：打开 Windows 设置 → 时间和语言 → 语言和区域 → 中文(简体) → 语言选项 → 安装「光学字符识别」，装完重启 Atoll 即可识别中文；英文可从「English (United States)」添加同一项";
+
 /// 对一张本地图片（PNG / JPG 等 BitmapDecoder 认得的格式）做 OCR，返回按行拼好的文字。
 #[cfg(windows)]
 pub fn recognize_file(path: &std::path::Path) -> Result<String, String> {
@@ -54,7 +57,7 @@ pub fn recognize_file(path: &std::path::Path) -> Result<String, String> {
                     break;
                 }
             }
-            made.ok_or_else(|| "系统里没有安装可用的 OCR 语言包".to_string())?
+            made.ok_or_else(|| crate::engine::ocr::MISSING_LANG_PACK.to_string())?
         }
     };
 

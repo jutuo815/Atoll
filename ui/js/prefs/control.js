@@ -10,6 +10,7 @@
     agentsCfg = f.agentsCfg, t = f.t, esc = f.esc, toast = f.toast, savedMsg = f.savedMsg,
     isEn = f.isEn, readVal = f.readVal, validHotkey = f.validHotkey, savePatch = f.savePatch,
     loadWxQuota = f.loadWxQuota, loadQuotaProviders = f.loadQuotaProviders, loadAgentHooks = f.loadAgentHooks,
+    loadAgentRegistry = f.loadAgentRegistry,
     RND = f.renderers;
   const DEF_STASH = B.DEF_STASH;
 
@@ -23,6 +24,7 @@
   }
 
   function renderPage() {
+    if (B.agentActs) B.agentActs.stopAllDiagPolls();
     const r = RND;
     let html = "";
     if (S.page === "general") html = r.pageGeneral();
@@ -36,6 +38,7 @@
     else html = r.pageAbout();
     R.root.innerHTML = html;
     R.root.scrollTop = 0;
+    if (B.agentActs) B.agentActs.restartOpenDiagPolls();
   }
 
   function render() {
@@ -241,7 +244,15 @@
         search: { ...searchs(), hotkey: searchKey },
         stash: { ...DEF_STASH, ...stashc(), hotkey: stashKey },
       });
-      toast(isEn() ? "Hotkeys re-registered" : "热键已重新注册");
+      try {
+        S.hotkeys = (await I.invoke("hotkeys_status")) || S.hotkeys;
+      } catch (_) {}
+      const failed = ((S.hotkeys && S.hotkeys.items) || []).filter((h) => !h.ok);
+      if (failed.length) {
+        toast(`${isEn() ? "Some hotkeys failed to register: " : "部分热键注册失败："}${failed.map((h) => `${h.label} ${h.key}`).join("、")}`);
+      } else {
+        toast(isEn() ? "Hotkeys re-registered" : "热键已重新注册");
+      }
       return renderPage();
     }
     if (name === "stash-auto") {
@@ -262,7 +273,15 @@
       return renderPage();
     }
     if (name === "tr-route") {
-      await savePatch({ clip: { ...clips(), route: d.val === "zen" ? "zen" : "magpie" } });
+      const v = ["off", "compat", "zen", "magpie"].includes(d.val) ? d.val : "off";
+      await savePatch({ clip: { ...clips(), route: v } });
+      return renderPage();
+    }
+    if (name === "compat-key-save") {
+      const key = readVal("clipApiKey");
+      if (!key) return toast(isEn() ? "Empty — key unchanged" : "没填 key（不改）");
+      await savePatch({ clip: { ...clips(), api_key: key } });
+      toast(isEn() ? "API key saved" : "API Key 已保存");
       return renderPage();
     }
     if (name === "tr-to") {
@@ -270,8 +289,8 @@
       return renderPage();
     }
     if (name === "gw-base-save") {
-      const base = readVal("gwBase");
-      if (!/^https?:\/\/.+/i.test(base)) return toast(isEn() ? "Gateway URL must start with http:// or https://" : "网关地址要以 http:// 或 https:// 开头");
+      const base = readVal("gwBase").trim();
+      if (base && !/^https?:\/\/.+/i.test(base)) return toast(isEn() ? "Gateway URL must start with http:// or https://" : "网关地址要以 http:// 或 https:// 开头");
       await savePatch({ clip: { ...clips(), gw_base: base } });
       toast(isEn() ? "Gateway URL saved" : "网关地址已保存");
       return renderPage();
@@ -328,182 +347,15 @@
       return renderPage();
     }
 
-    /* ── Agent 接入管理 ── */
-    if (name === "agent-hooks-refresh") {
-      await loadAgentHooks();
-      return renderPage();
-    }
-    if (name === "agent-inline-approval") {
-      const a = agentsCfg();
-      await savePatch({ agents: { ...a, inline_approval: !a.inline_approval } });
-      I.invoke("refresh_module", { id: "agents" }).catch(() => {});
-      toast(!a.inline_approval ? "已开启岛内直接审批" : "已关闭岛内直接审批（回退终端确认）");
-      return renderPage();
-    }
-    if (name === "agent-sound-notify") {
-      const a = agentsCfg();
-      await savePatch({ agents: { ...a, sound_notify: !a.sound_notify } });
-      I.invoke("refresh_module", { id: "agents" }).catch(() => {});
-      toast(!a.sound_notify ? "已开启柔和提示音" : "已关闭提示音");
-      return renderPage();
-    }
-    if (name === "agent-hook-install") {
-      const msg = await I.invoke("agent_hook_install", { id: d.id });
-      toast(String(msg || "接入成功"));
-      await loadAgentHooks();
-      return renderPage();
-    }
-    if (name === "agent-hook-uninstall") {
-      const msg = await I.invoke("agent_hook_uninstall", { id: d.id });
-      toast(String(msg || "已卸载"));
-      await loadAgentHooks();
-      return renderPage();
-    }
-    if (name === "agent-hook-test") {
-      const msg = await I.invoke("agent_hook_test", { app: d.app || "Claude Code" });
-      toast(String(msg || "已发送测试信号"));
+    /* ── Agent 接入管理 / 实时探测仪 / UIA 差分动作已拆到 agents-actions.js（保持单文件 ≤ 700 行）── */
+    if (
+      B.agentActs &&
+      (await B.agentActs.try(name, d, { toast, agentsCfg, savePatch, loadAgentHooks, loadQuotaProviders, render, renderPage }))
+    )
       return;
-    }
-    if (name === "agent-copy-prompt") {
-      const prompt = await I.invoke("agent_integration_prompt");
-      try {
-        await I.invoke("clip_set_text", { text: String(prompt || "") });
-      } catch (_) {
-        if (navigator.clipboard) await navigator.clipboard.writeText(String(prompt || ""));
-      }
-      toast("已复制标准接入提示词，直接发给你的 Agent 即可");
-      return;
-    }
-    if (name === "agent-adapter-toggle") {
-      S.agentAdapters.formOpen = !S.agentAdapters.formOpen;
-      S.agentAdapters.advOpen = false;
-      S.agentAdapters.testMsg = "";
-      if (S.agentAdapters.formOpen) {
-        try {
-          S.agentAdapters.running = (await I.invoke("agent_running_apps")) || [];
-        } catch (_) {}
-      }
-      return renderPage();
-    }
-    if (name === "agent-adapter-adv") {
-      S.agentAdapters.form = {
-        app: readVal("agApp") || S.agentAdapters.form.app,
-        process: readVal("agProc") || S.agentAdapters.form.process,
-        busy: readVal("agBusy") || S.agentAdapters.form.busy,
-        wait: readVal("agWait") || S.agentAdapters.form.wait,
-        watch: readVal("agWatch") || S.agentAdapters.form.watch,
-      };
-      S.agentAdapters.advOpen = !S.agentAdapters.advOpen;
-      return renderPage();
-    }
-    if (name === "goto-agents-page") {
-      S.page = "agents";
-      await loadAgentHooks();
-      return render();
-    }
-    if (name === "agent-add-discovered") {
-      const msg = await I.invoke("agent_add_discovered", { id: d.id });
-      toast(String(msg || "已添加"));
-      await loadAgentHooks();
-      await loadQuotaProviders();
-      return renderPage();
-    }
-    if (name === "agent-managed-remove") {
-      const msg = await I.invoke("agent_remove", { id: d.id || "", app: d.app || "" });
-      toast(String(msg || "已移除"));
-      await loadAgentHooks();
-      await loadQuotaProviders();
-      return renderPage();
-    }
-    if (name === "agent-managed-edit") {
-      const found = (S.agentHooks.added || []).find((x) => x.app === d.app && x.spec);
-      if (found && found.spec) {
-        const sp = found.spec;
-        S.agentAdapters.form = {
-          app: sp.app || "",
-          process: sp.process || "",
-          busy: ((sp.uia && sp.uia.busy_buttons) || []).join(","),
-          wait: ((sp.uia && sp.uia.wait_buttons) || []).join(","),
-          watch: ((sp.watch && sp.watch.paths) || []).join(","),
-        };
-        S.agentAdapters.formOpen = true;
-        S.agentAdapters.advOpen = true;
-        S.agentAdapters.testMsg = "";
-        return renderPage();
-      }
-      return;
-    }
-    if (name === "agent-managed-test") {
-      if (d.kind === "adapter") {
-        const found = (S.agentHooks.added || []).find((x) => x.app === d.app && x.spec);
-        if (found && found.spec) {
-          const res = await I.invoke("agent_adapter_test", { spec: found.spec });
-          toast(`${d.app}：${res}`);
-          return;
-        }
-      }
-      const msg = await I.invoke("agent_hook_test", { app: d.app || "Claude Code" });
-      toast(String(msg || "已发送测试信号"));
-      return;
-    }
-    if (name === "agent-adapter-test-form") {
-      const spec = RND.buildAdapterSpecFromForm();
-      S.agentAdapters.form = {
-        app: readVal("agApp") || S.agentAdapters.form.app,
-        process: readVal("agProc") || S.agentAdapters.form.process,
-        busy: readVal("agBusy") || S.agentAdapters.form.busy,
-        wait: readVal("agWait") || S.agentAdapters.form.wait,
-        watch: readVal("agWatch") || S.agentAdapters.form.watch,
-      };
-      S.agentAdapters.testMsg = String(await I.invoke("agent_adapter_test", { spec }));
-      return renderPage();
-    }
-    if (name === "agent-adapter-save") {
-      const spec = RND.buildAdapterSpecFromForm();
-      const msg = await I.invoke("agent_adapter_save", { spec });
-      toast(String(msg || "已保存"));
-      S.agentAdapters.formOpen = false;
-      S.agentAdapters.advOpen = false;
-      S.agentAdapters.testMsg = "";
-      S.agentAdapters.form = {
-        app: "",
-        process: "",
-        busy: "停止,停止生成,停止回答,Stop,取消生成",
-        wait: "继续生成,确认,允许",
-        watch: "",
-      };
-      await loadAgentHooks();
-      return renderPage();
-    }
 
-    /* ── 额度接入：API Key 保存 / 清除、账号连接 / 完成连接 / 断开 ── */
-    if (name === "quota-key-save") {
-      const key = readVal(`qk-${d.provider}`);
-      if (!key) return toast(t("set.quota.key_empty"));
-      await I.invoke("quota_set_key", { provider: d.provider, key });
-      toast(t("set.quota.key_saved"));
-      return quotaSync();
-    }
-    if (name === "quota-key-clear") {
-      await I.invoke("quota_set_key", { provider: d.provider, key: "" });
-      toast(t("set.quota.key_cleared"));
-      return quotaSync();
-    }
-    if (name === "quota-connect") {
-      await I.invoke("quota_connect", { app: d.app });
-      toast(t("set.quota.opened"));
-      return quotaSync();
-    }
-    if (name === "quota-finish") {
-      await I.invoke("quota_finish_connect", { app: d.app });
-      toast(t("set.quota.connected_done"));
-      return quotaSync();
-    }
-    if (name === "quota-disconnect") {
-      await I.invoke("quota_disconnect", { provider: d.provider });
-      toast(t("set.quota.disconnected"));
-      return quotaSync();
-    }
+    /* ── 额度 / 网络动作已拆到 quota-actions.js（保持单文件 ≤ 700 行）── */
+    if (B.quotaActs && (await B.quotaActs.try(name, d, { toast, t, isEn, readVal, savePatch, renderPage, quotaSync, agentsCfg, cfg }))) return;
   }
 
   /** 输入框 / 下拉：change 时落盘（文本输入回车触发 change，失焦也触发） */
@@ -550,6 +402,26 @@
       }
       return;
     }
+    if (key === "proxy-url") {
+      const u = String(val || "").trim();
+      if (u && !/^(https?|socks5?):\/\/.+/i.test(u)) return toast(isEn() ? "Proxy must start with http:// or https://" : "代理地址需以 http:// 或 https:// 开头");
+      await savePatch({ proxy_url: u });
+      S.netProbe = null;
+      I.invoke("refresh_module", { id: "quota" }).catch(() => {});
+      return toast(savedMsg());
+    }
+    if (key === "relay-base") {
+      const u = String(val || "").trim();
+      if (u && !/^https?:\/\/.+/i.test(u)) return toast(isEn() ? "Base URL must start with http:// or https://" : "中转站地址需以 http:// 或 https:// 开头");
+      try {
+        await I.invoke("quota_set_relay_base", { base: u });
+      } catch (err) {
+        return toast(String(err && err.message ? err.message : err));
+      }
+      await loadQuotaProviders();
+      renderPage();
+      return toast(savedMsg());
+    }
     if (key === "zen-model") {
       await savePatch({ clip: { ...clips(), zen_model: String(val || "").trim() } });
       return;
@@ -589,6 +461,14 @@
     } catch (_) {
       S.cfgPath = "";
     }
+    try {
+      S.appVersion = (await I.invoke("app_version")) || "";
+    } catch (_) {
+      S.appVersion = "";
+    }
+    try {
+      S.hotkeys = (await I.invoke("hotkeys_status")) || S.hotkeys;
+    } catch (_) {}
     try {
       S.keyStatus = (await I.invoke("qweather_key_status")) || S.keyStatus;
     } catch (_) {}

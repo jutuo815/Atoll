@@ -434,3 +434,8 @@
   font-weight: 600;
   color: var(--t1);
 }
+
+/* Quota v3.1：运行中亮标 / 取数失败透传 */
+.q-run { display:inline-block; font-size:10px; line-height:1; padding:2px 5px; border-radius:6px; margin-left:4px; color:var(--st-ok, #1a7f37); background:rgba(46,160,67,.14); border:1px solid rgba(46,160,67,.35); }
+.q-err { display:inline-block; font-size:10px; line-height:1; padding:2px 5px; border-radius:6px; margin-left:4px; color:var(--st-err, #e0433a); background:rgba(224,67,58,.12); border:1px solid rgba(224,67,58,.35); }
+.q-err-line { margin-top:4px; font-size:11px; line-height:1.45; color:var(--st-err, #e0433a); opacity:.92; word-break:break-all; }

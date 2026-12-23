@@ -7,9 +7,14 @@
 // （ui/prefs.html + prefs.js），岛的长条/面板里不再有这一页，也不再为它每 3s 读一次 config.json。
 
 pub mod agent_adapters;
+pub mod agent_cli;
 pub mod agent_install;
+pub mod agent_io;
 pub mod agent_probes;
+pub mod agent_registry;
 pub mod agent_store;
+pub mod agent_uia;
+pub mod agent_webbridge;
 pub mod agentbridge;
 pub mod agents;
 pub mod bus;
@@ -32,14 +37,20 @@ use crate::engine::module::Module;
 pub type CfgHandle = Arc<Mutex<Config>>;
 
 pub fn build(cfg: CfgHandle) -> Vec<Arc<dyn Module>> {
-    vec![
+    let mut list: Vec<Arc<dyn Module>> = vec![
         Arc::from(calendar::module()),
         Arc::from(agents::module(cfg.clone())),
         Arc::from(quota::module(cfg.clone())),
         Arc::from(weather::module(cfg.clone())),
         Arc::from(search::module()),
         Arc::from(clipboard::module(cfg.clone())),
-        Arc::from(clip::module(cfg)),
-        Arc::from(demo::module()),
-    ]
+        Arc::from(clip::module(cfg.clone())),
+    ];
+    // 示例模块（demo）只在 debug 构建或显式 ATOLL_ENABLE_DEMO=1 时注册，正式安装包默认不带
+    let demo_enabled = cfg!(debug_assertions)
+        || std::env::var("ATOLL_ENABLE_DEMO").map(|v| v == "1").unwrap_or(false);
+    if demo_enabled {
+        list.push(Arc::from(demo::module()));
+    }
+    list
 }

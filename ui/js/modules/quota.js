@@ -165,7 +165,12 @@
 
   function cardHead(r, paceTag, expandable, isOpen) {
     const plan = r.plan ? `<span class="q-plan">${I.esc(r.plan)}</span>` : "";
-    const stale = r.freshness === "stale" ? `<span class="q-stale" title="接口限流或离线，显示缓存快照">缓存</span>` : "";
+    const run = r.running ? `<span class="q-run" title="正在运行">运行中</span>` : "";
+    const staleTitle = r.error_hint ? `接口失败，显示缓存快照：${r.error_hint}` : "接口限流或离线，显示缓存快照";
+    const stale = r.freshness === "stale" ? `<span class="q-stale" title="${I.esc(staleTitle)}">缓存</span>` : "";
+    const errBadge = r.error_kind && r.freshness !== "stale"
+      ? `<span class="q-err" title="${I.esc(r.error || "")}">取数失败</span>`
+      : "";
     const src = r.source ? `<span class="q-src">${I.esc(r.source)}</span>` : "";
     const conn = r.can_connect
       ? `<button class="q-conn-btn" data-open-quota-prefs="1" title="在设置中连接官方账号或 API Key">连官方</button>`
@@ -175,8 +180,14 @@
       : "";
     return `<div class="q-stats-head">
       <span class="q-name">${I.esc(r.name || "")}</span>
-      ${plan}${paceTag || ""}${stale}${conn}${src}${chev}
+      ${plan}${run}${paceTag || ""}${stale}${errBadge}${conn}${src}${chev}
     </div>`;
+  }
+
+  function errorLine(r) {
+    if (!r || !r.error_hint) return "";
+    const raw = r.error ? ` · ${r.error}` : "";
+    return `<div class="q-err-line" title="${I.esc((r.error || "") + raw)}">⚠ ${I.esc(r.error_hint)}</div>`;
   }
 
   function percentRow(r) {
@@ -207,7 +218,7 @@
       return `<div class="q-row q-dual${isOpen ? " is-open" : ""}">
         ${cardHead(r, "", expandable, isOpen)}
         <div class="q-grp-list">${blocks}</div>
-        ${subLine}${drawer}
+        ${subLine}${errorLine(r)}${drawer}
       </div>`;
     }
 
@@ -220,7 +231,7 @@
       return `<div class="q-row q-dual${isOpen ? " is-open" : ""}">
         ${cardHead(r, paceTag, expandable, isOpen)}
         <div class="q-win-list">${bars}</div>
-        ${subLine}${drawer}
+        ${subLine}${errorLine(r)}${drawer}
       </div>`;
     }
 
@@ -239,7 +250,7 @@
         <span class="pct ${lvl}">${pct}%</span>
         ${reset}
       </div>
-      ${noteLine}${drawer}
+      ${noteLine}${errorLine(r)}${drawer}
     </div>`;
   }
 
@@ -260,7 +271,7 @@
     return `<div class="q-row q-stats${isOpen ? " is-open" : ""}">
       ${cardHead(r, "", expandable, isOpen)}
       ${cards ? `<div class="q-stats-grid">${cards}</div>` : ""}
-      ${drawer}
+      ${errorLine(r)}${drawer}
     </div>`;
   }
 
@@ -268,6 +279,7 @@
     return `<div class="q-row q-none">
       <span class="q-name">${I.esc(r.name || "")}</span>
       <span class="q-note" title="${I.esc(r.note || "")}">${I.esc(r.note || "")}</span>
+      ${r.error_hint ? `<span class="q-err" title="${I.esc(r.error || "")}">取数失败</span>` : ""}
     </div>`;
   }
 
@@ -292,6 +304,10 @@
       }
 
       const headParts = [`在岛 ${active.length} 个`];
+      const runningCount = Number(sum.running_count);
+      if (runningCount > 0 && runningCount < active.length) {
+        headParts.push(`运行中 ${runningCount}`);
+      }
       if (sum.today_tokens > 0) {
         headParts.push(`今日 ${fmtTokens(sum.today_tokens)} 词元`);
       }

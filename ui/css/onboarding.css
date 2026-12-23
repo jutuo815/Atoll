@@ -71,3 +71,22 @@ select option { background: var(--ob-option-bg); color: var(--ob-t1); }
               font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
 .ob-primary:hover { background: var(--ob-accent-hover); }
 .ob-primary:disabled { opacity: 0.55; cursor: default; }
+/* 引导页：城市搜索 + 热键自检 + 可勾选 Agent */
+.ob-city-in { flex:1 1 auto; min-width:200px; padding:7px 10px; border-radius:9px; border:1px solid var(--line, rgba(127,127,127,.3)); background:var(--bg-in, transparent); color:inherit; font-size:13px; outline:none; }
+.ob-city-in:focus { border-color:var(--acc, #4c8dff); }
+.ob-cities { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; max-height:84px; overflow:auto; }
+.ob-city { border:1px solid var(--line, rgba(127,127,127,.3)); background:transparent; color:inherit; border-radius:8px; padding:4px 9px; font-size:12px; cursor:pointer; }
+.ob-city small { opacity:.6; margin-left:4px; font-size:10px; }
+.ob-city.on { border-color:var(--acc, #4c8dff); color:var(--acc, #4c8dff); background:rgba(76,141,255,.1); }
+.ob-city-empty { font-size:12px; opacity:.65; }
+label.ob-ag { cursor:pointer; }
+label.ob-ag input { display:none; }
+label.ob-ag:not(:has(input:checked)) { opacity:.45; }
+.ob-hotkeys { display:flex; flex-wrap:wrap; gap:6px 12px; margin-top:8px; }
+.ob-hk { display:inline-flex; align-items:center; gap:5px; font-size:12px; padding:2px 8px; border-radius:8px; border:1px solid var(--line, rgba(127,127,127,.3)); }
+.ob-hk kbd { font-family:inherit; font-size:11px; padding:1px 5px; border-radius:4px; background:rgba(127,127,127,.16); }
+.ob-hk.ok b::before { content:"✓ "; color:#2ea043; }
+.ob-hk.bad b::before { content:"✕ "; color:#e0433a; }
+.ob-hk small { font-size:11px; opacity:.8; }
+.ob-hk-bad { color:#e0433a; }
+.ob-hk-warn { color:#d29922; }

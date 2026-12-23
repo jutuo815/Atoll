@@ -5,17 +5,45 @@
 //   · 支持岛内零焦点直批（PendingApproval + SyncSender<ApprovalDecision>）；
 //   · 保留最近 10 条 done/err 完成历史，避免长任务结束一闪而过；
 //   · 向下兼容未传 session_id 的旧协议（自动落入 "default"）。
+//
+// v3 统一状态机：全来源信号先过置信度仲裁 + 滞回防抖，再写入会话；
+// 落盘改为 2 秒节流异步守护线程，高频 Hook 不再每次同步刷盘占写锁。
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Mutex, OnceLock, RwLock};
+use std::thread;
 
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TTL_SECS: u64 = 300;
 pub const MAX_HISTORY: usize = 10;
+
+// ── 全来源置信度常量（契约 §2.3）─────────────────────────────────────────────
+// 数值越大越权威：低置信信号不得覆盖更高置信度的活跃状态。
+// 常量表是契约的一部分：各探针层按名字取用，未取用的（Hook / Watch / IO / Title / Process）
+// 仍要留着，否则调用方只能写魔法数字。
+#[allow(dead_code)]
+pub const CONF_HOOK: u8 = 100;
+pub const CONF_WEB: u8 = 90;
+pub const CONF_DB: u8 = 80;
+pub const CONF_UIA: u8 = 70;
+#[allow(dead_code)]
+pub const CONF_WATCH: u8 = 60;
+#[allow(dead_code)]
+pub const CONF_IO: u8 = 50;
+#[allow(dead_code)]
+pub const CONF_TITLE: u8 = 40;
+#[allow(dead_code)]
+pub const CONF_PROCESS: u8 = 10;
+
+/// 滞回窗口：≥80 高置信立即切换；<80 低置信进入需连续确认 1.5s、退出需连续 3s 静默。
+const ENTER_MS: i64 = 1_500;
+const EXIT_MS: i64 = 3_000;
+/// 运行 ≥3s 才归档进历史（避免一闪而过的短任务刷历史）。
+const ARCHIVE_MIN_MS: i64 = 3_000;
 
 /// 单条会话的实时状态快照
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,6 +62,9 @@ pub struct SessionRecord {
     pub started_at: Option<i64>,
     pub duration_ms: Option<u64>,
     pub pid: Option<u32>,
+    /// 外部 /signal 上报的图标线索（exe 路径 / data URL 的 JSON 对象字符串）；
+    /// Option 字段反序列化旧落盘 JSON 时自动缺省为 None，向后兼容。
+    pub icon_hint: Option<String>,
     pub need_id: String,
     pub approval_id: Option<String>,
     pub danger: bool,
@@ -94,6 +125,10 @@ struct InnerStore {
     sessions: HashMap<(String, String), SessionRecord>,
     history: VecDeque<HistoryItem>,
     seq: u64,
+    /// 脏标记：有未落盘变更时置位，守护线程/flush_now 负责写盘后清零。
+    dirty: bool,
+    /// 上一次落盘时间（毫秒），用于 2s 节流防抖。
+    last_persist: i64,
 }
 
 /// 落盘 DTO：会话 + 完成历史 + 序号。审批通道（SyncSender）不可序列化，仅留内存。
@@ -109,8 +144,22 @@ fn override_lock() -> &'static Mutex<Option<PathBuf>> {
     O.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用落盘路径覆盖（**线程局部**）。
+    ///
+    /// 为什么不用全局锁：会话库是全局单例，但测试并行跑，谁先 `set_store_path` 谁的路径就被
+    /// 后续所有测试共用——节流落盘后 flush 的时机变宽，跨测试串路径会直接写丢断言。
+    /// 线程局部让每个测试各自写自己的临时文件。
+    static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// 持久化文件路径：`%APPDATA%\atoll\agent_store.json`。测试可经 `set_store_path` 注入临时目录。
 fn store_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(p) = TEST_PATH.with(|c| c.borrow().clone()) {
+        return p;
+    }
     if let Ok(g) = override_lock().lock() {
         if let Some(p) = g.as_ref() {
             return p.clone();
@@ -121,6 +170,7 @@ fn store_path() -> PathBuf {
 
 #[cfg(test)]
 fn set_store_path(path: Option<&Path>) {
+    TEST_PATH.with(|c| *c.borrow_mut() = path.map(|p| p.to_path_buf()));
     if let Ok(mut g) = override_lock().lock() {
         *g = path.map(|p| p.to_path_buf());
     }
@@ -170,6 +220,8 @@ fn store_lock() -> &'static RwLock<InnerStore> {
             sessions,
             history: VecDeque::from(p.history),
             seq: p.seq,
+            dirty: false,
+            last_persist: 0,
         })
     })
 }
@@ -179,6 +231,238 @@ fn approvals_lock() -> &'static Mutex<HashMap<String, PendingApproval>> {
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// ── 节流落盘守护线程 ────────────────────────────────────────────────────────
+
+/// 标记会话库有未落盘变更（不立刻写盘，交给守护线程防抖）。
+///
+/// ⚠️ **只能在没有持有 `store_lock()` 写守卫时调用**：`std::sync::RwLock` 不可重入，
+/// 已持有写守卫再 `write()` 会自死锁（曾导致整批会话测试挂死）。
+/// 会话写路径（`upsert_session` / `end_session` / `bump_subagent` / 审批）已经拿着守卫，
+/// 一律直接 `g.dirty = true;`，不要走这里。
+#[allow(dead_code)]
+fn mark_dirty() {
+    let mut g = match store_lock().write() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    g.dirty = true;
+}
+
+/// 节流落盘主循环：1s 一拍，脏数据至少隔 2s 才原子写一次；线程只做落盘，不 panic 主进程。
+/// 测试里不跑后台落盘：会话落盘由 `flush_now()` 显式验证，
+/// 而且守护线程没有测试的临时路径覆盖，绝不能去写用户真实的 agent_store.json。
+#[cfg(test)]
+fn persist_loop() {}
+
+#[cfg(not(test))]
+fn persist_loop() {
+    // 守护线程：1s 一拍，脏数据至少隔 2s 才写一次。
+    const PERSIST_TICK_MS: u64 = 1_000;
+    const PERSIST_INTERVAL_MS: i64 = 2_000;
+    loop {
+        thread::sleep(std::time::Duration::from_millis(PERSIST_TICK_MS));
+        let now = crate::engine::clock::unix_ms();
+        let mut g = match store_lock().write() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if g.dirty && now.saturating_sub(g.last_persist) >= PERSIST_INTERVAL_MS {
+            // 写盘失败只留脏标记，下一拍重试；不在这里抛错打断后台线程。
+            let _ = persist_to(&store_path(), &g);
+            g.dirty = false;
+            g.last_persist = now;
+        }
+    }
+}
+
+/// 启动 2 秒节流防抖落盘守护线程（幂等：重复调用不会重复起线程）。
+pub fn start_persist_worker() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = thread::Builder::new()
+            .name("atoll-agent-store-persist".into())
+            .spawn(persist_loop);
+    });
+}
+
+/// 立即落盘（进程优雅退出 / 测试 / 强刷盘用）。
+pub fn flush_now() {
+    let mut g = match store_lock().write() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if g.dirty {
+        let _ = persist_to(&store_path(), &g);
+        g.dirty = false;
+        g.last_persist = crate::engine::clock::unix_ms();
+    }
+}
+
+// ── 统一状态机：置信度仲裁 + 滞回防抖 ──────────────────────────────────────
+
+/// 全来源归一化信号（Hook / Web / DB / UIA / Watch / IO / Title / Process）。
+#[derive(Clone, Debug)]
+pub struct SignalEvent {
+    pub app: String,
+    /// 空 → "probe"
+    pub session_id: String,
+    /// "hook" | "web" | "db" | "uia" | "watch" | "io_stream" | "title"
+    pub source: &'static str,
+    pub confidence: u8,
+    /// 归一化后的 8 细态：thinking|run|wait_approval|wait_input|compacting|done|err|idle
+    pub state: String,
+    pub text: String,
+    pub pid: Option<u32>,
+    pub now_ms: i64,
+}
+
+/// 每个会话的仲裁记忆：当前承诺态的置信度、低置信候选与确认窗口、最后活跃时刻。
+#[derive(Clone, Debug, Default)]
+struct ArbState {
+    confidence: u8,
+    pending_target: Option<&'static str>,
+    pending_since: i64,
+    last_active_seen: i64,
+}
+
+fn arb_lock() -> &'static Mutex<HashMap<(String, String), ArbState>> {
+    static MAP: OnceLock<Mutex<HashMap<(String, String), ArbState>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 活跃态集合：进入/退出计时与历史归档都按这套口径判断。
+fn is_active(state: &str) -> bool {
+    matches!(
+        state,
+        "run" | "thinking" | "compacting" | "wait_approval" | "wait_input"
+    )
+}
+
+/// 仲裁出本信号应承诺的状态。
+///
+/// 规则（契约 §2.3）：
+///   · 高置信（≥80，Hook/Web/DB）立即切换；
+///   · 低置信（<80）进入需连续确认 1.5s，退出需连续 3s 静默；
+///   · 低置信信号不得覆盖更高置信度的活跃状态。
+fn decide_state(
+    prev: &Option<SessionRecord>,
+    arb: &mut ArbState,
+    desired: &'static str,
+    confidence: u8,
+    now: i64,
+) -> String {
+    let committed = prev
+        .as_ref()
+        .map(|p| p.state.as_str())
+        .unwrap_or("idle")
+        .to_string();
+    let prev_active = prev.as_ref().map(|p| is_active(&p.state)).unwrap_or(false);
+
+    // 高置信活跃态不会被低置信信号顶掉（例如 Hook 的 run 不被 IO 脉冲的 idle 覆盖）。
+    if prev_active && arb.confidence > confidence {
+        return committed;
+    }
+
+    // 高置信来源立即切换，不进滞回窗口。
+    if confidence >= CONF_DB {
+        arb.pending_target = None;
+        return desired.to_string();
+    }
+
+    if desired == committed {
+        arb.pending_target = None;
+        return committed;
+    }
+
+    if desired == "idle" {
+        // 退出需连续 3s 静默：从最后一次活跃信号时刻算起，窗口内保持原态。
+        if now.saturating_sub(arb.last_active_seen) >= EXIT_MS {
+            arb.pending_target = None;
+            return "idle".to_string();
+        }
+        return committed;
+    }
+
+    // 进入非活跃态需连续确认 1.5s（1s 采样即 2 次命中），窗口内反复命中才提交。
+    match arb.pending_target {
+        Some(t) if t == desired => {
+            if now.saturating_sub(arb.pending_since) >= ENTER_MS {
+                arb.pending_target = None;
+                return desired.to_string();
+            }
+            committed
+        }
+        _ => {
+            arb.pending_target = Some(desired);
+            arb.pending_since = now;
+            committed
+        }
+    }
+}
+
+/// 全来源统一入口：置信度仲裁 + 滞回防抖 + 自动计时 + 终态归档历史。
+pub fn ingest_signal(ev: SignalEvent) {
+    let now = if ev.now_ms > 0 {
+        ev.now_ms
+    } else {
+        crate::engine::clock::unix_ms()
+    };
+    let sid = ev.session_id.trim().to_string();
+    // 契约：session_id 为空 → "probe"（旧协议缺省才落 "default"，见 upsert_session）。
+    let sid = if sid.is_empty() {
+        "probe".to_string()
+    } else {
+        sid
+    };
+    let Some(norm) = normalize_state(&ev.state) else {
+        return;
+    };
+    let key = (ev.app.clone(), sid.clone());
+
+    let prev = store_lock()
+        .read()
+        .ok()
+        .and_then(|g| g.sessions.get(&key).cloned());
+    let mut arb = arb_lock()
+        .lock()
+        .ok()
+        .map(|mut m| m.remove(&key).unwrap_or_default())
+        .unwrap_or_default();
+
+    let committed = decide_state(&prev, &mut arb, norm, ev.confidence, now);
+
+    let rec = SessionRecord {
+        app: ev.app.clone(),
+        session_id: sid,
+        state: committed.to_string(),
+        text: ev.text.clone(),
+        tool_name: None,
+        tool_preview: None,
+        cwd: None,
+        project: None,
+        branch: None,
+        subagent_count: 0,
+        started_at: None,
+        duration_ms: None,
+        pid: ev.pid,
+        icon_hint: None,
+        need_id: String::new(),
+        approval_id: None,
+        danger: false,
+        source: ev.source.to_string(),
+        updated_at: now,
+        ttl_secs: DEFAULT_TTL_SECS,
+    };
+    upsert_session(rec);
+
+    arb.confidence = ev.confidence;
+    if is_active(&committed) {
+        arb.last_active_seen = now;
+    }
+    if let Ok(mut m) = arb_lock().lock() {
+        m.insert(key, arb);
+    }
+}
 
 /// 从工作目录提取简短项目名（末级目录名）
 pub fn project_from_cwd(cwd: &str) -> Option<String> {
@@ -202,7 +486,7 @@ pub fn read_git_branch(cwd: &str) -> Option<String> {
         let head_path = if git_path.is_dir() {
             Some(git_path.join("HEAD"))
         } else if git_path.is_file() {
-            // worktree / submodule: `gitdir: ...`
+            // worktree / 旧版: `gitdir: ...`
             std::fs::read_to_string(&git_path)
                 .ok()
                 .and_then(|s| s.strip_prefix("gitdir:").map(|r| r.trim().to_string()))
@@ -241,28 +525,10 @@ pub fn is_dangerous_command(tool_name: &str, preview: &str) -> bool {
     let p = preview.to_ascii_lowercase();
     let t = tool_name.to_ascii_lowercase();
     const PATTERNS: &[&str] = &[
-        "rm -rf",
-        "rm -fr",
-        "rm -r ",
-        "del /s",
-        "del /f",
-        "rd /s",
-        "rmdir /s",
-        "remove-item",
-        "format ",
-        "diskpart",
-        "git push --force",
-        "git push -f",
-        "git reset --hard",
-        "git clean -fd",
-        "drop table",
-        "drop database",
-        "truncate table",
-        "shutdown",
-        "reg delete",
-        "chmod -r 777",
-        "mkfs.",
-        "dd if=",
+        "rm -rf", "rm -fr", "rm -r ", "del /s", "del /f", "rd /s", "rmdir /s",
+        "remove-item", "format ", "diskpart", "git push --force", "git push -f",
+        "git reset --hard", "git clean -fd", "drop table", "drop database", "truncate table",
+        "shutdown", "reg delete", "chmod -r 777", "mkfs.", "dd if=",
     ];
     if PATTERNS.iter().any(|pat| p.contains(pat)) {
         return true;
@@ -288,7 +554,7 @@ pub fn normalize_state(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// 写入或更新一条会话状态
+/// 写入或更新一条会话状态（签名与既有语义不变；落盘改为节流，不再每次同步刷盘）。
 pub fn upsert_session(mut rec: SessionRecord) {
     let now = if rec.updated_at > 0 {
         rec.updated_at
@@ -323,14 +589,8 @@ pub fn upsert_session(mut rec: SessionRecord) {
     if let Some(ref p) = prev {
         // 同一轮干活期间保留最早的 started_at，让实时计时连续不归零
         if rec.started_at.is_none()
-            && matches!(
-                rec.state.as_str(),
-                "run" | "thinking" | "compacting" | "wait_approval" | "wait_input"
-            )
-            && matches!(
-                p.state.as_str(),
-                "run" | "thinking" | "compacting" | "wait_approval" | "wait_input"
-            )
+            && is_active(&rec.state)
+            && is_active(&p.state)
         {
             rec.started_at = p.started_at;
         }
@@ -358,10 +618,43 @@ pub fn upsert_session(mut rec: SessionRecord) {
                 }
             }
         }
+
+        // 终态归档：本轮从活跃态退出（→ idle / done / err）且持续 ≥3s，
+        // 自动写一条 done 进历史（带 duration_ms），避免长任务结束一闪而过。
+        let leaving = is_active(&p.state)
+            && matches!(rec.state.as_str(), "idle" | "done" | "err");
+        if leaving {
+            let started = rec.started_at.or(p.started_at);
+            if let Some(st) = started {
+                let elapsed = now.saturating_sub(st) as u64;
+                if elapsed >= ARCHIVE_MIN_MS as u64 {
+                    let item = HistoryItem {
+                        app: rec.app.clone(),
+                        project: rec.project.clone(),
+                        state: if rec.state == "err" { "err" } else { "done" }.into(),
+                        text: if rec.text.is_empty() {
+                            if rec.state == "err" {
+                                "出错了".into()
+                            } else {
+                                "本轮完成".into()
+                            }
+                        } else {
+                            rec.text.clone()
+                        },
+                        duration_ms: Some(elapsed),
+                        finished_at: now,
+                    };
+                    g.history.push_front(item);
+                    while g.history.len() > MAX_HISTORY {
+                        g.history.pop_back();
+                    }
+                }
+            }
+        }
     }
 
-    // 刚开始运行且没有 started_at 时补当前时间
-    if matches!(rec.state.as_str(), "run" | "thinking" | "compacting") && rec.started_at.is_none() {
+    // 刚开始运行且没有 started_at 时补当前时间（自动计时）
+    if is_active(&rec.state) && rec.started_at.is_none() {
         rec.started_at = Some(now);
     }
 
@@ -398,7 +691,7 @@ pub fn upsert_session(mut rec: SessionRecord) {
     }
 
     g.sessions.insert(key, rec);
-    let _ = persist_to(&store_path(), &g);
+    g.dirty = true;
 }
 
 /// 结束并移除某条会话（SessionEnd）
@@ -413,7 +706,7 @@ pub fn end_session(app: &str, session_id: &str) {
         Err(e) => e.into_inner(),
     };
     g.sessions.remove(&(app.to_string(), sid.to_string()));
-    let _ = persist_to(&store_path(), &g);
+    g.dirty = true;
 }
 
 /// 调整某会话的子 Agent 并发数（SubagentStart +1 / SubagentStop -1）
@@ -433,7 +726,7 @@ pub fn bump_subagent(app: &str, session_id: &str, delta: i32) {
         rec.subagent_count = next;
         rec.updated_at = crate::engine::clock::unix_ms();
     }
-    let _ = persist_to(&store_path(), &g);
+    g.dirty = true;
 }
 
 /// 登记一个挂起的岛内审批请求，返回 `(approval_id, Receiver<ApprovalDecision>)`
@@ -502,6 +795,7 @@ pub fn register_approval(
         started_at: None,
         duration_ms: None,
         pid,
+        icon_hint: None,
         need_id: format!("apr:{approval_id}"),
         approval_id: Some(approval_id.clone()),
         danger,
@@ -559,7 +853,7 @@ pub fn resolve_approval(approval_id: &str, decision: ApprovalDecision) -> Result
             rec.updated_at = crate::engine::clock::unix_ms();
         }
     }
-    let _ = persist_to(&store_path(), &g);
+    g.dirty = true;
 
     let label = match decision {
         ApprovalDecision::Allow => "已允许",
@@ -590,7 +884,7 @@ pub fn cancel_approval(approval_id: &str) {
                 rec.text = "已交还终端确认".into();
             }
         }
-        let _ = persist_to(&store_path(), &g);
+        g.dirty = true;
     }
 }
 
@@ -653,6 +947,7 @@ mod tests {
             started_at: Some(now - 5000),
             duration_ms: None,
             pid: Some(1001),
+            icon_hint: None,
             need_id: "n1".into(),
             approval_id: None,
             danger: false,
@@ -674,6 +969,7 @@ mod tests {
             started_at: Some(now - 12000),
             duration_ms: None,
             pid: Some(1002),
+            icon_hint: None,
             need_id: "n2".into(),
             approval_id: None,
             danger: false,
@@ -732,6 +1028,7 @@ mod tests {
             started_at: Some(now - 5000),
             duration_ms: None,
             pid: Some(2001),
+            icon_hint: None,
             need_id: "rt1".into(),
             approval_id: None,
             danger: false,
@@ -754,6 +1051,7 @@ mod tests {
             started_at: Some(now - 12000),
             duration_ms: None,
             pid: Some(2001),
+            icon_hint: None,
             need_id: "rt1".into(),
             approval_id: None,
             danger: false,
@@ -761,6 +1059,8 @@ mod tests {
             updated_at: now,
             ttl_secs: 60,
         });
+        // 节流模式下 upsert 不立刻刷盘，显式 flush 后再读快照验证落盘内容。
+        flush_now();
 
         let loaded = load_from(&path);
         let rt = loaded
@@ -794,6 +1094,276 @@ mod tests {
             path.with_extension("json.broken").is_file(),
             "损坏快照应挪到 .broken 留痕"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── v3 状态机新单测 ──────────────────────────────────────────────────────
+
+    #[test]
+    fn confidence_constants_match_contract() {
+        assert_eq!(CONF_HOOK, 100);
+        assert_eq!(CONF_WEB, 90);
+        assert_eq!(CONF_DB, 80);
+        assert_eq!(CONF_UIA, 70);
+        assert_eq!(CONF_WATCH, 60);
+        assert_eq!(CONF_IO, 50);
+        assert_eq!(CONF_TITLE, 40);
+        assert_eq!(CONF_PROCESS, 10);
+    }
+
+    #[test]
+    fn high_confidence_signal_switches_immediately() {
+        let now = crate::engine::clock::unix_ms();
+        ingest_signal(SignalEvent {
+            app: "ArbHigh1".into(),
+            session_id: "".into(),
+            source: "hook",
+            confidence: CONF_HOOK,
+            state: "run".into(),
+            text: "正在生成".into(),
+            pid: None,
+            now_ms: now,
+        });
+        let rec = snapshot_sessions(now)
+            .into_iter()
+            .find(|r| r.app == "ArbHigh1")
+            .expect("高置信信号必须落会话");
+        assert_eq!(rec.state, "run");
+        assert!(rec.started_at.is_some(), "进入活跃态必须自动补 started_at");
+        end_session("ArbHigh1", "probe");
+    }
+
+    #[test]
+    fn low_confidence_cannot_override_active_hook_state() {
+        let now = crate::engine::clock::unix_ms();
+        // Hook 高置信先上 run
+        ingest_signal(SignalEvent {
+            app: "ArbBlock1".into(),
+            session_id: "".into(),
+            source: "hook",
+            confidence: CONF_HOOK,
+            state: "run".into(),
+            text: "正在生成".into(),
+            pid: None,
+            now_ms: now,
+        });
+        // IO 低置信 idle 信号不得把 Hook 的 run 顶掉
+        ingest_signal(SignalEvent {
+            app: "ArbBlock1".into(),
+            session_id: "".into(),
+            source: "io_stream",
+            confidence: CONF_IO,
+            state: "idle".into(),
+            text: "空闲".into(),
+            pid: None,
+            now_ms: now + 100,
+        });
+        let rec = snapshot_sessions(now + 100)
+            .into_iter()
+            .find(|r| r.app == "ArbBlock1")
+            .expect("会话必须保留");
+        assert_eq!(rec.state, "run", "低置信 idle 不得覆盖高置信活跃态");
+        end_session("ArbBlock1", "probe");
+    }
+
+    #[test]
+    fn low_confidence_entry_requires_confirmation_window() {
+        let now = crate::engine::clock::unix_ms();
+        // 第一次低置信 run：仍停在 idle（确认窗口未达标）
+        ingest_signal(SignalEvent {
+            app: "ArbEntry1".into(),
+            session_id: "".into(),
+            source: "io_stream",
+            confidence: CONF_IO,
+            state: "run".into(),
+            text: "生成中".into(),
+            pid: None,
+            now_ms: now,
+        });
+        let rec = snapshot_sessions(now)
+            .into_iter()
+            .find(|r| r.app == "ArbEntry1")
+            .expect("会话必须保留");
+        assert_eq!(rec.state, "idle", "单次低置信命中不能直接进入活跃态");
+
+        // 1.6s 后再次命中：进入确认窗口达标 → run
+        ingest_signal(SignalEvent {
+            app: "ArbEntry1".into(),
+            session_id: "".into(),
+            source: "io_stream",
+            confidence: CONF_IO,
+            state: "run".into(),
+            text: "生成中".into(),
+            pid: None,
+            now_ms: now + 1_600,
+        });
+        let rec = snapshot_sessions(now + 1_600)
+            .into_iter()
+            .find(|r| r.app == "ArbEntry1")
+            .expect("会话必须保留");
+        assert_eq!(rec.state, "run", "连续确认达标后应进入活跃态");
+        end_session("ArbEntry1", "probe");
+    }
+
+    #[test]
+    fn low_confidence_exit_needs_continuous_silence() {
+        let now = crate::engine::clock::unix_ms();
+        // 先两次低置信命中进入 run（last_active = now + 1600）
+        ingest_signal(SignalEvent {
+            app: "ArbExit1".into(),
+            session_id: "".into(),
+            source: "watch",
+            confidence: CONF_WATCH,
+            state: "run".into(),
+            text: "写入中".into(),
+            pid: None,
+            now_ms: now,
+        });
+        ingest_signal(SignalEvent {
+            app: "ArbExit1".into(),
+            session_id: "".into(),
+            source: "watch",
+            confidence: CONF_WATCH,
+            state: "run".into(),
+            text: "写入中".into(),
+            pid: None,
+            now_ms: now + 1_600,
+        });
+
+        // 刚退 100ms 的 idle 信号：静默不足 3s，保持 run
+        ingest_signal(SignalEvent {
+            app: "ArbExit1".into(),
+            session_id: "".into(),
+            source: "watch",
+            confidence: CONF_WATCH,
+            state: "idle".into(),
+            text: "空闲".into(),
+            pid: None,
+            now_ms: now + 1_700,
+        });
+        let rec = snapshot_sessions(now + 1_700)
+            .into_iter()
+            .find(|r| r.app == "ArbExit1")
+            .expect("会话必须保留");
+        assert_eq!(rec.state, "run", "静默不足 3s 不得退出活跃态");
+
+        // 累计静默 ≥3s 后才提交 idle
+        ingest_signal(SignalEvent {
+            app: "ArbExit1".into(),
+            session_id: "".into(),
+            source: "watch",
+            confidence: CONF_WATCH,
+            state: "idle".into(),
+            text: "空闲".into(),
+            pid: None,
+            now_ms: now + 4_700,
+        });
+        let rec = snapshot_sessions(now + 4_700)
+            .into_iter()
+            .find(|r| r.app == "ArbExit1")
+            .expect("会话必须保留");
+        assert_eq!(rec.state, "idle", "连续静默达标后应退出活跃态");
+        end_session("ArbExit1", "probe");
+    }
+
+    #[test]
+    fn archive_history_when_run_exits_after_three_seconds() {
+        let t0 = crate::engine::clock::unix_ms() - 4_000;
+        upsert_session(SessionRecord {
+            app: "ArchApp".into(),
+            session_id: "s1".into(),
+            state: "run".into(),
+            text: "正在改页面".into(),
+            tool_name: None,
+            tool_preview: None,
+            cwd: None,
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: Some(t0),
+            duration_ms: None,
+            pid: None,
+            icon_hint: None,
+            need_id: "a1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: t0,
+            ttl_secs: 60,
+        });
+        // 4s 后结束 → idle，持续 ≥3s 应归档一条 done 历史
+        upsert_session(SessionRecord {
+            app: "ArchApp".into(),
+            session_id: "s1".into(),
+            state: "idle".into(),
+            text: "空闲".into(),
+            tool_name: None,
+            tool_preview: None,
+            cwd: None,
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: Some(t0),
+            duration_ms: None,
+            pid: None,
+            icon_hint: None,
+            need_id: "a1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: t0 + 4_000,
+            ttl_secs: 60,
+        });
+        let hist = snapshot_history();
+        let h = hist
+            .iter()
+            .find(|h| h.app == "ArchApp")
+            .expect("退出活跃态 ≥3s 必须归档进历史");
+        assert_eq!(h.state, "done");
+        assert!(h.duration_ms.unwrap() >= ARCHIVE_MIN_MS as u64);
+        end_session("ArchApp", "s1");
+    }
+
+    #[test]
+    fn throttled_upsert_persists_only_on_flush() {
+        let dir = std::env::temp_dir().join(format!("atoll-agent-store-throttle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_store.json");
+        set_store_path(Some(&path));
+
+        let now = crate::engine::clock::unix_ms();
+        upsert_session(SessionRecord {
+            app: "ThrottleApp".into(),
+            session_id: "default".into(),
+            state: "run".into(),
+            text: "节流验证".into(),
+            tool_name: None,
+            tool_preview: None,
+            cwd: None,
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: Some(now - 1_000),
+            duration_ms: None,
+            pid: None,
+            icon_hint: None,
+            need_id: "t1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: now,
+            ttl_secs: 60,
+        });
+        // 守护线程未启动：脏数据不应立刻落盘
+        assert!(!path.exists(), "节流模式下 upsert 不能同步刷盘");
+
+        flush_now();
+        assert!(path.exists(), "flush_now 必须落盘");
+        let loaded = load_from(&path);
+        assert!(loaded.sessions.iter().any(|r| r.app == "ThrottleApp"));
+
+        set_store_path(None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

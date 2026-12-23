@@ -30,24 +30,31 @@ use crate::engine::snapshot::{Snapshot, Store};
 use crate::host::AtollState;
 
 fn main() {
-    // 极速 CLI Hook 短路：atoll.exe --hook <agent> 不启 GUI，<15ms 转发完毕即退出
-    if let Some(code) = modules::agentbridge::maybe_run_cli_hook() {
+    // CLI 自检 / 转发短路：atoll.exe --signal/--doctor/--inspect/--test-agent/--hook …
+    // 必须在单实例互斥锁之前短路——不启 GUI、不抢锁；内部继续复用 bridge 的 stdin 转发能力。
+    if let Some(code) = modules::agent_cli::maybe_run_cli() {
+        std::process::exit(code);
+    }
+    // Web Bridge 宿主：浏览器拉起的是独立进程，必须在单实例检查之前短路，
+    // 否则「已有实例在运行」会把 Native Messaging 通道直接挡掉。
+    if let Some(code) = modules::agent_webbridge::maybe_run_host_cli() {
         std::process::exit(code);
     }
 
     // 单实例：第二次双击 exe / 开机自启与手动启动撞车 → 后来的实例记日志并尽力唤起已有实例
     if !host::acquire_single_instance() {
-        host::log_line("[single-instance] 已有实例在运行，尝试唤起已有实例");
+        host::log_line("[single-instance] 已有实例在运行，发送唤醒信号");
         #[cfg(windows)]
         {
-            match crate::engine::activate::focus_app("atoll") {
-                Ok(msg) => host::log_line(&format!("[single-instance] {msg}")),
-                Err(e) => host::log_line(&format!("[single-instance] 唤起已有实例失败：{e}")),
+            if host::signal_existing_instance() {
+                host::log_line("[single-instance] 已通知已有实例显示窗口");
+            } else {
+                host::log_line("[single-instance] 唤醒信号发送失败");
             }
         }
         #[cfg(not(windows))]
         {
-            // 有意忽略：非 Windows 无 Win32 唤起能力，仅靠日志记录。
+            // 有意忽略：非 Windows 无 Win32 唤醒能力，仅靠日志记录。
             let _ = ();
         }
         return;
@@ -89,6 +96,16 @@ fn main() {
             host::agents::agent_manage_state,
             host::agents::agent_add_discovered,
             host::agents::agent_remove,
+            host::agents::agent_registry_list,
+            host::agents::agent_diagnostics,
+            host::agents::agent_icon_refresh,
+            host::agents::agent_icon_set,
+            host::agents::agent_inspect,
+            host::agents::agent_doctor,
+            host::agents::agent_uia_sample,
+            host::agents::agent_uia_diff,
+            host::agents::agent_webbridge_register,
+            host::agents::agent_webbridge_unregister,
             host::agents::peek_app,
             host::agents::ack_agent,
             host::stash::stash_copy,
@@ -144,6 +161,13 @@ fn main() {
             host::quota::quota_finish_connect,
             host::quota::quota_disconnect,
             host::quota::quota_refresh,
+        host::quota::quota_set_relay_base,
+        host::quota::quota_test_key,
+        host::quota::quota_network_probe,
+        host::system::app_version,
+        host::onboarding::onboarding_city_search,
+        host::hotkeys::hotkeys_status,
+        host::hotkeys::hotkeys_reapply,
             host::onboarding::onboarding_open,
             host::onboarding::onboarding_close,
             host::onboarding::onboarding_scan,
@@ -211,11 +235,15 @@ fn main() {
             }
 
             host::hotkeys::setup_hotkeys(app.handle(), &cfg_snapshot);
+            #[cfg(windows)]
+            host::spawn_wake_listener(app.handle().clone());
 
             // 后台加固线程
             tray::spawn_theme_watcher(app.handle().clone());
             // Agent 状态桥接本地端口（127.0.0.1:17850）
             modules::agentbridge::spawn(app.handle().clone());
+            // Web Bridge：注册 Native Messaging 宿主并拉起守护线程（幂等，不阻塞 GUI）
+            modules::agent_webbridge::spawn();
             host::win::spawn_fullscreen_watcher(app.handle().clone(), cfg.clone());
 
             // 新机器首次启动自动弹出引导（完成过就不再弹）

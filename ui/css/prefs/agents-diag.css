@@ -1,0 +1,206 @@
+/* prefs.css 拆分产物 · agents-diag.css
+ * Agent 接入页：注册表卡片 / 实时探测仪灯牌 / 徽章预览 / UIA 嗅探向导样式
+ * 与 prefs-pages.css / prefs-controls.css 同顺序加载，主题色全部走既有 CSS 变量。 */
+
+/* ── 注册表条目卡片 ─────────────────────────────────────── */
+.ag-card {
+  border-top: 1px solid var(--divider);
+}
+
+.ag-card:first-child {
+  border-top: 0;
+}
+
+.ag-row {
+  align-items: center;
+  gap: 10px;
+}
+
+.ag-row-badge {
+  flex: none;
+  display: inline-flex;
+}
+
+.ag-row-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+  align-items: center;
+}
+
+/* ── 徽章预览（诊断详情里的大号徽章）────────────────────── */
+.agp-badge {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--t1) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t1) 12%, transparent);
+}
+
+.agp-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+.agp-ch {
+  width: 100%;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-deep);
+  font-size: 15px;
+  font-weight: 600;
+  border-radius: 50%;
+  /* 底色缺省走品牌色；品牌色为空时由 CSS 变量兜底为中性灰 */
+  background: var(--bp-color, color-mix(in srgb, var(--t3) 55%, transparent));
+}
+
+/* ── 诊断详情主体 ───────────────────────────────────────── */
+.ag-diag {
+  padding: 8px 0 10px 48px;
+}
+
+.ag-diag-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.ag-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+  flex: 1 1 240px;
+  min-width: 220px;
+}
+
+.ag-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ag-preview-src {
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.ag-icon-edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ag-icon-edit .set-in {
+  flex: 1 1 130px;
+  min-width: 120px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.ag-layers {
+  flex: 1 1 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ag-layer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--shell-bg);
+  border: 1px solid var(--shell-border);
+  font-size: 12px;
+}
+
+.ag-layer .lamp {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ag-layer.hit .lamp {
+  color: var(--st-run);
+}
+
+.ag-layer.idle .lamp {
+  color: var(--t3);
+}
+
+.ag-layer.bad .lamp {
+  color: var(--st-err);
+}
+
+.ag-l-name {
+  flex: none;
+  font-weight: 600;
+  color: var(--t2);
+  min-width: 44px;
+}
+
+.ag-l-detail {
+  color: var(--t2);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ag-verdict {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--t1);
+  background: color-mix(in srgb, var(--st-run) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--st-run) 30%, transparent);
+}
+
+/* ── 表单复选框行（高级规则 / 归属信息）────────────────── */
+.set-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--t2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.set-check input[type="checkbox"] {
+  accent-color: var(--st-run);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.set-check input[type="color"] {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--shell-border);
+  border-radius: 7px;
+  background: var(--shell-bg);
+  cursor: pointer;
+}
+
+.set-block-in .set-check + .set-check {
+  margin-top: 6px;
+}

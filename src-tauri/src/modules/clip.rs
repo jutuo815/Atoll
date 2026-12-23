@@ -53,11 +53,17 @@ impl Module for Clip {
                     c.clip.zen_model.clone(),
                     !c.clip.zen_key.trim().is_empty(),
                 ),
-                _ => (
+                "compat" => (
+                    "OpenAI 兼容接口".to_string(),
+                    c.clip.gw_model.clone(),
+                    !c.clip.gw_base.trim().is_empty() && !c.clip.gw_model.trim().is_empty(),
+                ),
+                "magpie" => (
                     "Magpie 网关".to_string(),
                     c.clip.gw_model.clone(),
-                    true,
+                    !c.clip.gw_base.trim().is_empty(),
                 ),
+                _ => ("未配置".to_string(), String::new(), false),
             };
             (c.clip.hotkey.clone(), c.clip.to.clone(), ch, model, ok)
         };
@@ -586,11 +592,15 @@ struct Route {
 }
 
 fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
-    if cfg.clip.route.trim().eq_ignore_ascii_case("zen") {
+    let r = cfg.clip.route.trim().to_ascii_lowercase();
+    if r == "off" || r.is_empty() {
+        return Err("翻译通道未配置：请到 设置 → 热键与翻译 选择 OpenAI 兼容接口 / Zen / Magpie 网关".into());
+    }
+    if r == "zen" {
         let key = cfg.clip.zen_key.trim().to_string();
         if key.is_empty() {
             return Err(format!(
-                "翻译通道选了 OpenCode Zen，但还没配 key —— 在 {} 里填 clip.zen_key，或在设置里把通道换回 Magpie",
+                "翻译通道选了 OpenCode Zen，但还没配 key —— 在 {} 里填 clip.zen_key，或在设置里换通道",
                 crate::engine::config::path().display()
             ));
         }
@@ -601,10 +611,24 @@ fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
             label: "Zen".into(),
         });
     }
-    // 默认：本机 Magpie 网关（免 key，路由组在设置里换）
+    if r == "compat" {
+        let base = cfg.clip.gw_base.trim().trim_end_matches('/').to_string();
+        let model = cfg.clip.gw_model.trim().to_string();
+        if base.is_empty() || model.is_empty() {
+            return Err("翻译通道选了 OpenAI 兼容接口，但 Base URL 或模型名为空（设置 → 热键与翻译）".into());
+        }
+        let key = cfg.clip.api_key.trim().to_string();
+        return Ok(Route {
+            url: format!("{base}/chat/completions"),
+            model,
+            auth: if key.is_empty() { None } else { Some(format!("Bearer {key}")) },
+            label: "OpenAI 兼容接口".into(),
+        });
+    }
+    // route=magpie：本机 Magpie 网关（免 key，路由组在设置里换）
     let base = cfg.clip.gw_base.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
-        return Err("翻译通道是 Magpie，但 clip.gw_base 是空的".into());
+        return Err("翻译通道是 Magpie，但网关地址是空的（设置 → 热键与翻译）".into());
     }
     Ok(Route {
         url: format!("{base}/chat/completions"),
@@ -624,7 +648,8 @@ pub fn routes() -> Value {
     if base.is_empty() {
         note = "clip.gw_base 是空的".into();
     } else {
-        match ureq::get(&format!("{base}/models"))
+        match crate::modules::quota::remote::build_http_agent_for(&format!("{base}/models"))
+            .get(&format!("{base}/models"))
             .timeout(Duration::from_millis(2500))
             .call()
         {
@@ -701,7 +726,8 @@ pub fn translate(name: &str) -> Result<Value, String> {
         "max_tokens": 1200
     });
 
-    let mut req = ureq::post(&route.url)
+    let mut req = crate::modules::quota::remote::build_http_agent_for(&route.url)
+        .post(&route.url)
         .timeout(Duration::from_secs(60))
         .set("Content-Type", "application/json");
     if let Some(auth) = &route.auth {

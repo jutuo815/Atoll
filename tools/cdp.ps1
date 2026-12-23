@@ -1,4 +1,4 @@
-# 通过 WebView2 远程调试口和岛里的页面说话（开发用）
+﻿# 通过 WebView2 远程调试口和岛里的页面说话（开发用）
 #
 # 前提：启动前设 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222"
 # 为什么用它：岛是全屏游戏盖着的时候拿不到屏幕像素、也点不到，但 CDP 能

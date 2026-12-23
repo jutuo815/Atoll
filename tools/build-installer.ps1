@@ -1,4 +1,4 @@
-# 构建 Atoll 安装包（NSIS exe + MSI），并生成可直接上传的 Ed25519 签名更新清单
+﻿# 构建 Atoll 安装包（NSIS exe + MSI），并生成可直接上传的 Ed25519 签名更新清单
 #
 # 需要 Tauri v2 CLI：`cargo install tauri-cli --version "^2" --locked`
 # 或已安装 `cargo-tauri` / `npx @tauri-apps/cli`。

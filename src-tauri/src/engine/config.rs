@@ -146,10 +146,11 @@ pub struct WxCfg {
 impl Default for WxCfg {
     fn default() -> Self {
         Self {
-            lat: 46.75,
-            lon: 82.98,
-            place: "塔城".into(),
-            source: "qweather".into(),
+            // 中性默认坐标（北京）；首次引导会按用户选择的城市覆写
+            lat: 39.9042,
+            lon: 116.4074,
+            place: "北京".into(),
+            source: "open-meteo".into(),
             qweather: QWeatherCfg::default(),
         }
     }
@@ -174,7 +175,7 @@ impl Default for QWeatherCfg {
         Self {
             enabled: true,
             developer_id: String::new(),
-            kid: "TCWHB4R3N5".into(),
+            kid: String::new(),
             sub: String::new(),
             host: String::new(),
         }
@@ -199,6 +200,8 @@ pub struct AgentsCfg {
     pub sound_min_secs: u32,
     /// 本地桥接监听端口，默认 17850
     pub bridge_port: u16,
+    /// 额度页是否显示所有已添加的 Agent（含未运行）；默认开。关闭后仅显示运行中的 Agent
+    pub quota_show_all: bool,
 }
 
 impl Default for AgentsCfg {
@@ -211,6 +214,7 @@ impl Default for AgentsCfg {
             sound_notify: false,
             sound_min_secs: 30,
             bridge_port: 17850,
+            quota_show_all: true,
         }
     }
 }
@@ -221,12 +225,15 @@ impl Default for AgentsCfg {
 pub struct ClipCfg {
     /// 全局热键，写法如 "Alt+`"、"Ctrl+Shift+S"（解析见 engine/hotkey.rs）
     pub hotkey: String,
-    /// 翻译走哪条通道："magpie"（本机 Magpie 网关，免 key）或 "zen"（OpenCode Zen，要 key）
+    /// 翻译走哪条通道："off"（未配置，只截图不翻译）/ "magpie"（本机 Magpie 网关，免 key）/
+    /// "compat"（任意 OpenAI 兼容接口：Base URL + Key + Model）/ "zen"（OpenCode Zen，要 key）
     pub route: String,
-    /// Magpie 网关地址（到 /v1 为止）；route=magpie 时用
+    /// 网关 / 兼容接口地址（到 /v1 为止）；route=magpie 或 compat 时用
     pub gw_base: String,
-    /// Magpie 里选哪个路由组 / 模型（`group/xxx` 或 `auto/xxx`）；route=magpie 时用
+    /// 模型名（`group/xxx`、`auto/xxx` 或兼容接口的 model id）；route=magpie 或 compat 时用
     pub gw_model: String,
+    /// 兼容接口的 API Key（route=compat 时用，也可留空表示免鉴权）
+    pub api_key: String,
     /// OpenCode Zen 的 key：留空就只截图、不翻译（不假装能翻）
     pub zen_key: String,
     /// 让 OCR 翻成什么语言
@@ -239,10 +246,11 @@ impl Default for ClipCfg {
     fn default() -> Self {
         Self {
             hotkey: "Alt+Shift+S".into(),
-            // 默认走本机 Magpie 网关：免 key、断网也能用本机模型，路 groups 在设置里换
-            route: "magpie".into(),
-            gw_base: "http://127.0.0.1:3425/v1".into(),
-            gw_model: "auto/deepseek-v4.1-flash-1214".into(),
+            // 不预置任何本机网关地址：开箱只截图；用户填好通道后（设置 → 热键与翻译）才启用翻译
+            route: "off".into(),
+            gw_base: String::new(),
+            gw_model: String::new(),
+            api_key: String::new(),
             zen_key: String::new(),
             to: "中文".into(),
             zen_model: "gpt-5-mini".into(),
@@ -335,6 +343,9 @@ pub struct Config {
     pub bar_rev: u32,
     /// 额度备注里对账号（邮箱/手机号）脱敏，默认开
     pub privacy: bool,
+    /// 自定义代理 URL（如 http://127.0.0.1:7890）；留空 = 自动跟随环境变量 / Windows 系统代理
+    #[serde(default)]
+    pub proxy_url: String,
     /// 轻量版本检查与一键热更新（manifest JSON 地址；为空则只做本地检查）
     pub updates: UpdateCfg,
     /// 模块开关；没写就是模块自己的默认值
@@ -371,6 +382,7 @@ impl Default for Config {
             ui: UiCfg::default(),
             modules: BTreeMap::new(),
             privacy: true,
+            proxy_url: String::new(),
             updates: UpdateCfg::default(),
             agents: AgentsCfg::default(),
             clip: ClipCfg::default(),
@@ -546,8 +558,8 @@ mod tests {
         assert_eq!(c.appearance.scale, 1.0);
         assert_eq!(c.ui.hover_close_ms, 1500);
         assert_eq!(c.ui.lang, "system");
-        assert_eq!(c.weather.source, "qweather");
-        assert_eq!(c.weather.qweather.kid, "TCWHB4R3N5");
+        assert_eq!(c.weather.source, "open-meteo", "缺省应走免 key 的 Open-Meteo，不预置个人和风凭据");
+        assert_eq!(c.weather.qweather.kid, "", "不应带任何个人硬编码 kid");
         assert!(c.weather.qweather.enabled);
         assert_eq!(c.bar.right, vec!["calendar", "weather"]);
         assert_eq!(c.bar_rev, 0, "老配置缺 bar_rev 必须是 0");

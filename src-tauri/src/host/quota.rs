@@ -70,3 +70,26 @@ pub fn quota_refresh(state: State<'_, AtollState>) -> Result<(), String> {
     state.registry.refresh(MODULE_QUOTA);
     Ok(())
 }
+
+/// 保存 / 清除 One-API / New-API 中转站 Base URL
+#[tauri::command]
+pub fn quota_set_relay_base(
+    state: State<'_, AtollState>,
+    base: String,
+) -> Result<serde_json::Value, String> {
+    crate::modules::quota::set_relay_base_command(&base)?;
+    state.registry.refresh(MODULE_QUOTA);
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 设置页「测试连接」：实时请求余额接口，回显具体余额或报错（不走缓存）
+#[tauri::command]
+pub fn quota_test_key(provider: String, key: Option<String>) -> serde_json::Value {
+    crate::modules::quota::test_key_command(&provider, key.as_deref())
+}
+
+/// 设置页网络诊断：回显当前代理与一次连通性探测
+#[tauri::command]
+pub fn quota_network_probe(url: Option<String>) -> serde_json::Value {
+    crate::modules::quota::network_probe_command(url.as_deref().unwrap_or(""))
+}

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::modules::agent_adapters::{self, AgentAdapterSpec};
+use crate::modules::agent_adapters::AgentAdapterSpec;
+use crate::modules::agent_registry as registry;
 use crate::modules::agent_store::{self, SessionRecord};
 use crate::modules::agentbridge;
 
@@ -653,6 +654,7 @@ pub fn send_test_signal(app_name: &str) -> String {
         started_at: Some(now),
         duration_ms: None,
         pid: None,
+        icon_hint: None,
         need_id: format!("test:{app}:{now}"),
         approval_id: None,
         danger: false,
@@ -663,23 +665,22 @@ pub fn send_test_signal(app_name: &str) -> String {
     format!("已向岛发送 {app} 测试信号（20 秒自动过期）")
 }
 
-/// 统一管理状态：开箱默认 0 个已添加；只把用户显式添加（added_cfg 或 adapters/*.json）放入 added，
-/// 其余本机检测到的放入 discovered 供一键添加。
+/// 统一管理状态：「已添加」= `agent_registry::list()`（agents/*.json 单一清单）；
+/// 「本机发现」= 内置模板库 + hooks_status 里本机实际装了但未添加的，供一键添加。
+///
+/// 旧 `added_cfg` 仅保留签名兼容：注册目录才是唯一事实来源，不再靠配置名单拼列表。
 pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState {
     let base = hooks_status();
-    let user_adapters = agent_adapters::load_all();
-    let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
     let is_hidden = |app: &str| hidden.iter().any(|h| h.eq_ignore_ascii_case(app));
-    let is_added = |app: &str| added_cfg.iter().any(|a| a.eq_ignore_ascii_case(app));
+    let _ = added_cfg; // 见上文说明：注册目录为准，配置名单不再参与拼装
 
     let mut added: Vec<ManagedAgent> = Vec::new();
     let mut discovered: Vec<DiscoveredAgent> = Vec::new();
     let mut seen_apps: Vec<String> = Vec::new();
 
-    // 1. 先放所有已落盘的声明式适配器（含用户手动添加 / 从发现添加的豆包、Muse 等）
-    for av in &user_adapters {
-        let sp = &av.spec;
+    // 1. 注册表落盘的 Agent = 唯一「已添加」清单（含用户手动添加 / 从发现添加的豆包、Muse 等）
+    for entry in registry::list() {
+        let sp = &entry.spec;
         if is_hidden(&sp.app) {
             continue;
         }
@@ -701,13 +702,25 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
         {
             caps.push("文件监控");
         }
+        if sp
+            .probes
+            .as_ref()
+            .map(|p| p.io_stream.is_some())
+            .unwrap_or(false)
+        {
+            caps.push("I/O 流式");
+        }
         let mode_label = if caps.is_empty() {
             "进程窗口".into()
         } else {
             caps.join(" + ")
         };
         added.push(ManagedAgent {
-            id: format!("adapter:{}", sp.app),
+            id: if !sp.id.trim().is_empty() {
+                sp.id.clone()
+            } else {
+                format!("adapter:{}", sp.app)
+            },
             app: sp.app.clone(),
             kind: "adapter".into(),
             mode_label,
@@ -721,32 +734,13 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
         });
     }
 
-    // 2. Coding Agents：只有用户显式 added 的才进 added；本机检测到但未添加的进 discovered
+    // 2. Coding Agents：本机检测到但未添加 → discovered（Hook 装好后状态由 Hook 上报）
     for it in base.items {
         let low = it.app.to_ascii_lowercase();
         if seen_apps.contains(&low) {
             continue;
         }
-        let active_added = !is_hidden(&it.app) && is_added(&it.app);
-        if active_added {
-            seen_apps.push(low);
-            let (kind, mode_label) = if it.mode == "http_hook" {
-                ("hook", "原生 HTTP Hook")
-            } else if it.mode == "cmd_hook" {
-                ("hook", "极速 CLI Hook")
-            } else {
-                ("probe", "本地只读探针")
-            };
-            added.push(ManagedAgent {
-                id: it.id,
-                app: it.app,
-                kind: kind.into(),
-                mode_label: mode_label.into(),
-                note: it.note,
-                can_edit: false,
-                spec: None,
-            });
-        } else if it.installed {
+        if it.installed {
             let mode_label = if it.id == "claude" {
                 "原生 HTTP Hook"
             } else if it.can_install {
@@ -764,13 +758,15 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
     }
 
     // 3. GUI 桌面端模板（豆包 / Muse）：仅当本机检测到安装且尚未加入 added 时出现在 discovered
+    let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
     let doubao_installed = PathBuf::from(&la).join("Doubao").is_dir();
     if doubao_installed && !seen_apps.contains(&"豆包".to_string()) {
         discovered.push(DiscoveredAgent {
             id: "doubao".into(),
             app: "豆包".into(),
-            mode_label: "窗口感知 + 文件监控".into(),
-            note: "自动识别停止生成按钮与本地会话写入".into(),
+            mode_label: "窗口感知 + I/O 流式".into(),
+            note: "自动识别停止生成按钮与进程树流式脉冲".into(),
         });
     }
     let muse_installed = PathBuf::from(&pf)
@@ -789,8 +785,8 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
         discovered.push(DiscoveredAgent {
             id: "muse".into(),
             app: "Muse".into(),
-            mode_label: "窗口感知 + 文件监控".into(),
-            note: "自动识别生成中按钮与本地状态写入".into(),
+            mode_label: "窗口感知 + I/O 流式".into(),
+            note: "穿透 ApplicationFrameHost 识别生成中按钮与流式脉冲".into(),
         });
     }
 
@@ -802,7 +798,7 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
     }
 }
 
-/// 一键添加「发现」里的某个 Agent（装 Hook 或生成适配器 JSON，并取消隐藏）
+/// 一键添加「发现」里的某个 Agent（装 Hook，或用注册表模板生成 agents/<id>.json）。
 pub fn add_discovered(id: &str) -> Result<(String, String), String> {
     match id {
         "claude" | "codex" | "cursor" | "gemini" | "windsurf" => {
@@ -819,17 +815,21 @@ pub fn add_discovered(id: &str) -> Result<(String, String), String> {
         "opencode" => Ok(("OpenCode".into(), "已启用 OpenCode 本地只读探针".into())),
         "antigravity" => Ok(("Antigravity".into(), "已启用 Antigravity 本地只读探针".into())),
         "doubao" | "muse" => {
-            let tpl = agent_adapters::template_for(id)
+            // GUI 模板走注册表落盘：生成 agents/<id>.json，热加载即上岛，绝不内置强注。
+            let tpl = registry::template_for(id)
                 .ok_or_else(|| format!("未找到模板：{id}"))?;
             let app = tpl.app.clone();
-            let msg = agent_adapters::save_adapter(tpl)?;
+            let msg = registry::save(tpl)?;
             Ok((app, msg))
         }
         _ => Err(format!("未知发现项：{id}")),
     }
 }
 
-/// 统一移除任意 Agent（卸 Hook + 删适配器文件 + 清理活跃会话）
+/// 统一移除任意 Agent：卸 Hook + 真删注册表文件（agents/<id>.json）+ 清理全部活跃会话。
+///
+/// 注册表文件找不到时返回 Err（内置模板不落盘，本就无文件可删）；Hook-only Agent
+/// 没有文件，删除文件这步的 Err 忽略，保证卸 Hook 与会话清理照常进行。
 pub fn remove_agent(id: &str, app: &str) -> Result<String, String> {
     let mut notes = Vec::new();
     if matches!(id, "claude" | "codex" | "cursor" | "gemini" | "windsurf") {
@@ -837,9 +837,17 @@ pub fn remove_agent(id: &str, app: &str) -> Result<String, String> {
             notes.push(m);
         }
     }
-    let _ = agent_adapters::delete_adapter(app);
-    agent_store::end_session(app, "default");
-    agent_store::end_session(app, "atoll-test");
+    // 真删 agents/<id>.json；删完重启不再自动冒出。
+    if let Ok(m) = registry::remove(app) {
+        notes.push(m);
+    }
+    // 清理该 App 所有活跃会话（不只 default / atoll-test，避免残留旧会话回岛）。
+    let now = crate::engine::clock::unix_ms();
+    for rec in agent_store::snapshot_sessions(now) {
+        if rec.app.eq_ignore_ascii_case(app) {
+            agent_store::end_session(&rec.app, &rec.session_id);
+        }
+    }
     if notes.is_empty() {
         Ok(format!("已移除 {app}"))
     } else {
@@ -873,5 +881,90 @@ mod tests {
         let arr2 = cfg["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(arr2.len(), 1);
         assert!(arr2[0].to_string().contains("my-custom-lint.sh"));
+    }
+
+    #[test]
+    fn add_discovered_unknown_id_errors() {
+        assert!(add_discovered("not-a-real-agent").is_err());
+    }
+
+    #[test]
+    fn gui_template_add_writes_registry_file_and_remove_clears_sessions() {
+        let dir = std::env::temp_dir().join(format!("atoll-install-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        registry::set_dir(Some(&dir));
+
+        // 从「发现」添加豆包：注册表落盘 agents/doubao.json
+        let (app, _msg) = add_discovered("doubao").expect("内置豆包模板必须可添加");
+        assert_eq!(app, "豆包");
+        let entries = registry::list();
+        assert!(
+            entries.iter().any(|e| e.spec.app == "豆包"),
+            "添加后注册表必须有豆包条目"
+        );
+
+        // 造一条活跃会话，移除后必须清理干净
+        agent_store::upsert_session(SessionRecord {
+            app: app.clone(),
+            session_id: "default".into(),
+            state: "run".into(),
+            text: "移除前会话".into(),
+            tool_name: None,
+            tool_preview: None,
+            cwd: None,
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: Some(crate::engine::clock::unix_ms() - 1_000),
+            duration_ms: None,
+            pid: None,
+            icon_hint: None,
+            need_id: "rm1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: crate::engine::clock::unix_ms(),
+            ttl_secs: 60,
+        });
+
+        remove_agent("doubao", &app).expect("移除必须成功");
+        assert!(
+            !dir.join("doubao.json").exists(),
+            "移除必须真删 agents/doubao.json"
+        );
+        let remaining = agent_store::snapshot_sessions(crate::engine::clock::unix_ms());
+        assert!(
+            !remaining.iter().any(|r| r.app.eq_ignore_ascii_case(&app)),
+            "移除后该 App 不得残留活跃会话"
+        );
+
+        registry::set_dir(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manage_state_discovered_excludes_already_added() {
+        let dir = std::env::temp_dir().join(format!("atoll-install-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        registry::set_dir(Some(&dir));
+
+        // 先把豆包模板落盘为「已添加」
+        let tpl = registry::template_for("doubao").expect("豆包模板存在");
+        registry::save(tpl).expect("保存模板成功");
+
+        let state = manage_state(&[], &[]);
+        assert!(
+            state.added.iter().any(|a| a.app == "豆包"),
+            "已落盘的豆包必须出现在 added"
+        );
+        assert!(
+            !state.discovered.iter().any(|d| d.app == "豆包"),
+            "已添加的豆包不得重复出现在 discovered"
+        );
+
+        registry::set_dir(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

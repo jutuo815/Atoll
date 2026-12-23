@@ -13,7 +13,9 @@
 //
 // 路由：
 //   GET  /health                     → 服务状态与在线会话数（免鉴权）
-//   POST /signal | /hook             → 通用精简协议（兼容 v1，支持 session_id / cwd / tool / pid）
+//   POST /signal | /hook             → 通用精简协议（兼容 v1，支持 session_id / cwd / tool / pid；
+//                                      v3 另接受可选 exe（可执行文件路径）与 icon（data URL），
+//                                      收敛进 SessionRecord.icon_hint 供图标引擎动态追图）
 //   POST /hook/claude                → Claude Code 原生 HTTP Hook（含 PermissionRequest 阻塞审批）
 //   POST /hook/cursor                → Cursor hooks.json 原始 JSON
 //   POST /hook/codex                 → Codex CLI hooks.json / legacy notify 原始 JSON
@@ -267,6 +269,25 @@ fn make_record(app: &str, session_id: &str, state: &str, text: String, source: &
         source: source.to_string(),
         updated_at: crate::engine::clock::unix_ms(),
         ttl_secs: DEFAULT_TTL_SECS,
+        // 图标 / exe 提示由 /signal 上报时在 ingest_generic_signal 里回填；
+        // 其它入口（原生 Hook 审批 / 会话跃迁）没有外部上报，兜底为 None。
+        icon_hint: None,
+    }
+}
+
+/// 把外部上报的 exe 路径 / 图标 data URL 收敛进单个 `icon_hint` 字段。
+///
+/// 为什么用 JSON 对象字符串：契约只给 SessionRecord 扩了一个可选字段，但下游图标引擎
+/// （`engine/icon.rs` 的 `IconRequest`）需要分别拿到 exe 路径与图标 data URL 两个输入；
+/// 序列化成小 JSON 对象既不丢信息，也不必再为 hint 拆两个结构字段。
+fn build_icon_hint(exe: Option<&str>, icon: Option<&str>) -> Option<String> {
+    let exe = exe.map(str::trim).filter(|s| !s.is_empty());
+    let icon = icon.map(str::trim).filter(|s| !s.is_empty());
+    match (exe, icon) {
+        (Some(e), Some(i)) => Some(json!({ "exe": e, "icon": i }).to_string()),
+        (Some(e), None) => Some(json!({ "exe": e }).to_string()),
+        (None, Some(i)) => Some(json!({ "icon": i }).to_string()),
+        (None, None) => None,
     }
 }
 
@@ -316,6 +337,11 @@ pub fn ingest_generic_signal(raw: &str) -> Result<String, String> {
         .or_else(|| v.get("elapsed_ms"))
         .and_then(|x| x.as_u64());
     rec.pid = v.get("pid").and_then(|x| x.as_u64()).map(|n| n as u32);
+    // v3 可选图标线索：exe 路径（动态追图）与 icon data URL（外部直接给图）。
+    // 缺省两者都没有时 icon_hint 保持 None，旧客户端不上报不影响既有行为。
+    let exe = str_field(&v, &["exe", "executable", "exe_path"]);
+    let icon = str_field(&v, &["icon", "icon_data_url", "data_url"]);
+    rec.icon_hint = build_icon_hint(exe, icon);
     rec.ttl_secs = v
         .get("ttl")
         .and_then(|x| x.as_u64())
@@ -983,5 +1009,51 @@ mod tests {
         assert!(ct_eq(b"abc", b"abc"));
         assert!(!ct_eq(b"abc", b"ab"));
         assert!(!ct_eq(b"abc", b"abd"));
+    }
+
+    #[test]
+    fn signal_parses_exe_icon_and_pid_into_record() {
+        let ok = ingest_generic_signal(
+            r#"{"app":"HintApp","session_id":"h1","state":"run","pid":4321,"exe":"C:\\Tools\\hintapp.exe","icon":"data:image/png;base64,AAAA","text":"生成中"}"#,
+        );
+        assert!(ok.is_ok());
+        let list = agent_store::snapshot_sessions(crate::engine::clock::unix_ms());
+        let rec = list
+            .iter()
+            .find(|s| s.app == "HintApp")
+            .expect("记录必须落库");
+        assert_eq!(rec.pid, Some(4321));
+        let hint = rec.icon_hint.as_deref().expect("icon_hint 必须回填");
+        assert!(hint.contains("hintapp.exe"));
+        assert!(hint.contains("data:image/png;base64,AAAA"));
+        agent_store::end_session("HintApp", "h1");
+    }
+
+    #[test]
+    fn signal_without_hint_fields_keeps_icon_hint_none() {
+        let ok = ingest_generic_signal(
+            r#"{"app":"PlainApp","session_id":"p1","state":"thinking","text":"思考中"}"#,
+        );
+        assert!(ok.is_ok());
+        let list = agent_store::snapshot_sessions(crate::engine::clock::unix_ms());
+        let rec = list
+            .iter()
+            .find(|s| s.app == "PlainApp")
+            .expect("记录必须落库");
+        // 旧客户端不上报 exe/icon 时保持缺省 None，向后兼容
+        assert!(rec.icon_hint.is_none());
+        agent_store::end_session("PlainApp", "p1");
+    }
+
+    #[test]
+    fn build_icon_hint_omits_empty_and_returns_none_when_absent() {
+        assert!(build_icon_hint(None, None).is_none());
+        assert!(build_icon_hint(Some("  "), None).is_none());
+        let only_exe = build_icon_hint(Some("C:\\a.exe"), None).unwrap();
+        // icon_hint 是 JSON 对象字符串：反斜杠会被转义，不能用裸子串断言
+        let v: serde_json::Value =
+            serde_json::from_str(&only_exe).expect("icon_hint 必须是合法 JSON 对象");
+        assert_eq!(v.get("exe").and_then(|x| x.as_str()), Some("C:\\a.exe"));
+        assert!(v.get("icon").is_none(), "没给图标就不能出现 icon 字段");
     }
 }

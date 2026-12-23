@@ -14,8 +14,24 @@
     "": { cls: "", color: "var(--t2)" },
   };
 
+  // 纯 DOM 小工具在 agents-dom.js（先于本文件加载）
+  const {
+    setClassIfChanged,
+    updateHealthDot,
+    syncBadgeCount,
+    syncBadgeCore,
+    fineStateText,
+    diagHtml,
+    toneRank,
+    fmtLiveElapsed,
+    metaHtml,
+    tailHtml,
+    subSessionsHtml,
+  } = I.agentDom;
   let histOpen = false;
   const prevStateByApp = new Map();
+  // 面板内「诊断」展开态按 App 记忆：增量刷新不重建节点，只切 class
+  const diagOpenByApp = new Set();
   let audioCtx = null;
 
   /** 柔和提示音（Web Audio 合成，零外部资源；仅在用户开启且非全屏时响） */
@@ -72,18 +88,6 @@
     }
   }
 
-  function fmtLiveElapsed(startedAt, nowMs) {
-    if (!startedAt || startedAt <= 0) return "";
-    const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    if (m >= 60) {
-      const h = Math.floor(m / 60);
-      return `${h}:${String(m % 60).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-    }
-    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-
   function toneOf(r) {
     if (r.needs_action) return "wait";
     if (r.state === "err") return "err";
@@ -114,19 +118,14 @@
   function msgOf(r) {
     const proj = r.project ? `[${r.project}] ` : "";
     if (r.needs_action) return `${r.app} ${proj}${r.need_text || "等你处理"}`;
-    if (r.state === "run") {
-      const sub = r.subagent_count > 0 ? ` (+${r.subagent_count})` : "";
-      return `${r.app} ${proj}${r.activity || "正在跑"}${sub}`;
-    }
-    if (r.state === "err") {
-      return `${r.app} ${proj}${r.activity || "出错了"}`;
-    }
-    if (!r.online && !r.running) return `${r.app} 没在运行`;
-    if (r.activity && r.activity.startsWith("做完了")) return `${r.app} ${r.activity}`;
-    return `${r.app} · 在线 · 待命`;
+    const sub = r.subagent_count > 0 ? ` (+${r.subagent_count})` : "";
+    return `${r.app} ${proj}${stText(r)}${sub}`;
   }
 
   function stText(r) {
+    // 优先 8 细态文案；fine_state 缺失 / 未知时回退既有 state 逻辑（向后兼容）
+    const fine = fineStateText(r);
+    if (fine) return fine;
     if (r.needs_action) return r.activity || r.need_text || "等你处理";
     if (r.state === "run") return r.activity || "正在跑";
     if (r.state === "err") return r.activity || "出错了";
@@ -140,8 +139,7 @@
   }
 
   function badgeClass(r) {
-    const state = r.state || "";
-    return `badge agent${state ? " " + state : ""}${isOff(r) ? " off" : ""}${r.icon ? " has-icon" : ""}`;
+    return I.agentBadgeClass(r);
   }
 
   function rowTitle(r) {
@@ -149,97 +147,6 @@
     if (r.project) bits.push(`项目：${r.project}${r.branch ? " (" + r.branch + ")" : ""}`);
     bits.push("点击跳到窗口");
     return bits.join(" · ");
-  }
-
-  function metaHtml(r) {
-    const chips = [];
-    if (r.project) {
-      chips.push(
-        `<span class="ag-chip" title="${I.esc(r.branch ? r.project + " · " + r.branch : r.project)}">${I.esc(
-          r.project
-        )}</span>`
-      );
-    }
-    if (r.subagent_count > 0) {
-      chips.push(`<span class="ag-chip sub" title="并发子任务数">+${r.subagent_count}</span>`);
-    }
-    return chips.join("");
-  }
-
-  function tailHtml(r) {
-    if (r.approval_id) {
-      return "";
-    }
-    if (r.needs_action) {
-      return `<button class="go" data-go="${I.esc(r.app)}" data-need="${I.esc(
-        r.need_id
-      )}" title="标记已处理，并跳到窗口">去处理</button>`;
-    }
-    return r.acked ? `<span class="ok">已处理</span>` : "";
-  }
-
-  /** 岛内零焦点直批卡片（Allow / Deny / 去窗口） */
-  function approvalCardHtml(app, s) {
-    if (!s || !s.approval_id) return "";
-    const danger = !!s.danger;
-    const tool = s.tool_name || "工具调用";
-    const preview = s.tool_preview || s.activity || "等待授权执行";
-    const pid = s.pid != null ? String(s.pid) : "";
-    const proj = s.project || "";
-    return `
-      <div class="agent-appr-card${danger ? " danger" : ""}" data-appr-id="${I.esc(s.approval_id)}">
-        <div class="appr-head">
-          <span class="appr-tool">${danger ? "⚠ 高危 · " : ""}${I.esc(tool)}</span>
-          ${proj ? `<span class="ag-chip">${I.esc(proj)}</span>` : ""}
-        </div>
-        <div class="appr-cmd" title="${I.esc(preview)}">${I.esc(preview)}</div>
-        <div class="appr-btns">
-          <button class="appr-btn allow" data-appr-act="allow" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">${danger ? "确认允许" : "允许"}</button>
-          <button class="appr-btn deny" data-appr-act="deny" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">拒绝</button>
-          <button class="appr-btn focus" data-appr-act="fallback" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">去窗口</button>
-        </div>
-      </div>`;
-  }
-
-  /** 多会话展开子行（>=2 个会话时渲染） */
-  function subSessionsHtml(r) {
-    const sessions = Array.isArray(r.sessions) ? r.sessions : [];
-    const cards = [];
-    if (sessions.length <= 1) {
-      if (r.approval_id) {
-        cards.push(approvalCardHtml(r.app, sessions[0] || r));
-      }
-      return cards.join("");
-    }
-    const nowMs = Date.now();
-    const items = sessions
-      .map((s) => {
-        const tone = s.needs_action ? "wait" : s.coarse || "";
-        const live = s.started_at ? fmtLiveElapsed(s.started_at, nowMs) : "";
-        const tm = live
-          ? `<span class="tm agent-live-tm" data-started-at="${s.started_at}">${live}</span>`
-          : s.when
-          ? `<span class="tm">${I.esc(s.when)}</span>`
-          : "";
-        const pid = s.pid != null ? String(s.pid) : "";
-        const proj = s.project || s.session_id || "会话";
-        const branch = s.branch ? `<span class="sub-br">${I.esc(s.branch)}</span>` : "";
-        const subCard = s.approval_id ? approvalCardHtml(r.app, s) : "";
-        return `
-          <div class="agent-sub-item">
-            <div class="agent-sub-row${tone ? " " + tone : ""}" data-app="${I.esc(r.app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(s.project || "")}" title="点击精准跳到该会话窗口">
-              <i class="sub-dot ${tone || "idle"}"></i>
-              <span class="sub-proj">${I.esc(proj)}</span>
-              ${branch}
-              <span class="sub-act">${I.esc(s.activity || "待命")}</span>
-              <span class="grow"></span>
-              ${tm}
-            </div>
-            ${subCard}
-          </div>`;
-      })
-      .join("");
-    return `<div class="agent-sub-list">${items}</div>`;
   }
 
   function rowHtml(r) {
@@ -251,8 +158,13 @@
       ? `<span class="tm">${I.esc(r.when)}</span>`
       : "";
     const cnt = r.session_count > 1 ? `<span class="ag-cnt-pill">${r.session_count} 会话</span>` : "";
+    const diagOpen = diagOpenByApp.has(r.app) ? " agent-diag-open" : "";
+    // diag 存在才渲染「诊断」入口；缺失时不输出任何额外节点，布局不变
+    const diagBtn = r.diag
+      ? `<button class="row-diag" data-row-act="diag" data-agent-diag="${I.esc(r.app)}" title="查看探针诊断">诊断</button>`
+      : "";
     return `
-      <div class="agent-group" data-app="${I.esc(r.app)}">
+      <div class="agent-group${diagOpen}" data-app="${I.esc(r.app)}">
         <div class="row agent-row${isOff(r) ? " off" : ""}${r.needs_action ? " wait" : ""}" data-app="${I.esc(
           r.app
         )}" data-state="${I.esc(r.state || "")}" data-project="${I.esc(r.project || "")}" title="${I.esc(rowTitle(r))}">
@@ -264,9 +176,11 @@
           <span class="grow"></span>
           ${when}
           ${tailHtml(r)}
+          ${diagBtn}
           <button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>
         </div>
         ${subSessionsHtml(r)}
+        ${diagHtml(r)}
       </div>`;
   }
 
@@ -346,11 +260,13 @@
       }
       const subHtml = subSessionsHtml(r);
       const subSig = subHtml;
+      const diagSig = diagHtml(r);
       if (!group) {
         const tmp = document.createElement("div");
         tmp.innerHTML = rowHtml(r);
         group = tmp.firstElementChild;
         group.dataset.subSig = subSig;
+        group.dataset.diagSig = diagSig;
         list.appendChild(group);
       } else {
         const rowNode = group.querySelector(":scope > .agent-row");
@@ -368,6 +284,8 @@
           if (badge) {
             const wantBadge = badgeClass(r);
             if (badge.className !== wantBadge) badge.className = wantBadge;
+            // 热更新 .agb-core（图标 / 首字 / 品牌色）；下方 ring 仍只按状态换 src
+            syncBadgeCore(badge, r);
             const ring = badge.querySelector(":scope > .agb-ring");
             if (ring) {
               const src = I.agentRingSrc(toneOf(r), isOff(r));
@@ -429,6 +347,20 @@
             if (go) go.remove();
             if (ok) ok.remove();
           }
+          // 诊断入口：仅 diag 存在时保留 / 渲染；缺失则移除，不影响既有布局
+          let diagBtn = rowNode.querySelector(":scope > .row-diag");
+          if (r.diag) {
+            if (!diagBtn) {
+              diagBtn = document.createElement("button");
+              diagBtn.className = "row-diag";
+              diagBtn.dataset.rowAct = "diag";
+              diagBtn.title = "查看探针诊断";
+              rowNode.insertBefore(diagBtn, more);
+            }
+            if (diagBtn.dataset.agentDiag !== r.app) diagBtn.dataset.agentDiag = r.app;
+          } else if (diagBtn) {
+            diagBtn.remove();
+          }
         }
         // 子会话 / 审批卡区域：仅内容变化时更新
         if (group.dataset.subSig !== subSig) {
@@ -439,6 +371,16 @@
           if (subHtml) {
             const tmp = document.createElement("div");
             tmp.innerHTML = subHtml;
+            while (tmp.firstElementChild) group.appendChild(tmp.firstElementChild);
+          }
+        }
+        // 诊断详情块：签名变化时原地替换；展开态由 group 上的 class 记忆，不重建节点
+        if (group.dataset.diagSig !== diagSig) {
+          group.dataset.diagSig = diagSig;
+          group.querySelectorAll(":scope > .agent-diag").forEach((n) => n.remove());
+          if (diagSig) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = diagSig;
             while (tmp.firstElementChild) group.appendChild(tmp.firstElementChild);
           }
         }
@@ -462,44 +404,6 @@
     }
   }
 
-  function setClassIfChanged(node, cls) {
-    if (node.className !== cls) node.className = cls;
-  }
-
-  function updateHealthDot(bi, data) {
-    const broken = (data && data.health && data.health.broken) || [];
-    let dot = bi.querySelector(":scope > .hdot");
-    if (!broken.length) {
-      if (dot) dot.remove();
-      return;
-    }
-    if (!dot) {
-      dot = document.createElement("span");
-      dot.className = "hdot";
-      const agn = bi.querySelector(":scope > .agn");
-      bi.insertBefore(dot, agn);
-    }
-    const first = broken[0];
-    const names = broken.map((b) => b.title || b.id).join("、");
-    if (dot.dataset.health !== first.id) dot.dataset.health = first.id;
-    const title = `模块取不到数据：${names}`;
-    if (dot.title !== title) dot.title = title;
-  }
-
-  function syncBadgeCount(badge, count) {
-    let cnt = badge.querySelector(":scope > .agb-cnt");
-    if (count > 1) {
-      if (!cnt) {
-        cnt = document.createElement("i");
-        cnt.className = "agb-cnt";
-        badge.appendChild(cnt);
-      }
-      const txt = count > 9 ? "9+" : String(count);
-      if (cnt.textContent !== txt) cnt.textContent = txt;
-    } else if (cnt) {
-      cnt.remove();
-    }
-  }
 
   function syncBar(bi, data) {
     checkTransitions(data);
@@ -547,11 +451,15 @@
     const staticBadge = box.querySelector(":scope > .agb:not([data-agent])");
     if (staticBadge) staticBadge.remove();
 
-    const desired = rows.map((r) => r.app);
+    // 竖排轨道按 wait > err > run > idle 排序；横排保持后端行序不变
+    const edge = (I.el("atoll") && I.el("atoll").dataset.edge) || "top";
+    const vertical = edge === "left" || edge === "right";
+    const ordered = vertical ? [...rows].sort((a, b) => toneRank(a) - toneRank(b)) : rows;
+    const desired = ordered.map((r) => r.app);
     box.querySelectorAll(".agb[data-agent]").forEach((node) => {
       if (!desired.includes(node.dataset.agent)) node.remove();
     });
-    for (const r of rows) {
+    for (const r of ordered) {
       let badge = null;
       for (const child of box.children) {
         if (child.dataset.agent === r.app) {
@@ -563,10 +471,15 @@
         badge = document.createElement("span");
         badge.className = `agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}`;
         badge.dataset.agent = r.app;
+        // 首次渲染同样写热更新标记，后续增量刷新据此比对
+        badge.dataset.iconRev = r.icon_rev != null ? String(r.icon_rev) : "";
+        badge.dataset.letter = I.agentLetter(r);
         badge.innerHTML = I.agentSvg(r);
         box.appendChild(badge);
       } else {
         setClassIfChanged(badge, `agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}`);
+        // 热更新内核（图标 / 首字 / 品牌色）；下方 ring 仍只按状态换 src
+        syncBadgeCore(badge, r);
         const ring = badge.querySelector(":scope > .agb-ring");
         if (ring) {
           const src = I.agentRingSrc(toneOf(r), isOff(r));
@@ -587,6 +500,22 @@
         if (node) box.appendChild(node);
       }
     }
+    // 竖排：最多展示 3 颗，超出部分在第 3 颗右下角挂 +N 汇总角标；横排不挂
+    const VISIBLE_MAX = 3;
+    const overflow = vertical ? Math.max(0, rows.length - VISIBLE_MAX) : 0;
+    [...box.querySelectorAll(":scope > .agb[data-agent]")].forEach((n, i) => {
+      let more = n.querySelector(":scope > .agb-more");
+      if (vertical && i === VISIBLE_MAX - 1 && overflow > 0) {
+        if (!more) {
+          more = document.createElement("i");
+          more.className = "agb-more";
+          n.appendChild(more);
+        }
+        more.textContent = `+${overflow}`;
+      } else if (more) {
+        more.remove();
+      }
+    });
     updateHealthDot(bi, data);
 
     const first = rows.find((r) => r.needs_action) || rows[0];
@@ -633,7 +562,7 @@
             : "";
         return `<span class="agb${toneOf(r) ? " " + toneOf(r) : ""}${isOff(r) ? " off" : ""}" data-agent="${I.esc(
           r.app
-        )}" title="${I.esc(msgOf(r))}">${I.agentSvg(r)}${cnt}</span>`;
+        )}" ${I.agentBadgeAttrs(r)} title="${I.esc(msgOf(r))}">${I.agentSvg(r)}${cnt}</span>`;
       })
       .join("");
     const first = rows.find((r) => r.needs_action) || rows[0];
@@ -651,6 +580,18 @@
     histOpen = !histOpen;
     return histOpen;
   };
+
+  // 诊断展开 / 收起：委托点击，只切 group 上的 class，不重建徽章 / 子会话节点
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-agent-diag]");
+    if (!btn) return;
+    e.stopPropagation();
+    const app = btn.dataset.agentDiag || "";
+    if (diagOpenByApp.has(app)) diagOpenByApp.delete(app);
+    else diagOpenByApp.add(app);
+    const group = btn.closest(".agent-group");
+    if (group) group.classList.toggle("agent-diag-open", diagOpenByApp.has(app));
+  });
 
   I.registry.defineModule({
     id: "agents",

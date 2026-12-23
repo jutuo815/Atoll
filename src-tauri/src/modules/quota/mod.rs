@@ -232,16 +232,13 @@ fn claude_row() -> Value {
             return fill_app(r, "Claude Code");
         }
     }
-    // 2) 本机已有 OAuth 凭证
-    let creds = home.join(".claude/.credentials.json");
-    if let Ok(text) = std::fs::read_to_string(&creds) {
-        if let Some((token, _)) = remote::parse_claude_credentials(&text) {
-            if let Some(mut r) = remote::claude_oauth_row(&token) {
-                if let Some(ref st) = local_st {
-                    attach_tokens(&mut r, st);
-                }
-                return fill_app(r, "Claude Code");
+    // 2) 本机已有 OAuth 凭证（临近过期或 401 时自动 refresh）
+    if let Some(token) = remote::claude_access_token(&home) {
+        if let Some(mut r) = remote::claude_oauth_row(&token) {
+            if let Some(ref st) = local_st {
+                attach_tokens(&mut r, st);
             }
+            return fill_app(r, "Claude Code");
         }
     }
     // 3) 兜底：本地 jsonl 词元与 5h 账单块
@@ -275,8 +272,8 @@ fn codex_row() -> Value {
         }
     }
     let auth = home.join(".codex/auth.json");
-    if let Ok(text) = std::fs::read_to_string(&auth) {
-        if let Some((token, account_id)) = remote::parse_codex_auth(&text) {
+    if auth.is_file() {
+        if let Some((token, account_id)) = remote::codex_tokens(&home) {
             if let Some(mut r) = remote::codex_oauth_row(&token, account_id.as_deref()) {
                 if let Some(ref st) = local_st {
                     attach_tokens(&mut r, st);
@@ -446,7 +443,7 @@ fn trae_row(app: &str) -> Value {
 
 fn gemini_row() -> Value {
     let home = local::home_dir();
-    if let Some(tok) = local::gemini_oauth_token(&home) {
+    if let Some(tok) = remote::gemini_access_token(&home) {
         if let Some(r) = remote::gemini_oauth_row(&tok) {
             return fill_app(r, "Gemini");
         }
@@ -458,6 +455,14 @@ fn antigravity_row(app: &str) -> Value {
     let home = local::home_dir();
     let local_st = local::antigravity_stats(&home);
 
+    // 1) 首选：直连本机 Antigravity language_server（桌面端在跑即可，免 CLI、毫秒级）
+    if let Some(mut r) = remote::antigravity_ls_row() {
+        if let Some(ref st) = local_st {
+            attach_tokens(&mut r, st);
+        }
+        return fill_app(r, app);
+    }
+    // 2) 备用：官方 agy CLI
     if let Some(mut r) = remote::antigravity_cli_row() {
         if let Some(ref st) = local_st {
             attach_tokens(&mut r, st);
@@ -521,6 +526,12 @@ fn adapter_quota_row(app: &str) -> Option<Value> {
 }
 
 fn build_row(app: &str) -> Value {
+    let mut row = build_row_inner(app);
+    attach_remote_error(&mut row, app);
+    row
+}
+
+fn build_row_inner(app: &str) -> Value {
     if let Some(custom) = adapter_quota_row(app) {
         return custom;
     }
@@ -536,6 +547,49 @@ fn build_row(app: &str) -> Value {
         "Gemini" => gemini_row(),
         "Antigravity" => antigravity_row(app),
         _ => none_row(app, "不计额"),
+    }
+}
+
+/// 每个 Agent 行对应的远端缓存键：用于把「本次为什么取不到」透传到该行。
+fn error_keys_for(app: &str) -> Vec<String> {
+    match app {
+        "Claude Code" => vec!["login:claude".into(), "oauth:claude".into()],
+        "Codex" => vec!["login:chatgpt".into(), "oauth:codex".into()],
+        "Cursor" => vec![
+            "login:cursor".into(),
+            "oauth:cursor:jwt".into(),
+            "oauth:cursor:bearer".into(),
+        ],
+        "Trae" => vec!["login:trae".into(), "login:trae_cn".into()],
+        "Trae CN" => vec!["login:trae_cn".into(), "login:trae".into()],
+        "Kiro" => vec!["oauth:kiro".into()],
+        "Gemini" => vec!["oauth:gemini".into()],
+        "Antigravity" => vec!["ls:antigravity".into(), "cli:antigravity".into()],
+        "OpenCode" => accounts::KEY_PROVIDERS.iter().map(|p| format!("key:{p}")).collect(),
+        other => {
+            // 自定义适配器的 api_key 额度源
+            let mut keys = vec![format!("key:{}", other.to_ascii_lowercase())];
+            keys.push("key:relay".into());
+            keys
+        }
+    }
+}
+
+/// 远端拉取失败且当前行不是实时成功状态时，把失败原因与可读提示写进行数据（绝不静默空白）。
+fn attach_remote_error(row: &mut Value, app: &str) {
+    if row["freshness"].as_str() == Some("live") || row.get("error_kind").is_some() {
+        return;
+    }
+    let keys = error_keys_for(app);
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if let Some(err) = remote::latest_remote_error(&refs) {
+        let hint = err["hint"].as_str().unwrap_or("暂时无法获取").to_string();
+        row["error"] = err["message"].clone();
+        row["error_kind"] = err["kind"].clone();
+        row["error_hint"] = json!(hint);
+        if row["kind"] == "none" || row["kind"] == "stats" {
+            row["note"] = json!(format!("{hint}（当前显示本地数据）"));
+        }
     }
 }
 
@@ -577,15 +631,37 @@ impl Module for Quota {
     }
 
     fn fetch(&self) -> Result<Value, String> {
-        let hidden: Vec<String> = self
+        let (hidden, added, show_all, proxy_url) = self
             .cfg
             .lock()
-            .map(|c| c.agents.hidden.clone())
+            .map(|c| {
+                (
+                    c.agents.hidden.clone(),
+                    c.agents.added.clone(),
+                    c.agents.quota_show_all,
+                    c.proxy_url.clone(),
+                )
+            })
             .unwrap_or_default();
-        let active: Vec<String> = crate::modules::bus::read_active()
+        // 自定义代理（留空自动跟随环境变量 / Windows 系统代理）
+        remote::set_custom_proxy(&proxy_url);
+
+        let running: Vec<String> = crate::modules::bus::read_active()
             .into_iter()
             .filter(|a| !hidden.iter().any(|h| h.eq_ignore_ascii_case(a)))
             .collect();
+        // 展示策略：默认「显示所有已配置/已绑定的 Agent」，运行中的排前面并亮标；
+        // 关闭后回到严格的「仅显示运行中」。
+        let mut active: Vec<String> = running.clone();
+        if show_all {
+            for a in &added {
+                if !hidden.iter().any(|h| h.eq_ignore_ascii_case(a))
+                    && !active.iter().any(|x| x.eq_ignore_ascii_case(a))
+                {
+                    active.push(a.clone());
+                }
+            }
+        }
 
         if active.is_empty() {
             // 可观察诊断：活跃列表为空时，列出本机已安装但未上岛的已知 Agent，
@@ -618,11 +694,18 @@ impl Module for Quota {
                 "diagnostics": { "installed_not_active": installed },
             }));
         }
-        let all_rows: Vec<Value> = build_rows(&active);
+        let mut all_rows: Vec<Value> = build_rows(&active);
         let mut unmetered: Vec<String> = Vec::new();
         let mut rows: Vec<Value> = Vec::new();
         let mut total_today_tokens = 0u64;
         let mut total_today_cost = 0.0f64;
+
+        // 运行中的 Agent 排前面并亮标（active/running），其余保持原排序稳定
+        for r in all_rows.iter_mut() {
+            let app = r["app"].as_str().unwrap_or("").to_string();
+            r["running"] = json!(running.iter().any(|x| x.eq_ignore_ascii_case(&app)));
+        }
+        all_rows.sort_by_key(|r| if r["running"].as_bool().unwrap_or(false) { 0u8 } else { 1u8 });
 
         for r in all_rows {
             if let Some(t) = r.pointer("/tokens/today_total").and_then(|x| x.as_u64()) {
@@ -643,8 +726,12 @@ impl Module for Quota {
             "rows": rows,
             "unmetered": unmetered,
             "active": active,
+            "running": running,
+            "show_all": show_all,
+            "proxy": remote::system_proxy_summary(),
             "summary": {
                 "active_count": active.len(),
+                "running_count": running.len(),
                 "today_tokens": total_today_tokens,
                 "today_cost_usd": (total_today_cost * 100.0).round() / 100.0,
             },
@@ -687,6 +774,12 @@ fn methods_for(app: &str) -> Value {
                 "id": "minimax", "label": "MiniMax API Key", "type": "key",
                 "configured": accounts::has_key("minimax"),
                 "placeholder": "eyJ…", "hint": "查询 MiniMax 账户余额",
+            },
+            {
+                "id": "relay", "label": "One-API / New-API 中转站", "type": "relay",
+                "configured": accounts::has_key("relay") && accounts::relay_base().is_some(),
+                "base_url": accounts::relay_base().unwrap_or_default(),
+                "placeholder": "sk-…", "hint": "填写中转站 Base URL 与令牌，查询站内剩余额度（兼容 One-API / New-API）",
             },
         ]),
         "Claude Code" => json!([
@@ -765,7 +858,7 @@ pub fn providers_value(added_cfg: &[String]) -> Value {
             "methods": methods_for(&app),
         }));
     }
-    json!({ "agents": agents_out })
+    json!({ "agents": agents_out, "relay_base": accounts::relay_base().unwrap_or_default(), "proxy": remote::system_proxy_summary() })
 }
 
 // ── 命令胶水（main.rs 里注册）───────────────────────────────────────────────
@@ -773,6 +866,22 @@ pub fn providers_value(added_cfg: &[String]) -> Value {
 pub fn set_key_command(provider: &str, key: &str) -> Result<(), String> {
     accounts::set_key(provider, key)?;
     Ok(())
+}
+
+/// 保存 / 清除 One-API / New-API 中转站 Base URL
+pub fn set_relay_base_command(base: &str) -> Result<(), String> {
+    accounts::set_relay_base(base)?;
+    Ok(())
+}
+
+/// 设置页「测试连接」：实时请求某个 Key 提供商的余额接口（不走缓存）
+pub fn test_key_command(provider: &str, draft_key: Option<&str>) -> Value {
+    remote::test_key(provider, draft_key)
+}
+
+/// 设置页网络诊断：当前代理 + 连通性探测
+pub fn network_probe_command(url: &str) -> Value {
+    remote::probe_network(url)
 }
 
 pub fn connect(handle: &tauri::AppHandle, app: &str) -> Result<Value, String> {

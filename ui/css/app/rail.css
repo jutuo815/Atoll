@@ -125,16 +125,24 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
   transform: translateY(-50%);
 }
 
-/* 顶部徽章：只留第一枚环礁（豆包自己），其余收进 Agents 面板 */
+/* 竖排轨道：徽章纵向堆叠。排序优先级（wait > err > run > idle）在 syncBar 完成，
+   这里最多展示前 3 颗；超出的先隐藏，悬停该 Agents 条目区域时展开全部。
+   横排（顶边）行为不受本文件规则影响。 */
 .atoll[data-edge="left"] .bar .agbs,
 .atoll[data-edge="right"] .bar .agbs {
   flex-direction: column;
   gap: 4px;
 }
 
-.atoll[data-edge="left"] .bar .agbs .agb:not(:first-child),
-.atoll[data-edge="right"] .bar .agbs .agb:not(:first-child) {
+.atoll[data-edge="left"] .bar .agbs .agb:nth-child(n+4),
+.atoll[data-edge="right"] .bar .agbs .agb:nth-child(n+4) {
   display: none;
+}
+
+/* 悬停轨道区域：展开全部徽章（纯 CSS :hover，不重建 DOM、不打断环动画） */
+.atoll[data-edge="left"] .bi[data-item="agents"]:hover .agb:nth-child(n+4),
+.atoll[data-edge="right"] .bi[data-item="agents"]:hover .agb:nth-child(n+4) {
+  display: inline-flex;
 }
 
 .atoll[data-edge="left"] .bi[data-item="agents"],

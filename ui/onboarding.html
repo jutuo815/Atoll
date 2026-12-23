@@ -34,9 +34,10 @@
       <div class="ob-main">
         <h3 data-i18n="win.ob.city_step">选一个城市</h3>
         <div class="ob-row">
-          <select id="obCity"></select>
+          <input id="obCitySearch" class="ob-city-in" type="text" autocomplete="off" placeholder="输入城市名，如 北京 / 塔城 / 上海" />
           <span class="ob-msg" id="obCityMsg"></span>
         </div>
+        <div class="ob-cities" id="obCityList"></div>
       </div>
     </section>
 
@@ -50,6 +51,7 @@
           <button class="ob-edge" data-edge="right"><span class="ob-screen right"><i></i></span><b data-i18n="win.ob.edge_right">右侧居中</b></button>
         </div>
         <label class="ob-check"><input type="checkbox" id="obAuto" checked><span data-i18n="win.ob.autostart">开机自动启动 Atoll</span></label>
+        <div class="ob-hotkeys" id="obHotkeys"></div>
       </div>
     </section>
   </main>

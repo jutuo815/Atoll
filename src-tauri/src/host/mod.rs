@@ -116,8 +116,60 @@ pub fn log_emit_err(label: &str, res: Result<(), tauri::Error>) {
 
 // ── 单实例 ───────────────────────────────────────────────────────────────
 
+/// 第二实例：触发命名事件叫醒已有实例（替代靠窗口标题匹配的 focus_app，托盘隐藏 / 多显示器时也必达）。
+#[cfg(windows)]
+pub fn signal_existing_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    let wide: Vec<u16> = "Local\\AtollWakeEvent".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        match CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) {
+            Ok(ev) => {
+                let ok = SetEvent(ev).is_ok();
+                let _ = CloseHandle(ev);
+                ok
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// 主实例：后台线程等待唤醒事件，收到后显示并置顶岛窗口、刷新前端。
+#[cfg(windows)]
+pub fn spawn_wake_listener(app: tauri::AppHandle) {
+    use tauri::{Emitter, Manager};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    let wide: Vec<u16> = "Local\\AtollWakeEvent".encode_utf16().chain(std::iter::once(0)).collect();
+    let ev = unsafe { CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) };
+    let Ok(ev) = ev else {
+        log_line("[single-instance] 创建唤醒事件失败");
+        return;
+    };
+    // HANDLE 不是 Send：转成 usize 再在线程里还原
+    let ev_raw = ev.0 as usize;
+    let _ = std::thread::Builder::new().name("atoll-wake".into()).spawn(move || unsafe {
+        let ev = windows::Win32::Foundation::HANDLE(ev_raw as *mut core::ffi::c_void);
+        loop {
+            if WaitForSingleObject(ev, u32::MAX) != WAIT_OBJECT_0 {
+                break;
+            }
+            log_line("[single-instance] 收到第二实例唤醒信号，显示岛窗口");
+            if let Some(win) = app.get_webview_window("atoll") {
+                let _ = win.show();
+                let _ = win.set_always_on_top(true);
+                let _ = win.set_focus();
+            }
+            log_emit_err("wake", app.emit("atoll://wake", ()));
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(ev);
+    });
+}
+
 /// 命名互斥锁：同一会话里只允许一个 Atoll。第二个实例不再静默退出，而是
-/// 先记日志、尽力唤起已有实例（见 `main.rs` 的第二实例分支）。
+/// 先记日志、触发唤醒事件叫出已有实例（见 `main.rs` 的第二实例分支）。
 /// 优先 `Global\AtollSingleInstance`（跨会话唯一），无权限时退到 `Local\`。
 #[cfg(windows)]
 pub fn acquire_single_instance() -> bool {

@@ -55,6 +55,10 @@
     "shortDescription": "Atoll — 屏幕边缘的 AI 仪表盘",
     "longDescription": "Atoll 是贴在屏幕边缘的 AI 仪表盘：Agent 状态、额度、天气、万年历、剪贴板中转站与截图 OCR。",
     "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
       "nsis": {
         "languages": ["SimpChinese"],
         "displayLanguageSelector": false,

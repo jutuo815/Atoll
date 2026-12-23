@@ -6,7 +6,7 @@
 
   const cfg = f.cfg, ui = f.ui, ap = f.ap, wx = f.wx, qw = f.qw,
     clips = f.clips, searchs = f.searchs, stashc = f.stashc, barCfg = f.barCfg,
-    seg = f.seg, sw = f.sw, row = f.row, chip = f.chip, esc = f.esc, t = f.t,
+    agentsCfg = f.agentsCfg, seg = f.seg, sw = f.sw, row = f.row, chip = f.chip, esc = f.esc, t = f.t,
     isEnabled = f.isEnabled, isEn = f.isEn;
   const PRESET_FONTS = f.PRESET_FONTS;
 
@@ -58,6 +58,21 @@
           ])
         )}
         ${row(t("set.privacy"), t("set.privacy.desc"), sw("privacy", c.privacy !== false))}
+      </div>
+      <div class="set-card">
+        <div class="set-ctl-row">
+          <div class="set-l" style="flex-basis:100%"><b>${esc(isEn() ? "Network proxy" : "网络代理")}</b>
+            <span style="font-size:11.5px;color:var(--t3)">${esc(
+              isEn()
+                ? "Leave empty to follow HTTPS_PROXY / Windows system proxy automatically"
+                : "留空自动跟随环境变量与 Windows 系统代理（Clash / v2rayN 等）"
+            )}</span></div>
+          <div class="set-form" style="flex-basis:100%">
+            <input class="set-in grow" id="proxyUrl" data-change="proxy-url" value="${esc(c.proxy_url || "")}" placeholder="http://127.0.0.1:7890" />
+            <button class="chip" data-act="net-probe">${esc(isEn() ? "Test" : "连通性测试")}</button>
+          </div>
+          ${S.netProbe && S.netProbe.text ? `<div class="set-out ${S.netProbe.ok ? "ok" : "bad"}" style="flex-basis:100%"><span class="k">${S.netProbe.ok ? "✓" : "✕"}</span><span>${esc(S.netProbe.text)}</span></div>` : ""}
+        </div>
       </div>
     </div>`;
   }
@@ -305,9 +320,28 @@
     const hint = m.hint ? esc(m.hint) : "";
     const configured = !!m.configured;
 
-    if (m.type === "key") {
+    if (m.type === "key" || m.type === "relay") {
       const ph = configured ? esc(t("set.quota.saved")) : placeholder || hint || label;
+      const tr = S.quotaProviders.test || {};
+      const testRes = tr[m.id];
+      const testOut = testRes
+        ? `<div class="set-out ${testRes.ok ? "ok" : "bad"}"><span class="k">${testRes.ok ? "✓" : "✕"}</span><span>${esc(
+            testRes.ok ? String(testRes.detail || "连接成功") : `${testRes.hint || "测试失败"}：${testRes.message || ""}`
+          )}</span></div>`
+        : "";
+      const baseRow =
+        m.type === "relay"
+          ? `<div class="set-ctl-row">
+              <div class="set-l" style="flex-basis:100%"><b>${esc(isEn() ? "Relay Base URL" : "中转站 Base URL")}</b></div>
+              <div class="set-form" style="flex-basis:100%">
+                <input class="set-in grow" id="relayBase" data-change="relay-base" value="${esc(
+                  m.base_url || S.quotaProviders.relay_base || ""
+                )}" placeholder="https://your-relay.example.com" />
+              </div>
+            </div>`
+          : "";
       return `<div class="q-method">
+        ${baseRow}
         <div class="q-method-head"><b>${label}</b>${
           configured
             ? `<span class="q-tag ok">${esc(t("set.quota.configured"))}</span>`
@@ -316,8 +350,10 @@
         <div class="set-form">
           <input class="set-in grow" id="qk-${id}" type="password" autocomplete="off" placeholder="${ph}" />
           <button class="chip" data-act="quota-key-save" data-provider="${id}" data-app="${app}">${esc(t("btn.save"))}</button>
+          <button class="chip" data-act="quota-test-key" data-provider="${id}" data-app="${app}">${esc(isEn() ? "Test" : "测试连接")}</button>
           ${configured ? `<button class="chip plain" data-act="quota-key-clear" data-provider="${id}" data-app="${app}">${esc(t("set.quota.clear"))}</button>` : ""}
         </div>
+        ${testOut}
         ${hint && !configured ? `<div class="set-sub">${hint}</div>` : ""}
       </div>`;
     }
@@ -374,10 +410,21 @@
           <span style="font-size:12px;color:var(--t3)">开箱默认不预置任何 Agent。在「Agent 接入」添加后，岛上与这里会自动同步显示对应 Agent 的额度、积分或用量。</span>
           <button class="chip on" data-act="goto-agents-page">前往添加 Agent</button>
         </div></div>`;
+    const showAll = agentsCfg().quota_show_all !== false;
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.quota"))}</div>
       <div class="set-hint">${esc(t("set.quota.desc"))}</div>
-      ${loading}${err}${cards}
+      <div class="set-card">
+        ${row(
+          isEn() ? "Show all configured Agents" : "显示所有已配置 / 已绑定的 Agent",
+          isEn()
+            ? "Off = only running Agents. On = keep showing remaining quota after closing the IDE."
+            : "关闭后仅显示正在运行的 Agent；开启后关掉 IDE 也能看到剩余积分与重置倒计时（运行中的排前面并亮标）",
+          sw("quota-show-all", showAll)
+        )}
+        ${S.quotaProviders.proxy ? `<div class="set-sub">${esc(isEn() ? "Current network: " : "当前网络：")}${esc(S.quotaProviders.proxy)}</div>` : ""}
+      </div>
+      ${S.quotaProviders.error ? "" : ""}${loading}${err}${cards}
     </div>`;
   }
 

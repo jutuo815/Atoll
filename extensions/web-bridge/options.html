@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atoll Web Bridge</title>
+  <style>
+    :root {
+      --fg: #1f2328;
+      --muted: #656d76;
+      --line: #d8dee4;
+      --card: #ffffff;
+      --bg: #f6f8fa;
+      --ok: #1a7f37;
+      --warn: #bc4c00;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      color: var(--fg);
+      background: var(--bg);
+    }
+    h1 { font-size: 20px; margin: 0 0 16px; }
+    h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+      max-width: 640px;
+    }
+    .row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+    .row label { flex: 1; }
+    .status-ok { color: var(--ok); font-weight: 600; }
+    .status-bad { color: var(--warn); font-weight: 600; }
+    .muted { color: var(--muted); font-size: 12px; }
+    button, select {
+      font: inherit;
+      padding: 6px 12px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      cursor: pointer;
+    }
+    button { background: #0969da; color: #fff; border-color: #0969da; }
+    button:hover { background: #0860ca; }
+    code {
+      background: #f0f3f6;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    p { margin: 8px 0; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <h1>Atoll Web Bridge · 网页 AI 状态上岛</h1>
+
+  <section class="card">
+    <h2>连接状态</h2>
+    <div id="status">读取中…</div>
+  </section>
+
+  <section class="card">
+    <h2>站点开关（关闭后不再上报该站点）</h2>
+    <div id="site-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>手动测试</h2>
+    <div class="row">
+      <select id="test-site"></select>
+      <button id="test-btn">发送测试事件</button>
+    </div>
+    <p id="test-result" class="muted"></p>
+  </section>
+
+  <section class="card">
+    <h2>注册与隐私说明</h2>
+    <p>扩展 ID：<code id="ext-id"></code></p>
+    <p>本机宿主清单：<code>%APPDATA%\atoll\webbridge-host.json</code>；
+       注册表：<code>HKCU\Software\Google\Chrome\NativeMessagingHosts\com.atoll.webbridge</code>
+       （Edge 为 <code>HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.atoll.webbridge</code>）。</p>
+    <p>隐私：只上报状态枚举（thinking / run / done / err）与对话标题（截断 60 字符）；
+       不上报对话正文、提问、回复，也不读取 URL 的 query 参数与 hash。</p>
+  </section>
+
+  <script src="rules.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

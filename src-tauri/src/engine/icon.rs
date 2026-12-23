@@ -1,15 +1,24 @@
 // 应用图标（§11 第 6 步）：Agent 徽章用的是**应用自己的 logo**，不打包素材。
 //
-// 取法顺序（越靠前越准）：
-//   1. **正在跑的进程**：按进程名找到真实 exe 路径 —— 装在哪、是不是商店包都不影响
-//   2. 商店包：exe 在 WindowsApps 里，就往上找 `Assets\Square44x44Logo*.png`（纯图标不带底，最合适）
-//   3. exe 里抽图标：`ExtractIconExW`，不行再退 `SHGetFileInfoW`
-//   4. 都不行 → None，前端退字母（不会画个问号）
+// v2 通用解析管线（消灭 `known()` 垄断；`known()` 只是内置模板表）：
+//   1. **显式图标**：`icon_path` / `icon_data_url`（用户在设置页换的图）→ `custom`
+//   2. **UWP 包**：exe 在 WindowsApps 里 → 向上找 `AppxManifest.xml`，解析 `<Logo>` 与
+//      `uap:VisualElements` 的 `Square44x44Logo` / `Square150x150Logo` → `uwp_assets`
+//   3. **package_family 通配扫描** `%LOCALAPPDATA%\Packages\`（**禁止**遍历无权限的
+//      `C:\Program Files\WindowsApps` 根目录）→ `package_scan`
+//   4. **运行中主进程 exe**：优先「拥有可见窗口的 PID」，避开 Electron 渲染子进程 / helper
+//      → `exe_jumbo`（JUMBO / EXTRALARGE）或 `exe_shell`（ExtractIconEx / SHGetFileInfo 兜底）
+//   5. **pid 直抽**：`QueryFullProcessImageNameW` 拿到 exe 再抽
+//   6. 都不行 → `None`，前端退字母 + `brand_color`（不画问号）
 //
-// 抽到后转成 PNG 存 `%APPDATA%\atoll\icons\<名字>-<源文件修改时间>.png`。
-// 文件名带源文件修改时间，应用升级后图标自动跟着换（旧文件只是没人读了）。
+// 抽图质量：`alpha > 16` 包围盒自动裁剪；有效内容宽高 < 画布 60% 或偏一角时，裁出后按
+// 84% 安全占比居中绘制到 128×128，再 Lanczos 缩放。缓存文件 `<slug>-<stamp>-v3.png`，
+// `rev`（源文件 mtime + 管线版本 + 尺寸）参与前端热更新；索引 key 统一小写、大小写不敏感。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+/* ── 旧兼容：已知应用表（v1 API 保留，测试依赖）────────────────────────────── */
 
 /// 一个已知应用
 #[derive(Clone, Debug)]
@@ -55,6 +64,10 @@ impl Source {
     }
 
     /// 提取徽章图标时允许查看的进程名：桌面型只看主程序，CLI 型可以看别名
+    ///
+    /// v3 起图标请求统一走 `IconRequest`（由调用方给全 process_keys / exe / package_family），
+    /// 这个旧表辅助函数保留给仍按 `known()` 逐条装配的调用方，故标 dead_code。
+    #[allow(dead_code)]
     pub fn icon_keys(&self) -> Vec<String> {
         if self.desktop {
             self.main_keys()
@@ -177,6 +190,330 @@ pub fn known() -> Vec<Source> {
     ]
 }
 
+/* ── v2 契约：请求 / 结果 / 入口 ────────────────────────────────────────── */
+
+/// 一次图标解析请求（契约 §2.4）。
+#[derive(Clone, Debug, Default)]
+pub struct IconRequest {
+    pub app: String,
+    /// 进程名匹配前缀（小写、无 .exe）
+    pub process_keys: Vec<String>,
+    /// 桌面型应用：抽图只认主进程，不去看别名 / 渲染子进程。
+    /// 当前管线已由调用方把主进程放在 `process_keys` 首位，故这里只作语义留痕。
+    #[allow(dead_code)]
+    pub desktop: bool,
+    /// 已知 exe 路径（支持 `%VAR%` 展开）
+    pub exe: Option<String>,
+    /// 商店包族名，支持 `*` 通配（如 `Facebook.Muse_*`）
+    pub package_family: Option<String>,
+    /// 显式本地图标路径（png/ico/svg/jpg，支持 `%VAR%`）
+    pub icon_path: Option<String>,
+    /// 显式 `data:image/...;base64,...`
+    pub icon_data_url: Option<String>,
+    /// 已知 PID（动态 Agent 追图）
+    pub pid: Option<u32>,
+}
+
+/// 一次图标解析结果。
+#[derive(Clone, Debug)]
+pub struct IconResult {
+    pub data_url: String,
+    /// `"custom" | "uwp_assets" | "package_scan" | "exe_jumbo" | "exe_shell"`
+    pub source: &'static str,
+    /// 缓存版本哈希（源文件 mtime + 管线版本 + 尺寸），前端据此热更新
+    pub rev: String,
+}
+
+/// 管线版本号：抽图质量管线变了就 +1，旧尺寸 / 旧裁剪的缓存不再复用
+const PIPELINE_VERSION: &str = "v3";
+/// 徽章最终画布边长（24/26px 与高 DPI 下都干净）
+const ICON_SIZE: u32 = 128;
+
+/// 同步真抽（可慢）：按管线顺序逐级尝试，全部失败返回 `None`。
+pub fn resolve(req: &IconRequest) -> Option<IconResult> {
+    // 1. 显式 data URL 直接用，不再落盘缓存
+    if let Some(url) = req.icon_data_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Some(IconResult {
+            rev: rev_of(url.as_bytes()),
+            data_url: url.trim().to_string(),
+            source: "custom",
+        });
+    }
+
+    // 2. 显式本地路径（png 解码裁剪；ico/jpg 走 shell；svg 无栅格化依赖，退 None）
+    if let Some(raw) = req.icon_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(result) = from_icon_path(raw) {
+            return Some(result);
+        }
+    }
+
+    // 3. 定位 exe 候选：pid 直抽 > 运行中主进程 > 记录的安装路径
+    let exe = req
+        .pid
+        .and_then(exe_of_pid)
+        .or_else(|| exe_of_running_keys(&req.process_keys))
+        .or_else(|| {
+            req.exe
+                .as_deref()
+                .map(expand_env_path)
+                .filter(|p| Path::new(p).is_file())
+                .map(PathBuf::from)
+        });
+
+    if let Some(exe) = exe {
+        // 商店包：exe 在 WindowsApps 里 → 先取包内成图。这类 exe 自带图标往往是系统的
+        // 「未知应用」占位图（Muse 实测抽出来是白框+蓝块），所以不能沿用桌面程序的顺序。
+        if let Some(root) = package_root_of(&exe) {
+            // 清单登记的 logo（含 Assets 之外、150x150 版本）优先于扫 Assets 目录
+            if let Some(result) = manifest_logo(&root, req.app.trim()) {
+                return Some(result);
+            }
+            if let Some(png) = find_package_logo(&root) {
+                if let Some(result) = cached_source(req.app.trim(), &png, "uwp_assets", || {
+                    process_logo(&png, "uwp_assets")
+                }) {
+                    return Some(result);
+                }
+            }
+        }
+        // 4. 从 exe 抽图标（JUMBO → ExtractIconEx → shell 兜底）
+        if let Some(result) = cached_exe(req.app.trim(), &exe) {
+            return Some(result);
+        }
+    }
+
+    // 5. package_family 通配扫描 LOCALAPPDATA\Packages（不碰 Program Files\WindowsApps 根目录）
+    if let Some(family) = req.package_family.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(result) = scan_package_family(family, req.app.trim()) {
+            return Some(result);
+        }
+    }
+
+    None
+}
+
+/// 进程内图标缓存（key 统一小写）；`invalidate` 与 `resolve_cached` 共用同一份。
+static CACHE: std::sync::OnceLock<std::sync::RwLock<HashMap<String, IconResult>>> =
+    std::sync::OnceLock::new();
+/// 未抽到条目的上次重试时刻：10s 内不重扫进程表 + 抽 exe。
+static LAST_MISS: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+
+/// 只读内存缓存，**绝不触发抽图**。
+///
+/// 给 2.5s 轮询的 `agents::fetch()` 用：抽图（shell / jumbo / PNG 解码 + Lanczos）
+/// 可能几十上百毫秒，绝不能占用模块取数线程的预算。未命中时配合 `warm()` 后台补抽，
+/// 前端凭 `icon_rev` 变化做热更新，徽章会在下一拍自动换上。
+pub fn peek_cached(app: &str) -> Option<IconResult> {
+    let key = app.trim().to_ascii_lowercase();
+    let lock = CACHE.get()?;
+    lock.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+}
+
+/// 后台预热：缓存未命中时起一个一次性线程抽图并写回缓存。
+///
+/// 同一 app 同时只允许一个在飞线程，避免每 2.5s 刷一堆线程；抽不到也只记 miss，
+/// 由 `resolve_cached` 的 10s 节流兜底重试。
+pub fn warm(req: IconRequest) {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    static INFLIGHT: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+
+    let key = req.app.trim().to_ascii_lowercase();
+    if peek_cached(&key).is_some() {
+        return;
+    }
+    let set = INFLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let mut g = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.insert(key.clone()) {
+            return;
+        }
+    }
+    let key_for_thread = key.clone();
+    let spawned = std::thread::Builder::new()
+        .name("atoll-icon-warm".into())
+        .spawn(move || {
+            let _ = resolve_cached(&req);
+            if let Some(s) = INFLIGHT.get() {
+                if let Ok(mut g) = s.lock() {
+                    g.remove(&key_for_thread);
+                }
+            }
+        });
+    if spawned.is_err() {
+        // 线程起不来也不能让在飞标记永久卡住
+        if let Some(s) = INFLIGHT.get() {
+            if let Ok(mut g) = s.lock() {
+                g.remove(&key);
+            }
+        }
+    }
+}
+
+/// 进程内缓存；缺失项 10s 后台重试（应用在启动之后才打开时，图标不用重启岛也能出现）。
+pub fn resolve_cached(req: &IconRequest) -> Option<IconResult> {
+    use std::sync::{Mutex, RwLock};
+    use std::time::{Duration, Instant};
+
+    let key = req.app.trim().to_ascii_lowercase();
+    let lock = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(r) = lock.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Some(r.clone());
+    }
+
+    let retry = {
+        let mut last = LAST_MISS
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let due = last.map_or(true, |t| t.elapsed() >= Duration::from_secs(10));
+        if due {
+            *last = Some(Instant::now());
+        }
+        due
+    };
+    if !retry {
+        return None;
+    }
+
+    let result = resolve(req)?;
+    lock.write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, result.clone());
+    Some(result)
+}
+
+/// 清内存缓存 + 删磁盘缓存，强制下次重抽（设置页「重新抽图」用）。
+pub fn invalidate(app: &str) {
+    let key = app.trim().to_ascii_lowercase();
+    if let Some(lock) = CACHE.get() {
+        lock.write().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    }
+    // 磁盘缓存：slug 前缀匹配，清掉这个应用旧版本戳的所有 png
+    let slug = slug_of(app);
+    let dir = cache_dir();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(&slug) && name.ends_with(".png") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// 取某个旧 Source 的图标 data URL；取不到就 `None`（前端退字母）。v1 兼容入口。
+///
+/// v3 的行装配已改走 `resolve_cached(&IconRequest)`，这里只留给仍按旧表取图的调用方。
+#[allow(dead_code)]
+pub fn icon_data_url(src: &Source) -> Option<String> {
+    let req = request_from_source(src);
+    if let Some(r) = resolve(&req) {
+        return Some(r.data_url);
+    }
+    // 旧兼容：配好的商店包目录（绝对路径）——新管线按包族名扫 LOCALAPPDATA\Packages，
+    // 这里保留老的绝对目录兜底，避免老配置突然掉图。
+    if let Some(dir) = src.package_dir.as_deref() {
+        if let Some(png) = find_package_logo(Path::new(dir)) {
+            return cached_source(src.app, &png, "package_scan", || {
+                process_logo(&png, "package_scan")
+            })
+            .map(|r| r.data_url);
+        }
+    }
+    None
+}
+
+/// 全部已知应用 → data URL（取不到的没有这一项）。旧 API，key 统一小写。
+pub fn cached_map() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for src in &known() {
+        if let Some(r) = resolve_cached(&request_from_source(src)) {
+            // 契约：索引 key 统一小写；同时写原大小写键，兼容尚未改造的旧调用方
+            out.insert(src.app.to_ascii_lowercase(), r.data_url.clone());
+            out.insert(src.app.to_string(), r.data_url);
+        }
+    }
+    out
+}
+
+/// 把旧 `Source` 折成 v2 请求（旧表 → 新管线的适配层）。
+///
+/// `pub`：`agents` 模块对「旧版内置 Coding Agent」仍然按 `icon::known()` 逐条装配
+/// 行数据，需要用同一套折算规则喂给新管线，避免两处各写一份导致图标来源漂移。
+pub fn request_from_source(src: &Source) -> IconRequest {
+    // 旧 package_dir 是绝对目录（…\WindowsApps\<包族名>），取basename 当 family 兜底
+    let family = src
+        .package_dir
+        .as_deref()
+        .and_then(|d| d.rsplit('\\').next())
+        .map(str::to_string);
+    IconRequest {
+        app: src.app.to_string(),
+        process_keys: src.process_keys(),
+        desktop: src.desktop,
+        exe: src.exe.clone(),
+        package_family: family,
+        icon_path: None,
+        icon_data_url: None,
+        pid: None,
+    }
+}
+
+/* ── 颜色：按名字哈希生成低饱和度高级色 ──────────────────────────────────── */
+
+/// 外部配置了 `#RRGGBB` 就用配置值；否则按 app 名哈希出一个低饱和度、中高明度的高级色。
+/// 同一名 → 同一色（稳定，不随随机数变）。
+pub fn brand_color_for(app: &str, configured: Option<&str>) -> String {
+    if let Some(c) = configured.map(str::trim).filter(|s| is_hex_color(s)) {
+        return c.to_ascii_lowercase();
+    }
+    // FNV-1a 64：纯整数哈希，不依赖随机源，跨进程结果一致
+    let mut hash: u64 = 1469598103934665603;
+    for b in app.trim().to_ascii_lowercase().bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let hue = (hash % 360) as f64;
+    // 饱和度 42%–59%、明度 55%–66%：避开高饱和刺眼色和纯黑纯白
+    let sat = 0.42 + ((hash >> 8) % 18) as f64 / 100.0;
+    let light = 0.55 + ((hash >> 16) % 12) as f64 / 100.0;
+    hsl_to_hex(hue, sat, light)
+}
+
+/// 校验 `#RRGGBB`（大小写均可）。
+fn is_hex_color(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 7
+        && b[0] == b'#'
+        && b[1..].iter().all(|c| c.is_ascii_hexdigit())
+}
+
+/// HSL(0–360, 0–1, 0–1) → `#RRGGBB`
+fn hsl_to_hex(hue: f64, sat: f64, light: f64) -> String {
+    let c = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+    let hp = hue / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = light - c / 2.0;
+    let ch = |v: f64| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", ch(r), ch(g), ch(b))
+}
+
+/* ── 缓存 / 版本戳 / 文件路径 ────────────────────────────────────────────── */
+
 fn cache_dir() -> PathBuf {
     crate::engine::paths::icons_dir()
 }
@@ -200,116 +537,108 @@ fn data_url_of(png_bytes: &[u8]) -> String {
     )
 }
 
-/// 取某个应用的图标 data URL；取不到就 None（前端退字母）
-pub fn icon_data_url(src: &Source) -> Option<String> {
-    // 1. 正在跑的进程：真实 exe 路径（桌面型只看主程序，绝不被 CLI / helper 换图）
-    for key in src.icon_keys() {
-        let Some(exe) = exe_of_running(&key) else {
-            continue;
-        };
-        // 商店包（exe 在 WindowsApps 里）**先取包内成图**：这类 exe 自带的图标
-        // 往往就是系统的「未知应用」占位图（Muse 实测抽出来是白框+蓝块），
-        // 所以不能沿用桌面程序的顺序。
-        if let Some(root) = package_root_of(&exe) {
-            if let Some(png) = find_package_logo(&root) {
-                if let Some(url) = cached_or_make(src.app, &png, || {
-                    std::fs::read(&png).map_err(|e| e.to_string())
-                }) {
-                    return Some(url);
-                }
-            }
-        }
-        if let Some(url) = from_exe(src.app, &exe) {
-            return Some(url);
-        }
-    }
-
-    // 2. 没在跑：用记下来的安装位置
-    if let Some(exe) = src.exe.as_deref() {
-        let p = Path::new(exe);
-        if p.is_file() {
-            if let Some(url) = from_exe(src.app, p) {
-                return Some(url);
-            }
-        }
-    }
-
-    // 3. 配好的商店包目录
-    if let Some(dir) = src.package_dir.as_deref() {
-        if let Some(png) = find_package_logo(Path::new(dir)) {
-            if let Some(url) = cached_or_make(src.app, &png, || {
-                std::fs::read(&png).map_err(|e| e.to_string())
-            }) {
-                return Some(url);
-            }
-        }
-    }
-
-    None
+/// 缓存文件名 slug：小写、空格转连字符
+fn slug_of(app: &str) -> String {
+    app.trim().to_ascii_lowercase().replace(' ', "-")
 }
 
-/// 全部已知应用 → data URL（取不到的没有这一项）。
-/// 进程内缓存；但缓存里缺的条目会在下次调用时**再尝试抽取并补进去**——
-/// 应用在启动之后才打开时，图标不需要重启岛也能出现。
-pub fn cached_map() -> std::collections::HashMap<String, String> {
-    use std::sync::{OnceLock, RwLock};
-    static MAP: OnceLock<RwLock<std::collections::HashMap<String, String>>> = OnceLock::new();
-    let lock = MAP.get_or_init(|| RwLock::new(std::collections::HashMap::new()));
+/// rev：源文件 mtime + 管线版本 + 画布尺寸 的 sha256 前 8 位；前端据此判断是否热更新。
+fn rev_of(key: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(key);
+    let digest = h.finalize();
+    digest[..4]
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
 
-    let sources = known();
-    let missing = {
-        let g = lock.read().unwrap_or_else(|e| e.into_inner());
-        sources
-            .iter()
-            .any(|s| !s.app.is_empty() && !g.contains_key(s.app))
+/// 缓存命中就读缓存；否则跑一次 `make` 拿到 PNG 字节再写缓存。
+/// `make` 同时回传图标来源（jumbo / shell），用于前端展示与诊断。
+fn cached_source(
+    app: &str,
+    version_src: &Path,
+    default_source: &'static str,
+    make: impl FnOnce() -> Result<(Vec<u8>, &'static str), String>,
+) -> Option<IconResult> {
+    let stamp = stamp_of(version_src);
+    let rev = rev_of(format!("{stamp}|{PIPELINE_VERSION}|{ICON_SIZE}").as_bytes());
+    let dir = cache_dir();
+    let slug_source = if app.trim().is_empty() {
+        version_src.file_name()?.to_string_lossy().into_owned()
+    } else {
+        app.trim().to_string()
     };
-    if missing {
-        use std::sync::{Mutex, OnceLock};
-        use std::time::{Duration, Instant};
-        // 未抽到的图标不要每轮刷新都重扫进程表 + 抽 exe（10s 再试一次即可）
-        static LAST_MISS: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
-        let retry = {
-            let mut last = LAST_MISS
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let due = last.map_or(true, |t| t.elapsed() >= Duration::from_secs(10));
-            if due {
-                *last = Some(Instant::now());
-            }
-            due
-        };
-        if retry {
-            let mut made = Vec::new();
-            for src in &sources {
-                let already = {
-                    let g = lock.read().unwrap_or_else(|e| e.into_inner());
-                    g.contains_key(src.app)
-                };
-                if !already {
-                    if let Some(url) = icon_data_url(src) {
-                        made.push((src.app.to_string(), url));
-                    }
-                }
-            }
-            if !made.is_empty() {
-                let mut g = lock.write().unwrap_or_else(|e| e.into_inner());
-                for (k, v) in made {
-                    g.insert(k, v);
-                }
+    let slug = slug_of(&slug_source);
+    // v3 = 包围盒裁剪 + 84% 安全占比；旧 v2 / v1 缓存不复用
+    let target = dir.join(format!("{slug}-{stamp}-{PIPELINE_VERSION}.png"));
+
+    let (bytes, source) = if let Ok(b) = std::fs::read(&target) {
+        if b.is_empty() {
+            return None;
+        }
+        (b, default_source)
+    } else {
+        let (made, source) = make().ok()?;
+        if made.is_empty() {
+            return None;
+        }
+        std::fs::create_dir_all(&dir).ok()?;
+        let _ = std::fs::write(&target, &made);
+        // 同一个应用旧版本戳的缓存文件没用了：清掉，别让目录越积越多
+        prune_old_slug(&dir, &slug, &target);
+        (made, source)
+    };
+    Some(IconResult {
+        data_url: data_url_of(&bytes),
+        source,
+        rev,
+    })
+}
+
+/// 清掉同 slug 下除 `keep` 之外的旧 png 缓存。
+fn prune_old_slug(dir: &Path, slug: &str, keep: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.path() != keep && name.starts_with(slug) && name.ends_with(".png") {
+                let _ = std::fs::remove_file(e.path());
             }
         }
     }
-    lock.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// 从 exe 抽图标（带缓存）
-fn from_exe(app: &str, exe: &Path) -> Option<String> {
-    if !exe.is_file() {
+/* ── 本地图标路径 ────────────────────────────────────────────────────────── */
+
+fn from_icon_path(raw: &str) -> Option<IconResult> {
+    let expanded = expand_env_path(raw);
+    let p = Path::new(&expanded);
+    if !p.is_file() {
         return None;
     }
-    cached_or_make(app, exe, || extract_from_exe(exe))
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => {
+            let bytes = std::fs::read(p).ok()?;
+            cached_source("", p, "custom", move || {
+                process_png_bytes(&bytes).map(|b| (b, "custom"))
+            })
+        }
+        // ico / jpg：走 shell 图标通道（仓库不带图像栅格化库）
+        "ico" | "jpg" | "jpeg" => {
+            cached_source("", p, "custom", || extract_from_exe(p))
+        }
+        // svg：当前没有栅格化依赖；显式 svg 路径在前端退字母，这里不报错、不造占位图
+        _ => None,
+    }
 }
+
+/* ── 商店包：清单解析 + Assets 打分 ───────────────────────────────────────── */
 
 /// exe 属于商店包的话，返回包根目录（含 Assets 的那一层）
 fn package_root_of(exe: &Path) -> Option<PathBuf> {
@@ -323,118 +652,143 @@ fn package_root_of(exe: &Path) -> Option<PathBuf> {
     None
 }
 
-/// 按进程名前缀找正在跑的 exe（找到第一个就够）
-#[cfg(windows)]
-fn exe_of_running(key: &str) -> Option<PathBuf> {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+/// 解析包根目录下的 `AppxManifest.xml`，取清单登记的 logo 候选图（`<Logo>` 与
+/// `Square44x44Logo` / `Square150x150Logo`）。清单是 XML 但仓库不引入 xml crate；
+/// 这里按属性名 / 元素名做轻量文本解析——包清单结构稳定，路径相对包根，不追求通用校验。
+fn manifest_logo(root: &Path, app: &str) -> Option<IconResult> {
+    let manifest = root.join("AppxManifest.xml");
+    let text = std::fs::read_to_string(&manifest).ok()?;
+    let mut best: Option<(u32, PathBuf)> = None;
+    for rel in manifest_paths(&text) {
+        let p = root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if !p.is_file() {
+            continue;
+        }
+        // 44x44 按大小 / unplated 打分；清单里其它规格（150x150、StoreLogo）默认 44 参与
+        let score = logo_score(&p.file_name()?.to_string_lossy()).unwrap_or(44);
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((score, p));
+        }
+    }
+    let (_, png) = best?;
+    cached_source(app, &png, "uwp_assets", || process_logo(&png, "uwp_assets"))
+}
 
-    let key = key.to_ascii_lowercase();
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+/// 从清单文本里抽出候选 logo 相对路径（斜杠归一化）。
+fn manifest_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend(element_text(text, "logo"));
+    for attr in ["Square44x44Logo", "Square150x150Logo"] {
+        out.extend(attr_values(text, attr));
+    }
+    out.dedup();
+    out
+}
 
-    let mut entry = PROCESSENTRY32W {
-        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut more = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
-    let mut found: Option<PathBuf> = None;
-
-    while more && found.is_none() {
-        let end = entry
-            .szExeFile
-            .iter()
-            .position(|c| *c == 0)
-            .unwrap_or(entry.szExeFile.len());
-        let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-        let stem = name.trim_end_matches(".exe");
-
-        if crate::engine::activate::stem_matches(stem, &key) {
-            if let Ok(h) = unsafe {
-                OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION,
-                    false,
-                    entry.th32ProcessID,
-                )
-            } {
-                let mut buf = [0u16; 1024];
-                let mut len = buf.len() as u32;
-                if unsafe {
-                    QueryFullProcessImageNameW(
-                        h,
-                        PROCESS_NAME_WIN32,
-                        PWSTR(buf.as_mut_ptr()),
-                        &mut len,
-                    )
-                }
-                .is_ok()
-                {
-                    found = Some(PathBuf::from(String::from_utf16_lossy(
-                        &buf[..len as usize],
-                    )));
-                }
-                unsafe {
-                    let _ = CloseHandle(h);
+/// 取某个 XML 属性的值（属性名忽略大小写；引号包裹）。
+fn attr_values(text: &str, name: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(&needle) {
+        let start = from + pos;
+        let after = start + needle.len();
+        let rest = &text[after..];
+        if let Some(eq) = rest.find('=') {
+            let rest2 = &rest[eq + 1..];
+            if let Some(q) = rest2.find('"') {
+                let val = &rest2[q + 1..];
+                if let Some(end) = val.find('"') {
+                    let v = val[..end].replace('\\', "/");
+                    if !v.is_empty() {
+                        out.push(v);
+                    }
                 }
             }
         }
-        more = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
+        from = after;
     }
-
-    unsafe {
-        let _ = CloseHandle(snap);
-    }
-    found
+    out
 }
 
-#[cfg(not(windows))]
-fn exe_of_running(_key: &str) -> Option<PathBuf> {
-    None
-}
-
-/// 缓存命中就读缓存；否则跑一次 `make` 拿到 PNG 字节再写缓存
-fn cached_or_make(
-    app: &str,
-    version_src: &Path,
-    make: impl FnOnce() -> Result<Vec<u8>, String>,
-) -> Option<String> {
-    let stamp = stamp_of(version_src);
-    let dir = cache_dir();
-    let slug = app.to_ascii_lowercase().replace(' ', "-");
-    let prefix = format!("{slug}-");
-    // v2 = 高清抽图（SHIL_JUMBO 256 → Lanczos 128）；旧 32px 缓存不再复用
-    let target = dir.join(format!("{prefix}{stamp}-v2.png"));
-
-    if let Ok(bytes) = std::fs::read(&target) {
-        if !bytes.is_empty() {
-            return Some(data_url_of(&bytes));
-        }
-    }
-
-    let bytes = make().ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    std::fs::create_dir_all(&dir).ok()?;
-    let _ = std::fs::write(&target, &bytes);
-    // 同一个应用旧版本戳的缓存文件没用了：清掉，别让目录越积越多
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            let path = e.path();
-            if path != target && name.starts_with(&prefix) && name.ends_with(".png") {
-                let _ = std::fs::remove_file(path);
+/// 取某个元素的文本内容（标签名忽略大小写；嵌套同名元素不支持，包清单用不到）。
+fn element_text(text: &str, tag: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(o) = lower[from..].find(&open) {
+        let os = from + o;
+        match lower[os + open.len()..].find(&close) {
+            Some(c) => {
+                let cs = os + open.len() + c;
+                let v = text[os + open.len()..cs].trim().replace('\\', "/");
+                if !v.is_empty() {
+                    out.push(v);
+                }
+                from = cs + close.len();
             }
+            None => break,
         }
     }
-    Some(data_url_of(&bytes))
+    out
+}
+
+/// package_family 通配扫描 `%LOCALAPPDATA%\Packages\`：目录名即包族名，`*` 单段通配。
+fn scan_package_family(family: &str, app: &str) -> Option<IconResult> {
+    let base = std::env::var("LOCALAPPDATA").ok()?;
+    let pkgs = Path::new(&base).join("Packages");
+    let entries = std::fs::read_dir(&pkgs).ok()?;
+    let mut chosen: Option<PathBuf> = None;
+    for e in entries.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if wildcard_match(family, &name) {
+            chosen = Some(dir);
+            break;
+        }
+    }
+    let dir = chosen?;
+    // 先清单登记的 logo，再扫 Assets 目录（与 UWP 包定位一致）
+    if let Some(r) = manifest_logo(&dir, app) {
+        return Some(r);
+    }
+    let png = find_package_logo(&dir)?;
+    cached_source(app, &png, "package_scan", || process_logo(&png, "package_scan"))
+}
+
+/// 通配匹配：`*` 匹配任意段；忽略大小写。`*` 不出现时整名相等。
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.to_ascii_lowercase();
+    let t = text.to_ascii_lowercase();
+    let parts: Vec<&str> = p.split('*').collect();
+    if parts.len() == 1 {
+        return p == t;
+    }
+    let mut rest = t.as_str();
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            if !rest.starts_with(part) {
+                return false;
+            }
+            rest = &rest[part.len()..];
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else if let Some(pos) = rest.find(part) {
+            rest = &rest[pos + part.len()..];
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 /// 商店包里的 logo：要 **unplated（不带底板）**，并且**越大越好**
@@ -476,26 +830,178 @@ fn logo_score(name: &str) -> Option<u32> {
     Some(score)
 }
 
-/* ── Windows：从 exe 抽图标 → PNG 字节 ─────────────────── */
+/* ── 进程定位：运行中主进程 / pid 直抽 ────────────────────────────────────── */
+
+/// 按进程名前缀找正在跑的 exe：优先「拥有可见窗口的 PID」，避开 Electron 渲染子进程 / helper。
+#[cfg(windows)]
+fn exe_of_running_keys(keys: &[String]) -> Option<PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    if keys.is_empty() {
+        return None;
+    }
+
+    // 进程快照：(pid, 小写 exe 文件名)
+    let mut procs: Vec<(u32, String)> = Vec::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
+    while more {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+        procs.push((entry.th32ProcessID, name));
+        more = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+
+    // 整名相等 / key + 分隔符前缀；helper / 渲染子进程由 stem_matches 排除
+    let matched: Vec<(u32, String)> = procs
+        .into_iter()
+        .filter(|(_, name)| keys.iter().any(|k| crate::engine::activate::stem_matches(name, k)))
+        .collect();
+    if matched.is_empty() {
+        return None;
+    }
+
+    // 一次 EnumWindows 收集「拥有可见窗口的 PID」；图标优先从这类 PID 抽，
+    // 免得抽到 Electron 后台渲染进程 / crashpad 之类的占位图。
+    let mut window_pids: Vec<u32> = Vec::new();
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let s = &mut *(lparam.0 as *mut Vec<u32>);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if !s.contains(&pid) {
+            s.push(pid);
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut window_pids as *mut _ as isize));
+    }
+
+    let target = matched
+        .iter()
+        .find(|(pid, _)| window_pids.contains(pid))
+        .or_else(|| matched.first())
+        .map(|(pid, _)| *pid)?;
+
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target) }.ok()?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+#[cfg(not(windows))]
+fn exe_of_running_keys(_keys: &[String]) -> Option<PathBuf> {
+    None
+}
+
+/// 按 PID 直抽 exe 路径（`QueryFullProcessImageNameW`）：动态 Agent 追图用。
+#[cfg(windows)]
+fn exe_of_pid(pid: u32) -> Option<PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+#[cfg(not(windows))]
+fn exe_of_pid(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+/// 展开路径里的 `%VAR%`（与适配器模块的 `expand_env_path` 同义，这里自包含一份，避免跨模块依赖）。
+fn expand_env_path(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            s = format!("{home}\\{rest}");
+        }
+    }
+    for var in ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP"] {
+        let token = format!("%{var}%");
+        if s.to_ascii_uppercase().contains(&token) {
+            if let Ok(val) = std::env::var(var) {
+                let upper = s.to_ascii_uppercase();
+                if let Some(idx) = upper.find(&token) {
+                    s.replace_range(idx..idx + token.len(), &val);
+                }
+            }
+        }
+    }
+    s
+}
+
+/* ── 从 exe 抽图标 → PNG 字节 ─────────────────────────────────────────────── */
 
 #[cfg(windows)]
-fn extract_from_exe(exe: &Path) -> Result<Vec<u8>, String> {
+fn extract_from_exe(exe: &Path) -> Result<(Vec<u8>, &'static str), String> {
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
     let wide: Vec<u16> = exe.to_string_lossy().encode_utf16().chain([0]).collect();
 
     // 首选 shell 高清图标（SHIL_JUMBO 256×256，其次 SHIL_EXTRALARGE 48×48）；
-    // 拿不到再退 ExtractIconExW（32×32）和 SHGetFileInfo。
-    let hicon = jumbo_hicon(&wide)
-        .or_else(|| extract_hicon(&wide))
-        .or_else(|| shell_hicon(&wide))
+    // 拿不到再退 ExtractIconExW（32×32）和 SHGetFileInfo。来源标签随通道一起回传。
+    let (hicon, source) = jumbo_hicon(&wide)
+        .map(|h| (h, "exe_jumbo"))
+        .or_else(|| extract_hicon(&wide).map(|h| (h, "exe_shell")))
+        .or_else(|| shell_hicon(&wide).map(|h| (h, "exe_shell")))
         .ok_or("抽不到图标")?;
 
     let result = hicon_to_png(hicon);
     unsafe {
         let _ = DestroyIcon(hicon);
     }
-    result
+    result.map(|b| (b, source))
+}
+
+/// exe 走缓存抽取；来源标签以 exe 抽取通道为准（jumbo / shell）。
+fn cached_exe(app: &str, exe: &Path) -> Option<IconResult> {
+    cached_source(app, exe, "exe_jumbo", || extract_from_exe(exe))
 }
 
 /// SHGetFileInfoW 取系统图标索引 → SHGetImageList(SHIL_JUMBO / SHIL_EXTRALARGE) 拿高清 HICON
@@ -582,7 +1088,7 @@ fn shell_hicon(wide: &[u16]) -> Option<windows::Win32::UI::WindowsAndMessaging::
     }
 }
 
-/// HICON → PNG 字节（走颜色位图的 32bpp BGRA）
+/// HICON → PNG 字节（走颜色位图的 32bpp BGRA；内含包围盒裁剪 + 居中归一化）
 #[cfg(windows)]
 fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::{
@@ -663,25 +1169,118 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result
     }
 
     let (rgba, w, h) = pixels?;
-    // 256 的 JUMBO 图标别直接塞进 data URL：Lanczos 缩到 128×128，24/26px 与高 DPI 都干净
-    let (rgba, w, h) = if w > 128 || h > 128 {
-        let scale = 128.0 / w.max(h) as f64;
-        let dw = ((w as f64 * scale).round() as u32).max(1);
-        let dh = ((h as f64 * scale).round() as u32).max(1);
-        (
-            crate::engine::resample::resize_rgba(&rgba, w as u32, h as u32, dw, dh),
-            dw as i32,
-            dh as i32,
-        )
-    } else {
-        (rgba, w, h)
-    };
-    encode_png(&rgba, w as u32, h as u32)
+    // 包围盒裁剪 + 84% 安全占比居中归一化到 128×128（Lanczos 在 crop_and_fit 内完成）
+    let (out, ow, oh) = crop_and_fit(&rgba, w as u32, h as u32);
+    encode_png(&out, ow, oh)
 }
 
 #[cfg(not(windows))]
-fn extract_from_exe(_exe: &Path) -> Result<Vec<u8>, String> {
+fn extract_from_exe(_exe: &Path) -> Result<(Vec<u8>, &'static str), String> {
     Err("非 Windows 平台不抽图标".into())
+}
+
+/* ── 图像质量：Alpha 包围盒裁剪 + 居中归一化 ───────────────────────────────── */
+
+/// 读包内 logo 文件 → 解码裁剪 → 回传字节与来源标签（供 `cached_source` 闭包使用）。
+fn process_logo(png: &Path, source: &'static str) -> Result<(Vec<u8>, &'static str), String> {
+    let bytes = std::fs::read(png).map_err(|e| e.to_string())?;
+    process_png_bytes(&bytes).map(|b| (b, source))
+}
+
+/// 解码 PNG 字节 → RGBA，走包围盒裁剪 + 居中归一化 → 重新编码。
+fn process_png_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(raw));
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let rgba = &buf[..(info.width * info.height * 4) as usize];
+    let (out, w, h) = crop_and_fit(rgba, info.width, info.height);
+    encode_png(&out, w, h)
+}
+
+/// Alpha 包围盒：`alpha > 16` 的像素才算有效内容；返回 `(x0, y0, x1, y1)`（右/下开区间）。
+fn alpha_bbox(rgba: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = (w as usize, h as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    let mut found = false;
+    for y in 0..h {
+        for x in 0..w {
+            let a = rgba[(y * w + x) * 4 + 3];
+            if a > 16 {
+                found = true;
+                if x < x0 {
+                    x0 = x;
+                }
+                if x > x1 {
+                    x1 = x;
+                }
+                if y < y0 {
+                    y0 = y;
+                }
+                if y > y1 {
+                    y1 = y;
+                }
+            }
+        }
+    }
+    found.then(|| (x0 as u32, y0 as u32, (x1 + 1) as u32, (y1 + 1) as u32))
+}
+
+/// 包围盒裁剪 + 居中归一化：
+/// - 有效内容宽/高 < 画布 60%，或包围盒中心明显偏到一角 → 裁出有效区域；
+/// - 裁出的内容按 84% 安全占比缩放到盒子内，居中贴到 128×128 透明画布；
+/// - 内容本来就铺满画布 → 直接等比缩到 128 以内（旧行为）。
+fn crop_and_fit(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let Some((x0, y0, x1, y1)) = alpha_bbox(rgba, w, h) else {
+        // 全透明：返回一张空的 128×128 画布，前端退字母
+        return (vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize], ICON_SIZE, ICON_SIZE);
+    };
+    let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+    let (w, h) = (w as usize, h as usize);
+    let cw = x1 - x0;
+    let ch = y1 - y0;
+
+    // 是否偏一角：包围盒中心落在画布中间 30% 带状区域之外
+    let cx = (x0 + x1) as f64 / 2.0;
+    let cy = (y0 + y1) as f64 / 2.0;
+    let corner = cx < w as f64 * 0.35 || cx > w as f64 * 0.65
+        || cy < h as f64 * 0.35
+        || cy > h as f64 * 0.65;
+    let need_crop = cw < (w as f64 * 0.60) as usize || ch < (h as f64 * 0.60) as usize || corner;
+
+    let (cropped, sw, sh) = if need_crop {
+        let mut c = Vec::with_capacity(cw * ch * 4);
+        for y in y0..y1 {
+            let row = &rgba[(y * w + x0) * 4..(y * w + x1) * 4];
+            c.extend_from_slice(row);
+        }
+        (c, cw, ch)
+    } else {
+        (rgba.to_vec(), w, h)
+    };
+
+    // 裁剪过的内容按 84% 安全占比；铺满画布的内容直接收到 128 边长内
+    let box_side = if need_crop {
+        (ICON_SIZE as f64 * 0.84).floor() as usize
+    } else {
+        ICON_SIZE as usize
+    };
+    let scale = box_side as f64 / sw.max(sh) as f64;
+    let dw = ((sw as f64 * scale).round() as u32).max(1);
+    let dh = ((sh as f64 * scale).round() as u32).max(1);
+    let scaled = crate::engine::resample::resize_rgba(&cropped, sw as u32, sh as u32, dw, dh);
+
+    let mut out = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
+    let dw = dw as usize;
+    let dh = dh as usize;
+    let ox = (ICON_SIZE as usize - dw) / 2;
+    let oy = (ICON_SIZE as usize - dh) / 2;
+    for y in 0..dh {
+        let dst = ((oy + y) * ICON_SIZE as usize + ox) * 4;
+        let src = y * dw * 4;
+        out[dst..dst + dw * 4].copy_from_slice(&scaled[src..src + dw * 4]);
+    }
+    (out, ICON_SIZE, ICON_SIZE)
 }
 
 /// RGBA → PNG 字节（纯内存，不落盘）
@@ -802,5 +1401,125 @@ mod tests {
         }
         println!("命中 {hit} 个");
     }
-}
 
+    /* ── v2 新功能：纯逻辑单测（不依赖真实机器状态）────────────────────────── */
+
+    /// 32×32 透明底，仅左上角一块 8×8 红块：bbox 必须正好圈住这块内容。
+    #[test]
+    fn alpha_bbox_finds_corner_block() {
+        let w = 32u32;
+        let h = 32u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = 255;
+                rgba[i + 3] = 255;
+            }
+        }
+        let bbox = alpha_bbox(&rgba, w, h).expect("应该有有效内容");
+        assert_eq!(bbox, (0, 0, 8, 8));
+    }
+
+    /// 角落的小内容经过裁剪 + 居中归一化后，内容应落到画布中央，四角保持透明。
+    #[test]
+    fn crop_fit_centers_small_content() {
+        let w = 32u32;
+        let h = 32u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..6 {
+            for x in 0..6 {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = 200;
+                rgba[i + 1] = 30;
+                rgba[i + 2] = 30;
+                rgba[i + 3] = 255;
+            }
+        }
+        let (out, ow, oh) = crop_and_fit(&rgba, w, h);
+        assert_eq!((ow, oh), (128, 128));
+        // 画布中心必须是红块
+        let center = (64 * 128 + 64) * 4;
+        assert!(out[center] > 150);
+        assert!(out[center + 1] < 100);
+        // 四角透明
+        for (x, y) in [(0u32, 0u32), (127, 0), (0, 127), (127, 127)] {
+            let i = ((y * 128 + x) * 4) as usize;
+            assert_eq!(out[i + 3], 0, "角落必须透明");
+        }
+    }
+
+    /// AppxManifest.xml：`<Logo>` 与两个 VisualElements 属性都要被解析成相对路径。
+    #[test]
+    fn manifest_parses_logo_and_visual_elements() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">
+  <Properties>
+    <DisplayName>Muse</DisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Applications>
+    <Application Id="App">
+      <uap:VisualElements
+        Square44x44Logo="Assets\Square44x44Logo.targetsize-256_altform-unplated.png"
+        Square150x150Logo="Assets\Square150x150Logo.png"/>
+    </Application>
+  </Applications>
+</Package>"#;
+        let paths = manifest_paths(xml);
+        assert!(paths.contains(&"Assets/StoreLogo.png".to_string()));
+        assert!(paths.contains(
+            &"Assets/Square44x44Logo.targetsize-256_altform-unplated.png".to_string()
+        ));
+        assert!(paths.contains(&"Assets/Square150x150Logo.png".to_string()));
+    }
+
+    /// package_family 通配：忽略大小写；`*` 匹配后缀；不相关目录被排除。
+    #[test]
+    fn package_family_wildcard_match() {
+        assert!(wildcard_match("Facebook.Muse_*", "facebook.muse_8xx8rvfyw5nnt"));
+        assert!(wildcard_match("google.gemini", "Google.Gemini"));
+        assert!(!wildcard_match("Facebook.Muse_*", "Microsoft.WindowsCalculator_8wekyb3d8bbwe"));
+        assert!(!wildcard_match("muse", "musicale"));
+    }
+
+    /// brand_color：同一名稳定同色；格式合法；外部配置的 `#RRGGBB` 原样透传。
+    #[test]
+    fn brand_color_stable_valid_and_configured_passes() {
+        let c1 = brand_color_for("豆包", None);
+        let c2 = brand_color_for("豆包", None);
+        assert_eq!(c1, c2);
+        assert!(is_hex_color(&c1), "{} 必须是 #RRGGBB", c1);
+        // 配置色透传并归一为小写
+        assert_eq!(brand_color_for("豆包", Some("#3B82F6")), "#3b82f6");
+        // 非法配置色退回哈希色
+        assert!(is_hex_color(&brand_color_for("豆包", Some("nope"))));
+    }
+
+    /// rev：同一输入稳定；输入（mtime）变了 rev 跟着变。
+    #[test]
+    fn rev_stable_and_changes_with_input() {
+        let r1 = rev_of(b"12345|v3|128");
+        let r2 = rev_of(b"12345|v3|128");
+        assert_eq!(r1, r2);
+        let r3 = rev_of(b"12346|v3|128");
+        assert_ne!(r1, r3);
+        assert_eq!(r1.len(), 8);
+    }
+
+    /// slug：小写、空格转连字符、去首尾空白。
+    #[test]
+    fn slug_lowercases_and_hyphenates() {
+        assert_eq!(slug_of("Claude Code"), "claude-code");
+        assert_eq!(slug_of("  Antigravity  "), "antigravity");
+        assert_eq!(slug_of("OpenCode_Desktop"), "opencode_desktop");
+    }
+
+    /// 空请求走 Default，解析时应安全返回 None（不 panic、不抽真进程）。
+    #[test]
+    fn empty_request_resolves_to_none() {
+        let req = IconRequest::default();
+        assert!(resolve(&req).is_none());
+    }
+}

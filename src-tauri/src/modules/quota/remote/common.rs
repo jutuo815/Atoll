@@ -1,7 +1,9 @@
-// remote/common.rs - shared helpers: CLI/HTTP, time formatting, row builders, pace, remote cache wrapper.
+// remote/common.rs - shared helpers: CLI/HTTP, 系统代理继承, 错误透传, time formatting, row builders, pace, remote cache wrapper.
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::modules::quota::accounts;
@@ -13,6 +15,11 @@ pub const CLI_TIMEOUT: Duration = Duration::from_secs(5);
 /// 带超时的子进程执行：spawn 后轮询 try_wait，到期 kill 并 wait 回收退出码。
 /// stdout/stderr 各起一个读取线程兜底，防止子进程写满管道后双向阻塞。
 pub(crate) fn run_cli_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("启动命令失败：{e}"))?;
 
@@ -56,13 +63,420 @@ pub(crate) fn run_cli_with_timeout(cmd: &mut Command, timeout: Duration) -> Resu
     }
 }
 
-pub(crate) fn http_get(
+// ── 系统代理继承 ────────────────────────────────────────────────────────────
+//
+// ureq 2 默认只认 HTTP_PROXY/HTTPS_PROXY 环境变量，不读 Windows「Internet 选项」里的
+// 系统代理（注册表 HKCU\...\Internet Settings）。Clash / v2rayN 等绝大多数用户只开系统代理，
+// 因此这里统一构造 Agent：环境变量 → 用户自定义 → 注册表系统代理。
+
+static CUSTOM_PROXY: OnceLock<Mutex<String>> = OnceLock::new();
+
+/// 设置页「自定义代理 URL」写入（留空表示自动跟随环境变量 / 系统代理）。
+pub fn set_custom_proxy(url: &str) {
+    let m = CUSTOM_PROXY.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut g) = m.lock() {
+        *g = url.trim().to_string();
+    }
+}
+
+fn custom_proxy() -> Option<String> {
+    CUSTOM_PROXY
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .ok()
+        .map(|g| g.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProxyInfo {
+    /// 完整代理 URL，例如 http://127.0.0.1:7890
+    pub url: String,
+    /// 绕过代理的主机片段（来自 ProxyOverride）
+    pub bypass: Vec<String>,
+}
+
+fn normalize_proxy(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_matches('"');
+    if s.is_empty() {
+        return None;
+    }
+    if s.contains("://") {
+        return Some(s.to_string());
+    }
+    Some(format!("http://{s}"))
+}
+
+/// 解析 Windows ProxyServer：可能是 `127.0.0.1:7890`，也可能是 `http=host:port;https=host:port;socks=...`
+pub fn parse_proxy_server(raw: &str, is_https: bool) -> Option<String> {
+    let raw = raw.trim().trim_matches('"');
+    if raw.is_empty() {
+        return None;
+    }
+    if !raw.contains('=') {
+        return normalize_proxy(raw);
+    }
+    let mut http_val = None;
+    let mut https_val = None;
+    let mut socks_val = None;
+    for part in raw.split(';') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "https" => https_val = normalize_proxy(val),
+            "http" => http_val = normalize_proxy(val),
+            "socks" => socks_val = normalize_proxy(val).map(|u| u.replacen("http://", "socks5://", 1)),
+            _ => {}
+        }
+    }
+    if is_https {
+        // https 目标优先 https=，其次 http=，最后 socks=
+        https_val.or(http_val).or(socks_val)
+    } else {
+        http_val.or(https_val).or(socks_val)
+    }
+}
+
+fn env_proxy(is_https: bool) -> Option<String> {
+    let keys: [&str; 3] = if is_https {
+        ["HTTPS_PROXY", "https_proxy", "ALL_PROXY"]
+    } else {
+        ["HTTP_PROXY", "http_proxy", "ALL_PROXY"]
+    };
+    for k in keys {
+        if let Ok(v) = std::env::var(k) {
+            if let Some(u) = normalize_proxy(&v) {
+                return Some(u);
+            }
+        }
+    }
+    if is_https {
+        if let Ok(v) = std::env::var("all_proxy") {
+            return normalize_proxy(&v);
+        }
+    }
+    None
+}
+
+/// 读取注册表值（`reg query`），返回 REG_SZ / REG_DWORD 的原始字符串。
+#[cfg(windows)]
+fn reg_value(name: &str) -> Option<String> {
+    let mut cmd = Command::new("reg");
+    cmd.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        "/v",
+        name,
+    ]);
+    // 后台轮询不能弹黑框：CREATE_NO_WINDOW
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if !line.starts_with(name) {
+            continue;
+        }
+        if let Some(pos) = line.find("REG_SZ").or_else(|| line.find("REG_DWORD")).or_else(|| line.find("REG_EXPAND_SZ")) {
+            let kind_len = if line[pos..].starts_with("REG_EXPAND_SZ") { 13 } else { 7 };
+            return Some(line[pos + kind_len..].trim().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn reg_value(_name: &str) -> Option<String> {
+    None
+}
+
+fn registry_proxy(is_https: bool) -> Option<ProxyInfo> {
+    let enabled = reg_value("ProxyEnable")?;
+    let is_on = enabled.trim() == "1" || enabled.trim().eq_ignore_ascii_case("0x1");
+    if !is_on {
+        return None;
+    }
+    let server = reg_value("ProxyServer")?;
+    let url = parse_proxy_server(&server, is_https)?;
+    let bypass = reg_value("ProxyOverride")
+        .map(|s| {
+            s.split(';')
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(ProxyInfo { url, bypass })
+}
+
+/// 解析当前生效的代理（环境变量 > 自定义 > Windows 系统代理）。短缓存，避免每次请求都起 reg.exe。
+pub fn resolve_proxy(is_https: bool) -> Option<ProxyInfo> {
+    if let Some(u) = env_proxy(is_https) {
+        return Some(ProxyInfo { url: u, bypass: Vec::new() });
+    }
+    if let Some(u) = custom_proxy() {
+        return Some(ProxyInfo { url: u, bypass: Vec::new() });
+    }
+    type ProxyCache = Option<(Instant, [Option<ProxyInfo>; 2])>;
+    static CACHE: OnceLock<Mutex<ProxyCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let idx = usize::from(is_https);
+    if let Ok(g) = cache.lock() {
+        if let Some((at, vals)) = g.as_ref() {
+            if at.elapsed() < Duration::from_secs(10) {
+                return vals[idx].clone();
+            }
+        }
+    }
+    let mut vals = [None, None];
+    vals[0] = registry_proxy(false);
+    vals[1] = registry_proxy(true);
+    let picked = vals[idx].clone();
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((Instant::now(), vals));
+    }
+    picked
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = if host.starts_with('[') {
+        host.split(']').next().unwrap_or(host).trim_start_matches('[')
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    host.to_ascii_lowercase()
+}
+
+fn bypassed(host: &str, bypass: &[String]) -> bool {
+    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
+        return true;
+    }
+    for b in bypass {
+        if b == "<local>" {
+            if !host.contains('.') {
+                return true;
+            }
+            continue;
+        }
+        if let Some(suffix) = b.strip_prefix("*.") {
+            if host == suffix || host.ends_with(&format!(".{suffix}")) {
+                return true;
+            }
+        } else if let Some(suffix) = b.strip_prefix('.') {
+            if host == suffix || host.ends_with(&format!(".{suffix}")) {
+                return true;
+            }
+        } else if b == host {
+            return true;
+        }
+    }
+    false
+}
+
+/// 按目标 URL 构造读取了系统代理的 ureq Agent。构建失败时退回直连，绝不 panic。
+pub fn build_http_agent_for(url: &str) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT);
+    let is_https = url.to_ascii_lowercase().starts_with("https://");
+    if let Some(px) = resolve_proxy(is_https) {
+        let host = host_of(url);
+        if !bypassed(&host, &px.bypass) {
+            if let Ok(proxy) = ureq::Proxy::new(&px.url) {
+                builder = builder.proxy(proxy);
+            }
+        }
+    }
+    builder.build()
+}
+
+/// 当前生效代理的一句话描述（设置页展示用）。
+pub fn system_proxy_summary() -> String {
+    match resolve_proxy(true) {
+        Some(px) => format!("{}（{}）", px.url, proxy_source()),
+        None => "直连（未检测到环境变量或系统代理）".to_string(),
+    }
+}
+
+fn proxy_source() -> &'static str {
+    if env_proxy(true).is_some() {
+        "环境变量"
+    } else if custom_proxy().is_some() {
+        "自定义"
+    } else {
+        "系统代理"
+    }
+}
+
+/// 设置页「连通性测试」用：返回当前生效的代理描述与一次探测结果。
+pub fn probe_network(url: &str) -> Value {
+    let target = if url.trim().is_empty() {
+        "https://api.openai.com/"
+    } else {
+        url.trim()
+    };
+    let is_https = target.to_ascii_lowercase().starts_with("https://");
+    let px = resolve_proxy(is_https);
+    let started = Instant::now();
+    let agent = build_http_agent_for(target);
+    let result = agent.get(target).call();
+    let (ok, detail) = match result {
+        Ok(resp) => (true, format!("HTTP {}", resp.status())),
+        Err(ureq::Error::Status(code, _)) => (true, format!("HTTP {code}（网络可达）")),
+        Err(e) => (false, e.to_string()),
+    };
+    json!({
+        "ok": ok,
+        "detail": detail,
+        "ms": started.elapsed().as_millis() as u64,
+        "proxy": px.as_ref().map(|p| p.url.clone()),
+        "proxy_source": if env_proxy(is_https).is_some() { "env" } else if custom_proxy().is_some() { "custom" } else if px.is_some() { "system" } else { "direct" },
+    })
+}
+
+// ── 错误分类与透传 ──────────────────────────────────────────────────────────
+
+/// 把任意错误字符串归类成稳定的 error_kind，供前端展示可诊断提示。
+pub fn classify_error(msg: &str) -> &'static str {
+    let m = msg.trim();
+    if m.starts_with("HTTP 401") || m.starts_with("HTTP 400") && m.contains("invalid_grant") {
+        return "auth_expired";
+    }
+    if m.starts_with("HTTP 403") {
+        return "cloudflare_blocked";
+    }
+    if m.starts_with("HTTP 429") {
+        return "rate_limited";
+    }
+    if m.starts_with("HTTP 5") {
+        return "server_error";
+    }
+    if m.starts_with("HTTP ") {
+        return "schema_changed";
+    }
+    if m.contains("解析") || m.contains("JSON") || m.contains("字段") || m.contains("无效") {
+        return "schema_changed";
+    }
+    if m.contains("未配置") || m.contains("缺") || m.contains("需登录") {
+        return "not_configured";
+    }
+    "proxy_or_timeout"
+}
+
+pub fn error_hint(kind: &str) -> &'static str {
+    match kind {
+        "proxy_or_timeout" => "连接超时或网络不可达，请检查系统代理 / 网络",
+        "auth_expired" => "登录或令牌已过期，请重新连接官方账号或刷新令牌",
+        "cloudflare_blocked" => "被平台风控拦截（Cloudflare 403），请用官方登录窗重新连接",
+        "rate_limited" => "接口限流（429），已自动退避，稍后重试",
+        "schema_changed" => "接口返回字段变动或解析失败",
+        "server_error" => "平台服务暂时不可用（5xx）",
+        "not_configured" => "尚未配置或未登录",
+        _ => "暂时无法获取",
+    }
+}
+
+/// cache_key -> (时间戳 ms, error_kind, 原始错误)
+type ErrEntry = (i64, String, String);
+
+static LAST_ERRORS: OnceLock<Mutex<HashMap<String, ErrEntry>>> = OnceLock::new();
+
+fn errors_map() -> &'static Mutex<HashMap<String, ErrEntry>> {
+    LAST_ERRORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn record_remote_error(cache_key: &str, msg: &str) {
+    let kind = classify_error(msg);
+    let now = crate::engine::clock::unix_ms();
+    if let Ok(mut m) = errors_map().lock() {
+        // 成功前一直保留最近一次失败原因，供诊断；但过期太久（>30 分钟）不再提示
+        m.insert(cache_key.to_string(), (now, kind.to_string(), msg.to_string()));
+    }
+}
+
+pub fn clear_remote_error(cache_key: &str) {
+    if let Ok(mut m) = errors_map().lock() {
+        m.remove(cache_key);
+    }
+}
+
+/// 取某个 cache_key 最近一次失败（30 分钟内有效）。
+pub fn remote_error_of(cache_key: &str) -> Option<Value> {
+    let m = errors_map().lock().ok()?;
+    let (at, kind, msg) = m.get(cache_key)?;
+    let now = crate::engine::clock::unix_ms();
+    if now - at > 30 * 60_000 {
+        return None;
+    }
+    Some(json!({
+        "key": cache_key,
+        "kind": kind,
+        "message": msg,
+        "hint": error_hint(kind),
+        "at": at,
+    }))
+}
+
+/// 取若干 cache_key 中最近的一条失败。
+pub fn latest_remote_error(keys: &[&str]) -> Option<Value> {
+    let mut best: Option<Value> = None;
+    for k in keys {
+        if let Some(e) = remote_error_of(k) {
+            let newer = best
+                .as_ref()
+                .and_then(|b| b["at"].as_i64())
+                .map(|t| e["at"].as_i64().unwrap_or(0) > t)
+                .unwrap_or(true);
+            if newer {
+                best = Some(e);
+            }
+        }
+    }
+    best
+}
+
+fn finish_response(resp: Result<ureq::Response, ureq::Error>) -> Result<Vec<u8>, String> {
+    match resp {
+        Ok(resp) => {
+            let mut buf = Vec::new();
+            resp.into_reader()
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("读取响应失败：{e}"))?;
+            Ok(buf)
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            let snippet: String = body.chars().take(160).collect();
+            if code == 403 && snippet.to_ascii_lowercase().contains("cloudflare") {
+                Err(format!("HTTP 403 Cloudflare: {snippet}"))
+            } else if snippet.is_empty() {
+                Err(format!("HTTP {code}"))
+            } else {
+                Err(format!("HTTP {code} {snippet}"))
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(crate) fn http_get_bytes(
     url: &str,
     bearer: Option<&str>,
     cookie: Option<&str>,
     extra: &[(&str, &str)],
-) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build();
+) -> Result<Vec<u8>, String> {
+    let agent = build_http_agent_for(url);
     let mut req = agent.get(url);
     if let Some(b) = bearer {
         req = req.set("Authorization", &format!("Bearer {b}"));
@@ -73,17 +487,18 @@ pub(crate) fn http_get(
     for (k, v) in extra {
         req = req.set(k, v);
     }
-    match req.call() {
-        Ok(resp) => {
-            let body = resp.into_string().map_err(|e| e.to_string())?;
-            serde_json::from_str(&body).map_err(|e| e.to_string())
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let _ = resp.into_string();
-            Err(format!("HTTP {code}"))
-        }
-        Err(e) => Err(e.to_string()),
-    }
+    finish_response(req.call())
+}
+
+pub(crate) fn http_get(
+    url: &str,
+    bearer: Option<&str>,
+    cookie: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Result<Value, String> {
+    let bytes = http_get_bytes(url, bearer, cookie, extra)?;
+    let body = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&body).map_err(|e| format!("JSON 解析失败：{e}"))
 }
 
 pub(crate) fn http_post_json(
@@ -93,7 +508,7 @@ pub(crate) fn http_post_json(
     extra: &[(&str, &str)],
     payload: &Value,
 ) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build();
+    let agent = build_http_agent_for(url);
     let mut req = agent.post(url).set("Content-Type", "application/json");
     if let Some(b) = bearer {
         req = req.set("Authorization", &format!("Bearer {b}"));
@@ -104,17 +519,48 @@ pub(crate) fn http_post_json(
     for (k, v) in extra {
         req = req.set(k, v);
     }
-    match req.send_string(&payload.to_string()) {
-        Ok(resp) => {
-            let body = resp.into_string().map_err(|e| e.to_string())?;
-            serde_json::from_str(&body).map_err(|e| e.to_string())
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let _ = resp.into_string();
-            Err(format!("HTTP {code}"))
-        }
-        Err(e) => Err(e.to_string()),
+    let bytes = finish_response(req.send_string(&payload.to_string()))?;
+    let body = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&body).map_err(|e| format!("JSON 解析失败：{e}"))
+}
+
+/// application/x-www-form-urlencoded POST（Google OAuth token 端点用）。
+pub(crate) fn http_post_form(
+    url: &str,
+    form: &[(&str, &str)],
+    extra: &[(&str, &str)],
+) -> Result<Value, String> {
+    let agent = build_http_agent_for(url);
+    let mut req = agent
+        .post(url)
+        .set("Content-Type", "application/x-www-form-urlencoded");
+    for (k, v) in extra {
+        req = req.set(k, v);
     }
+    let mut body = String::new();
+    for (i, (k, v)) in form.iter().enumerate() {
+        if i > 0 {
+            body.push('&');
+        }
+        body.push_str(&form_urlencode(k));
+        body.push('=');
+        body.push_str(&form_urlencode(v));
+    }
+    let bytes = finish_response(req.send_string(&body))?;
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&text).map_err(|e| format!("JSON 解析失败：{e}"))
+}
+
+fn form_urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
@@ -241,6 +687,27 @@ pub(crate) fn compute_pace(util: f64, pct: i64, rem_ms: i64, span_ms: i64) -> (O
     }
 }
 
+/// 给 stale 快照打上「缓存 · X 分钟前」并附上本次失败原因。
+fn mark_stale(mut stale: Value, age_s: u64, err_msg: Option<&str>) -> Value {
+    let mins = (age_s / 60).max(1);
+    if let Some(msg) = err_msg {
+        let kind = classify_error(msg);
+        stale["note"] = json!(format!("缓存 · {mins} 分钟前 · {}", error_hint(kind)));
+        stale["freshness"] = json!("stale");
+        stale["error_kind"] = json!(kind);
+        stale["error"] = json!(msg);
+        stale["error_hint"] = json!(error_hint(kind));
+    } else {
+        stale["note"] = json!(format!("缓存 · {mins} 分钟前"));
+        stale["freshness"] = json!("stale");
+    }
+    stale
+}
+
+/// 拉取远端额度结果的统一包装：
+/// · 命中 TTL 直接返回；
+/// · 429 退避期间返回旧快照并标注限流原因；
+/// · 失败时记录 error_kind / 原始错误，有旧快照则带错误标记返回，否则返回 None（由上层回退本地统计或给出原因）。
 pub(crate) fn cached_remote<F>(cache_key: &str, fetch: F) -> Option<Value>
 where
     F: FnOnce() -> Result<Value, String>,
@@ -249,15 +716,15 @@ where
         return Some(hit);
     }
     if accounts::is_backed_off(cache_key) {
-        if let Some((mut stale, age_s)) = accounts::cache_get_stale(cache_key) {
-            stale["note"] = json!(format!("缓存 · {} 分钟前", (age_s / 60).max(1)));
-            stale["freshness"] = json!("stale");
-            return Some(stale);
+        let msg = "HTTP 429（退避中）".to_string();
+        if let Some((stale, age_s)) = accounts::cache_get_stale(cache_key) {
+            return Some(mark_stale(stale, age_s, Some(&msg)));
         }
         return None;
     }
     match fetch() {
         Ok(row) => {
+            clear_remote_error(cache_key);
             accounts::cache_put(cache_key, row.clone());
             Some(row)
         }
@@ -265,12 +732,55 @@ where
             if e.contains("HTTP 429") {
                 accounts::record_rate_limit(cache_key);
             }
-            if let Some((mut stale, age_s)) = accounts::cache_get_stale(cache_key) {
-                stale["note"] = json!(format!("缓存 · {} 分钟前", (age_s / 60).max(1)));
-                stale["freshness"] = json!("stale");
-                return Some(stale);
+            record_remote_error(cache_key, &e);
+            crate::log_line(&format!(
+                "[quota] remote fetch failed ({cache_key}): {} — {e}",
+                classify_error(&e)
+            ));
+            if let Some((stale, age_s)) = accounts::cache_get_stale(cache_key) {
+                return Some(mark_stale(stale, age_s, Some(&e)));
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_server_plain_and_multi_protocol() {
+        assert_eq!(parse_proxy_server("127.0.0.1:7890", true).as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891", true).as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891", false).as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(parse_proxy_server("  ", true), None);
+    }
+
+    #[test]
+    fn proxy_bypass_matches_local_and_wildcard() {
+        let bypass = vec!["<local>".to_string(), "*.corp.local".to_string()];
+        assert!(bypassed("127.0.0.1", &bypass));
+        assert!(bypassed("localhost", &bypass));
+        assert!(bypassed("intranet", &bypass));
+        assert!(bypassed("api.corp.local", &bypass));
+        assert!(!bypassed("api.anthropic.com", &bypass));
+    }
+
+    #[test]
+    fn classify_http_error_kinds() {
+        assert_eq!(classify_error("HTTP 401 Unauthorized"), "auth_expired");
+        assert_eq!(classify_error("HTTP 403 Cloudflare: cf"), "cloudflare_blocked");
+        assert_eq!(classify_error("HTTP 429 Too Many Requests"), "rate_limited");
+        assert_eq!(classify_error("HTTP 502 Bad Gateway"), "server_error");
+        assert_eq!(classify_error("JSON 解析失败：eof"), "schema_changed");
+        assert_eq!(classify_error("连接超时"), "proxy_or_timeout");
+        assert_eq!(classify_error("HTTP 404"), "schema_changed");
     }
 }

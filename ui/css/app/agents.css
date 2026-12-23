@@ -1,0 +1,121 @@
+/* Agent 状态模块 · 增量样式（徽章热更新 / 竖排聚合 / 探针诊断）
+ * 顺序见 index.html；只承载本轮新增 class / dataset 对应的外观，既有规则留在 base/agent/rail.css。 */
+
+/* 竖排第 3 颗徽章右下角的 +N 汇总角标（超出 3 颗的 Agent 数）；横排不渲染 */
+.agb-more {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--st-wait);
+  color: var(--on-accent);
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 12px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--bg);
+  pointer-events: none;
+}
+
+/* 无图标时品牌色首字徽章：底色由 icons.js 内联写入，这里给文字兜底白色 */
+.agb-ch.has-brand {
+  color: var(--on-deep);
+}
+
+/* ── 探针诊断轻量入口（diag 存在才渲染，缺失不影响布局）── */
+.row-diag {
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--t1) 14%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--t3);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.row-diag:hover {
+  color: var(--t1);
+  border-color: color-mix(in srgb, var(--t1) 28%, transparent);
+}
+
+.agent-diag {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 4px 26px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--t1) 10%, transparent);
+}
+
+/* 展开态由 agents.js 在 .agent-group 上切换 .agent-diag-open */
+.agent-group.agent-diag-open .agent-diag {
+  display: flex;
+}
+
+.ad-verdict {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.ad-layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ad-layer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  color: var(--t2);
+  background: color-mix(in srgb, var(--t1) 6%, transparent);
+}
+
+.ad-layer .ad-mark {
+  flex: none;
+  font-weight: 700;
+}
+
+.ad-layer.hit .ad-mark {
+  color: var(--st-run);
+}
+
+.ad-layer.ok .ad-mark {
+  color: var(--t3);
+}
+
+.ad-layer.bad .ad-mark {
+  color: var(--st-err);
+}
+
+.ad-name {
+  flex: none;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.ad-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.ad-ms {
+  flex: none;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}

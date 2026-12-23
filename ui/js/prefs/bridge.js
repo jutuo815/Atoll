@@ -41,12 +41,53 @@
       formOpen: false,
       advOpen: false,
       testMsg: "",
+      /* 注册表（agent_registry_list）：用户真正落盘的 Agent，已添加列表的主数据源 */
+      registry: [],
+      /* 实时探测仪：key 为 app 名（小写归一），缓存最近一次诊断结果与展开态 */
+      diagOpen: {},
+      diagCache: {},
+      /* 展开诊断时的轮询定时器；收起 / 切页时必须清掉，避免后台空转 */
+      timers: {},
+      /* UIA 差分嗅探向导：两份快照 + 后端给出的建议规则 */
+      uia: { idle: null, busy: null, suggestion: null, msg: "" },
       form: {
+        id: "",
         app: "",
         process: "",
+        aliases: "",
         busy: "停止,停止生成,停止回答,Stop,取消生成",
         wait: "继续生成,确认,允许",
         watch: "",
+        /* ── v3 自定义徽章 / 归属信息 ── */
+        brand_color: "",
+        icon_path: "",
+        icon_data_url: "",
+        exe: "",
+        package_family: "",
+        uwp_host: false,
+        notes: "",
+        /* ── v3 高级规则：UIA（probes.uia）── */
+        busy_match: "",
+        wait_match: "",
+        busy_ids: "",
+        wait_ids: "",
+        control_types: "",
+        region: "bottom",
+        wake_chromium: false,
+        uwp_corewindow: false,
+        busy_when_disabled: false,
+        scan_limit: 400,
+        /* ── v3 高级规则：IO 流（probes.io_stream）── */
+        io_enabled: false,
+        io_include_child: true,
+        io_min_bytes: 256,
+        io_max_bytes: 600000,
+        io_min_ops: 4,
+        io_enter_secs: 2,
+        io_exit_secs: 3,
+        /* ── v3 高级规则：标题（probes.title）── */
+        title_busy: "",
+        title_wait: "",
       },
     },
     updateState: { busy: false, text: "", ok: null, res: null },
@@ -159,11 +200,33 @@
     try {
       const r = await I.invoke("quota_providers");
       B.state.quotaProviders.agents = Array.isArray(r && r.agents) ? r.agents : [];
+      B.state.quotaProviders.relay_base = (r && r.relay_base) || "";
+      B.state.quotaProviders.proxy = (r && r.proxy) || "";
     } catch (e) {
       B.state.quotaProviders.agents = [];
       B.state.quotaProviders.error = String(e && e.message ? e.message : e);
     }
     B.state.quotaProviders.loading = false;
+  };
+
+  /** 拉取注册表列表：优先走 v3 的 agent_registry_list；后端旧版本没有该命令时，
+   *  降级到 agent_adapters_list（既有 AdapterView），保证页面不至于空白。 */
+  f.loadAgentRegistry = async () => {
+    const A = B.state.agentAdapters;
+    try {
+      const rows = await I.invoke("agent_registry_list");
+      A.registry = Array.isArray(rows) ? rows : [];
+    } catch (_) {
+      // 命令缺失（后端尚未升级）：退回到旧列表命令，字段名按 AdapterView 兼容
+      try {
+        const rows = await I.invoke("agent_adapters_list");
+        A.registry = Array.isArray(rows)
+          ? rows.map((r) => ({ spec: r.spec || r, file_path: "", builtin: false }))
+          : [];
+      } catch (_) {
+        A.registry = [];
+      }
+    }
   };
 
   f.loadAgentHooks = async () => {
@@ -178,11 +241,15 @@
     } catch (e) {
       B.state.agentHooks.error = String(e && e.message ? e.message : e);
     }
+    await f.loadAgentRegistry();
     try {
       B.state.agentAdapters.running = (await I.invoke("agent_running_apps")) || [];
     } catch (_) {}
     B.state.agentHooks.loading = false;
   };
+
+  /** 注册表行的归一 key（与后端 get(app_or_id) 忽略大小写口径一致） */
+  f.agentKey = (appOrId) => String(appOrId || "").trim().toLowerCase();
 
   /* settings.js 可能要用到的极小 store 垫片（兼容保留） */
   I.store = I.store || {

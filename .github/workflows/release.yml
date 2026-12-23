@@ -1,0 +1,84 @@
+name: Release
+
+# 推送 v* 标签（或手动触发）时：先跑完整检查，再构建 Windows 安装包并挂到 GitHub Release。
+#   .\tools\build-installer.ps1 是本地发版脚本，这里走同一套 Tauri bundle（NSIS + MSI）。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Clippy (deny warnings)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --all-targets
+
+      - name: Frontend unit tests
+        run: node --test "ui/tests/**/*.test.js"
+
+      - name: Frontend static check
+        run: node ui/tests/static-check.mjs
+
+      # 版本一致性：tag 与 tauri.conf.json / Cargo.toml / package.json 三处必须一致
+      - name: Version consistency
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -ne "tag") { Write-Host "workflow_dispatch: 跳过版本校验"; exit 0 }
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $conf = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $conf -or $tag -ne $cargo -or $tag -ne $pkg) {
+            throw "版本不一致：tag=$tag tauri.conf=$conf Cargo=$cargo package.json=$pkg"
+          }
+          Write-Host "版本一致：$tag"
+
+      - name: Build installer & publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: "Atoll ${{ github.ref_name }}"
+          releaseBody: "见 CHANGELOG.md。安装包由 GitHub Actions 自动构建；如未配置签名证书，首次运行可能出现 SmartScreen 提示。"
+          releaseDraft: true
+          prerelease: false
+          args: --bundles nsis,msi
+
+      # 即使 tauri-action 未创建 Release（手动触发且无 tag），也把安装包作为构建产物留存
+      - name: Upload bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: atoll-windows-bundles
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error

@@ -286,6 +286,7 @@ pub fn codex_oauth_row(token: &str, account_id: Option<&str>) -> Option<Value> {
             .ok_or_else(|| "Codex OAuth 解析失败".to_string())
     })
 }
+#[allow(dead_code)]
 pub fn parse_claude_credentials(text: &str) -> Option<(String, Option<String>)> {
     let v: Value = serde_json::from_str(text).ok()?;
     let oauth = v
@@ -303,6 +304,7 @@ pub fn parse_claude_credentials(text: &str) -> Option<(String, Option<String>)> 
         .map(|s| s.to_string());
     Some((token.to_string(), account_id))
 }
+#[allow(dead_code)]
 pub fn parse_codex_auth(text: &str) -> Option<(String, Option<String>)> {
     let v: Value = serde_json::from_str(text).ok()?;
     let tokens = v.get("tokens").unwrap_or(&v);

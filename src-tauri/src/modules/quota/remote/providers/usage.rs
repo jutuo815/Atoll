@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use super::super::common::*;
 use super::chat::{claude_login_row, chatgpt_login_row};
+use crate::modules::quota::remote::cursor_session_cookie;
 use crate::modules::quota::schema::{level_of, CreditQuota};
 /// 解析 Cursor `usage-summary` 或旧版 `/api/usage`（支持套餐百分比、Auto/API 分项、On-Demand 超额美元）
 pub fn parse_cursor_usage(usage: &Value, source: &str) -> Option<Value> {
@@ -123,8 +124,26 @@ pub fn parse_cursor_usage(usage: &Value, source: &str) -> Option<Value> {
         source,
     ))
 }
+/// Cursor 本地 JWT：正确鉴权方式是 Cookie `WorkosCursorSessionToken=<user_id>::<jwt>`，
+/// 其中 user_id 由 JWT payload 的 `sub`（`auth0|user_xxx`）解析而来；旧的 Bearer 方式仅作兜底。
 pub fn cursor_bearer_row(token: &str) -> Option<Value> {
-    cached_remote("oauth:cursor", || {
+    if let Some(cookie) = cursor_session_cookie(token) {
+        let via_cookie = cached_remote("oauth:cursor:jwt", || {
+            let summary = http_get(
+                "https://cursor.com/api/usage-summary",
+                None,
+                Some(&cookie),
+                &[("Accept", "application/json"), ("Origin", "https://cursor.com")],
+            )?;
+            parse_cursor_usage(&summary, "本地令牌")
+                .ok_or_else(|| "Cursor usage-summary 解析失败".to_string())
+        });
+        if via_cookie.is_some() {
+            return via_cookie;
+        }
+    }
+    // 兜底：部分旧版本/代理层接受 Authorization: Bearer
+    cached_remote("oauth:cursor:bearer", || {
         let summary = http_get(
             "https://cursor.com/api/usage-summary",
             Some(token),
