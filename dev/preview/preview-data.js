@@ -177,7 +177,7 @@
         wind: 3.4,
         tmin: -9,
         tmax: -3,
-        place: "塔城",
+        place: "北京",
         hours: wxHours,
         days: wxDays,
         warn: [{ level: "blue", name: "道路结冰蓝色预警", why: "路面湿滑，出行注意安全" }],
@@ -185,7 +185,7 @@
         aqi: { aqi: 42, category: "优", level: "good" },
         alert_kind: "官方",
         provider: "qweather",
-        source: "和风天气 · 塔城",
+        source: "Open-Meteo · 北京",
       },
     },
     {
@@ -379,14 +379,14 @@
         if (cmd === "config_path") return "C:\\Users\\Admin\\AppData\\Roaming\\atoll\\config.json";
         if (cmd === "clip_thumb") return thumbData[args && args.name] || thumbSvg("截图", 200);
         if (cmd === "qweather_key_status" || cmd === "qweather_key_file")
-          return { exists: true, path: "C:\\Users\\Admin\\AppData\\Roaming\\atoll\\qweather-ed25519-private.pem" };
+          return { exists: true, path: "%APPDATA%\\atoll\\qweather-ed25519-private.pem" };
         if (cmd === "qweather_test") {
           await wait(350);
           const enabled = cfg.weather && cfg.weather.qweather && cfg.weather.qweather.enabled;
           if (!enabled) throw "未启用和风天气（当前用 Open-Meteo 兜底）";
           return {
             ok: true,
-            summary: "连接成功 · 晴 -7°（和风天气 · 塔城 · 预览模拟）",
+            summary: "连接成功 · 晴 -7°（和风天气 · 北京 · 预览模拟）",
             warns: 1,
             aqi: { aqi: 42, category: "优", level: "good" },
           };
