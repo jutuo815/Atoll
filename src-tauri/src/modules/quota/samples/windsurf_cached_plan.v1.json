@@ -1,0 +1,14 @@
+{
+  "planInfo": {
+    "planName": "Pro",
+    "monthlyPromptCredits": 500,
+    "monthlyFlowCredits": 1500
+  },
+  "planStatus": {
+    "planEnd": "2027-01-01T00:00:00Z",
+    "usedPromptCredits": 120,
+    "availablePromptCredits": 500,
+    "usedFlowCredits": 300,
+    "availableFlowCredits": 1500
+  }
+}

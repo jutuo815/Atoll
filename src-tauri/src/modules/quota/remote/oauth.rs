@@ -2,11 +2,18 @@
 //
 // 这些 CLI 的 access token 有效期很短；只要当天没先用 CLI 刷过，Atoll 直接拿旧 token 请求必返 401。
 // 这里在读取本地凭据时判断是否临近过期（或已被 401 拒绝），用对应 CLI 的公开 refresh_token 流程续期，
-// 并安全写回原凭据文件（只更新 token 相关字段，保留其余内容；写回失败忽略，内存里照常使用新 token）。
+// 并按「写回保命」协议安全写回原凭据文件：文件锁 → 写前备份 → 原子写 + fsync → 写后解析校验；
+// 任一步失败立即用备份回滚，并在内存中把该适配器降级为只读或停用，绝不破坏原凭据文件。
 
 use base64::Engine;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use super::common::*;
 
@@ -18,6 +25,11 @@ const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 // Gemini CLI 内置的公开 OAuth 桌面客户端凭据（开源客户端通用，非用户私密凭据）
 const GEMINI_CLIENT_ID: &str = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
 const GEMINI_CLIENT_SECRET: &str = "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";
+
+/// 锁抢占重试间隔（毫秒）。测试可通过下面两个原子常量缩短，避免用例等待过久。
+static LOCK_RETRY_INTERVAL_MS: AtomicU64 = AtomicU64::new(50);
+/// 锁抢占重试次数（50ms × 30 ≈ 1.5s）。
+static LOCK_RETRY_COUNT: AtomicU32 = AtomicU32::new(30);
 
 /// 解码 JWT 的 payload（不校验签名，仅读取 sub / exp 等声明）。
 pub fn decode_jwt_payload(token: &str) -> Option<Value> {
@@ -54,23 +66,333 @@ pub fn needs_refresh(expires_at_ms: Option<i64>, now_ms: i64) -> bool {
     }
 }
 
-fn write_json_pretty(path: &Path, v: &Value) {
-    let text = serde_json::to_string_pretty(v).unwrap_or_default();
-    if text.is_empty() {
-        return;
+// ── 续期状态（内存全局，供上层 UI / 诊断展示） ────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenewalMode {
+    /// 正常：允许安全写回。
+    WriteBackSafe,
+    /// 写后校验失败已回滚，降级为只读（不再写盘）。
+    ReadOnly,
+    /// 写回阶段失败，停用该适配器的续期。
+    Disabled,
+}
+
+impl RenewalMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            RenewalMode::WriteBackSafe => "write_back_safe",
+            RenewalMode::ReadOnly => "read_only",
+            RenewalMode::Disabled => "disabled",
+        }
     }
-    // 原子写：同目录临时文件 + rename；失败时保留原文件不动
-    let tmp = path.with_extension("atoll-tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+}
+
+struct RenewalEntry {
+    adapter: &'static str,
+    mode: RenewalMode,
+    reason: String,
+    updated_at: i64,
+}
+
+fn state_map() -> &'static Mutex<HashMap<&'static str, RenewalEntry>> {
+    static STATE: OnceLock<Mutex<HashMap<&'static str, RenewalEntry>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lock_state() -> std::sync::MutexGuard<'static, HashMap<&'static str, RenewalEntry>> {
+    match state_map().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    }
+}
+
+fn record_state(adapter: &'static str, mode: RenewalMode, reason: String) {
+    let mut g = lock_state();
+    g.insert(
+        adapter,
+        RenewalEntry {
+            adapter,
+            mode,
+            reason,
+            updated_at: crate::engine::clock::unix_ms(),
+        },
+    );
+}
+
+/// 该适配器当前是否允许尝试续期（只读 / 停用状态直接放行旧令牌，不再走网络与写盘）。
+fn renewal_allowed(adapter: &str) -> bool {
+    let g = lock_state();
+    match g.get(adapter) {
+        Some(e) => !matches!(e.mode, RenewalMode::ReadOnly | RenewalMode::Disabled),
+        None => true,
+    }
+}
+
+/// 各适配器当前续期状态（按适配器名排序，供诊断面板展示）。
+pub fn renewal_status() -> Vec<Value> {
+    let g = lock_state();
+    let mut rows: Vec<Value> = g
+        .values()
+        .map(|e| {
+            json!({
+                "adapter": e.adapter,
+                "mode": e.mode.as_str(),
+                "reason": e.reason,
+                "updated_at": e.updated_at,
+            })
+        })
+        .collect();
+    rows.sort_by_key(|r| r["adapter"].as_str().unwrap_or_default().to_string());
+    rows
+}
+
+/// 只读 / 停用适配器的人类可读提醒，提示用户到原工具中手动刷新令牌。
+pub fn renewal_reminders() -> Vec<String> {
+    let g = lock_state();
+    let mut out: Vec<String> = g
+        .values()
+        .filter_map(|e| match e.mode {
+            RenewalMode::WriteBackSafe => None,
+            RenewalMode::ReadOnly | RenewalMode::Disabled => {
+                Some(renewal_reminder(e.adapter, e.mode, &e.reason))
+            }
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn renewal_reminder(adapter: &str, mode: RenewalMode, reason: &str) -> String {
+    let product = match adapter {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "gemini" => "Gemini CLI",
+        _ => "CLI",
+    };
+    let suffix = match mode {
+        RenewalMode::ReadOnly => "自动续期已降级为只读",
+        RenewalMode::Disabled => "自动续期已停用",
+        RenewalMode::WriteBackSafe => return String::new(),
+    };
+    format!("{product} 令牌即将过期，请到原工具中刷新（{suffix}）。原因：{reason}")
+}
+
+/// 测试辅助：清空指定适配器（传 `*` 清空全部）的续期状态，避免并行用例互相污染。
+#[cfg(test)]
+pub fn reset_renewal_state_for_test(adapter: &str) {
+    let mut g = lock_state();
+    if adapter == "*" {
+        g.clear();
     } else {
-        let _ = std::fs::remove_file(&tmp);
+        g.remove(adapter);
+    }
+}
+
+// ── 统一安全写回协议 ────────────────────────────────────────────────────────
+
+/// 校验时定位新令牌应出现的位置。
+enum TokenLocator {
+    Claude { access: String },
+    Codex { access: String },
+    Gemini { access: String },
+}
+
+impl TokenLocator {
+    fn expected(&self) -> &str {
+        match self {
+            TokenLocator::Claude { access }
+            | TokenLocator::Codex { access }
+            | TokenLocator::Gemini { access } => access.as_str(),
+        }
+    }
+}
+
+/// 写回结果：成功 / 锁竞争跳过 / 被状态门拦截 / 校验失败回滚只读 / 写回失败回滚停用。
+#[derive(Debug, PartialEq, Eq)]
+enum WriteOutcome {
+    Written,
+    SkippedLock,
+    SkippedDisabled,
+    RolledBackReadOnly,
+    RolledBackDisabled,
+}
+
+/// 同目录下的伴生文件：锁 `<file>.atoll.lock`、备份 `<file>.atoll.bak`、临时文件 `<file>.atoll-tmp`。
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{name}{suffix}"))
+}
+
+/// 锁守卫：无论成功 / 失败路径，Drop 时都删除锁文件，绝不遗留。
+struct LockGuard {
+    path: PathBuf,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// 用 `create_new` 抢占锁；已有锁则 50ms 重试最多 ~1.5s，仍拿不到返回 `None`（本次跳过写回）。
+fn acquire_lock(path: &Path) -> Option<LockGuard> {
+    let lock_path = sibling(path, ".atoll.lock");
+    let interval = LOCK_RETRY_INTERVAL_MS.load(Ordering::Relaxed);
+    let retries = LOCK_RETRY_COUNT.load(Ordering::Relaxed);
+    for attempt in 0..retries {
+        let res = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&lock_path);
+        match res {
+            Ok(_) => return Some(LockGuard { path: lock_path }),
+            Err(_) => {
+                if attempt + 1 < retries {
+                    std::thread::sleep(Duration::from_millis(interval));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 写前备份：把原文件原始字节复制到 `<file>.atoll.bak`。
+fn write_backup(path: &Path, original: &[u8]) -> Result<(), String> {
+    let bak = sibling(path, ".atoll.bak");
+    fs::write(&bak, original).map_err(|e| format!("写备份失败：{e}"))
+}
+
+/// 原子写：临时文件 → sync_all → rename 覆盖原文件；unix 下再尽力 fsync 父目录。
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = sibling(path, ".atoll-tmp");
+    let mut f = File::create(&tmp).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    if let Err(e) = f.write_all(bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写临时文件失败：{e}"));
+    }
+    if let Err(e) = f.sync_all() {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("sync 临时文件失败：{e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("覆盖原文件失败：{e}"));
+    }
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(df) = File::open(dir) {
+            let _ = df.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// 写后解析校验：回读文件可解析为 JSON、新令牌位于预期位置、原顶层字段未丢失。
+fn verify_written(path: &Path, original: &[u8], locator: &TokenLocator) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("回读凭据文件失败：{e}"))?;
+    let new_v: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("回读 JSON 解析失败：{e}"))?;
+
+    let got: Option<&str> = match locator {
+        TokenLocator::Claude { .. } => new_v
+            .get("claudeAiOauth")
+            .and_then(|o| o.get("accessToken").and_then(|x| x.as_str()))
+            .or_else(|| {
+                new_v
+                    .get("oauth")
+                    .and_then(|o| o.get("accessToken").and_then(|x| x.as_str()))
+            })
+            .or_else(|| new_v.get("accessToken").and_then(|x| x.as_str())),
+        TokenLocator::Codex { .. } => new_v
+            .get("tokens")
+            .and_then(|o| o.get("access_token").and_then(|x| x.as_str()))
+            .or_else(|| new_v.get("access_token").and_then(|x| x.as_str())),
+        TokenLocator::Gemini { .. } => new_v.get("access_token").and_then(|x| x.as_str()),
+    };
+    if got != Some(locator.expected()) {
+        return Err("新令牌未出现在预期位置".to_string());
+    }
+
+    // 顶层 key 子集校验：原文件有的非 token 顶层字段必须保留。
+    if let Ok(orig_v) = serde_json::from_slice::<Value>(original) {
+        if let (Some(o), Some(n)) = (orig_v.as_object(), new_v.as_object()) {
+            for k in o.keys() {
+                if !n.contains_key(k) {
+                    return Err(format!("原顶层字段 {k} 丢失"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 统一安全写回入口：锁 → 备份 → 原子写 + fsync → 校验；失败回滚并记录状态。
+fn safe_write_back(
+    adapter: &'static str,
+    path: &Path,
+    original: &[u8],
+    new_value: &Value,
+    locator: &TokenLocator,
+) -> WriteOutcome {
+    if !renewal_allowed(adapter) {
+        return WriteOutcome::SkippedDisabled;
+    }
+
+    let Some(_lock) = acquire_lock(path) else {
+        crate::log_line(&format!(
+            "[quota] {adapter} 凭据文件被占用，跳过本次写回（不写盘）"
+        ));
+        return WriteOutcome::SkippedLock;
+    };
+
+    // b) 写前备份；备份失败无法安全回滚，直接停用续期。
+    if let Err(e) = write_backup(path, original) {
+        crate::log_line(&format!("[quota] {adapter} 写备份失败，停用续期：{e}"));
+        record_state(adapter, RenewalMode::Disabled, e);
+        return WriteOutcome::RolledBackDisabled;
+    }
+
+    let text = match serde_json::to_string_pretty(new_value) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = atomic_write_bytes(path, original);
+            record_state(adapter, RenewalMode::Disabled, format!("序列化新凭据失败：{e}"));
+            return WriteOutcome::RolledBackDisabled;
+        }
+    };
+
+    // c) 原子写 + fsync；写回阶段失败：备份回滚，停用续期。
+    if let Err(e) = atomic_write_bytes(path, text.as_bytes()) {
+        crate::log_line(&format!("[quota] {adapter} 写回失败，已回滚：{e}"));
+        let _ = atomic_write_bytes(path, original);
+        record_state(adapter, RenewalMode::Disabled, e);
+        return WriteOutcome::RolledBackDisabled;
+    }
+
+    // d) 写后解析校验；校验失败：备份回滚，降级只读并产生提醒。
+    match verify_written(path, original, locator) {
+        Ok(_) => {
+            record_state(adapter, RenewalMode::WriteBackSafe, "写回成功".to_string());
+            WriteOutcome::Written
+        }
+        Err(e) => {
+            crate::log_line(&format!(
+                "[quota] {adapter} 写后校验失败，已回滚并降级只读：{e}"
+            ));
+            let _ = atomic_write_bytes(path, original);
+            record_state(adapter, RenewalMode::ReadOnly, e);
+            WriteOutcome::RolledBackReadOnly
+        }
     }
 }
 
 // ── Claude Code：~/.claude/.credentials.json ────────────────────────────────
 
-pub fn claude_credentials_path(home: &Path) -> std::path::PathBuf {
+pub fn claude_credentials_path(home: &Path) -> PathBuf {
     home.join(".claude/.credentials.json")
 }
 
@@ -124,7 +446,7 @@ fn claude_refresh(refresh_token: &str) -> Result<(String, Option<String>, Option
     Ok((access, new_refresh, expires_in))
 }
 
-/// 读取 Claude OAuth access token；临近过期时自动刷新并写回。
+/// 读取 Claude OAuth access token；临近过期时自动刷新并按保命协议写回。
 pub fn claude_access_token(home: &Path) -> Option<String> {
     let path = claude_credentials_path(home);
     let text = std::fs::read_to_string(&path).ok()?;
@@ -133,11 +455,42 @@ pub fn claude_access_token(home: &Path) -> Option<String> {
     if !needs_refresh(cred.expires_at, now) {
         return Some(cred.access);
     }
+    if !renewal_allowed("claude") {
+        return Some(cred.access);
+    }
     let refresh = cred.refresh.clone()?;
     match claude_refresh(&refresh) {
         Ok((access, new_refresh, expires_in)) => {
-            write_back_claude(&path, &text, &access, new_refresh.as_deref().unwrap_or(&refresh), expires_in, now);
-            Some(access)
+            let new_refresh = new_refresh.unwrap_or_else(|| refresh.clone());
+            let mut v: Value = match serde_json::from_str::<Value>(&text) {
+                Ok(v) => v,
+                Err(_) => return Some(cred.access),
+            };
+            let target = if v.get("claudeAiOauth").is_some() {
+                v.get_mut("claudeAiOauth")
+            } else if v.get("oauth").is_some() {
+                v.get_mut("oauth")
+            } else {
+                Some(&mut v)
+            };
+            if let Some(o) = target.and_then(|x| x.as_object_mut()) {
+                o.insert("accessToken".into(), json!(access));
+                o.insert("refreshToken".into(), json!(new_refresh));
+                if let Some(sec) = expires_in {
+                    o.insert("expiresAt".into(), json!(now + sec * 1000));
+                }
+            }
+            let outcome = safe_write_back(
+                "claude",
+                &path,
+                text.as_bytes(),
+                &v,
+                &TokenLocator::Claude { access: access.clone() },
+            );
+            match outcome {
+                WriteOutcome::Written => Some(access),
+                _ => Some(cred.access),
+            }
         }
         Err(e) => {
             crate::log_line(&format!("[quota] Claude OAuth 刷新失败，沿用旧令牌：{e}"));
@@ -146,28 +499,9 @@ pub fn claude_access_token(home: &Path) -> Option<String> {
     }
 }
 
-fn write_back_claude(path: &Path, text: &str, access: &str, refresh: &str, expires_in: Option<i64>, now_ms: i64) {
-    let Ok(mut v) = serde_json::from_str::<Value>(text) else { return };
-    let target = if v.get("claudeAiOauth").is_some() {
-        v.get_mut("claudeAiOauth")
-    } else if v.get("oauth").is_some() {
-        v.get_mut("oauth")
-    } else {
-        Some(&mut v)
-    };
-    if let Some(o) = target.and_then(|x| x.as_object_mut()) {
-        o.insert("accessToken".into(), json!(access));
-        o.insert("refreshToken".into(), json!(refresh));
-        if let Some(sec) = expires_in {
-            o.insert("expiresAt".into(), json!(now_ms + sec * 1000));
-        }
-        write_json_pretty(path, &v);
-    }
-}
-
 // ── Codex / ChatGPT：~/.codex/auth.json ─────────────────────────────────────
 
-pub fn codex_auth_path(home: &Path) -> std::path::PathBuf {
+pub fn codex_auth_path(home: &Path) -> PathBuf {
     home.join(".codex/auth.json")
 }
 
@@ -189,7 +523,7 @@ fn codex_refresh(refresh_token: &str) -> Result<(String, Option<String>, Option<
     Ok((access, new_refresh, expires_in))
 }
 
-/// 读取 Codex OAuth (access_token, account_id)；带 refresh_token 且上次刷新已超过 8 天（或 token 过期）时自动续期。
+/// 读取 Codex OAuth (access_token, account_id)；临近过期时自动续期并按保命协议写回。
 pub fn codex_tokens(home: &Path) -> Option<(String, Option<String>)> {
     let path = codex_auth_path(home);
     let text = std::fs::read_to_string(&path).ok()?;
@@ -217,7 +551,7 @@ pub fn codex_tokens(home: &Path) -> Option<(String, Option<String>)> {
         .and_then(|x| x.as_str())
         .map(|s| s.to_string());
 
-    // 没有 expiresAt 字段时用 JWT exp 判断
+    // 没有 expiresAt 字段时用 JWT exp 判断。
     let exp_ms = decode_jwt_payload(&access)
         .and_then(|p| p.get("exp").and_then(|x| x.as_i64()))
         .map(|s| s * 1000);
@@ -228,14 +562,50 @@ pub fn codex_tokens(home: &Path) -> Option<(String, Option<String>)> {
         .and_then(parse_rfc3339_ms);
     let stale_by_age = last_refresh.map(|t| now - t > 8 * 86_400_000).unwrap_or(false);
 
+    // JWT 带 exp 时只按临近过期判断；仅当 JWT 没有 exp 声明时，才把「超过 8 天未刷新」作为兜底。
+    let should_refresh = match exp_ms {
+        Some(_) => needs_refresh(exp_ms, now),
+        None => stale_by_age,
+    };
+
     if let Some(rt) = refresh {
-        if needs_refresh(exp_ms, now) || stale_by_age {
+        if renewal_allowed("codex") && should_refresh {
             match codex_refresh(&rt) {
                 Ok((new_access, new_refresh, expires_in)) => {
                     let _ = expires_in;
-                    write_back_codex(&path, &mut v, &new_access, new_refresh.as_deref().unwrap_or(&rt), now);
-                    let acc = account_id.or_else(|| account_id_from_jwt(&new_access));
-                    return Some((new_access, acc));
+                    let new_refresh = new_refresh.unwrap_or_else(|| rt.clone());
+                    let has_nested = v.get("tokens").map(|t| t.is_object()).unwrap_or(false);
+                    let target = if has_nested {
+                        v.get_mut("tokens")
+                    } else {
+                        Some(&mut v)
+                    };
+                    if let Some(t) = target.and_then(|x| x.as_object_mut()) {
+                        t.insert("access_token".into(), json!(new_access));
+                        t.insert("refresh_token".into(), json!(new_refresh));
+                    }
+                    if let Some(o) = v.as_object_mut() {
+                        // 与 Codex CLI 一致的 last_refresh（RFC3339 UTC）
+                        o.insert("last_refresh".into(), json!(ms_to_rfc3339(now)));
+                    }
+                    let outcome = safe_write_back(
+                        "codex",
+                        &path,
+                        text.as_bytes(),
+                        &v,
+                        &TokenLocator::Codex { access: new_access.clone() },
+                    );
+                    let acc = match outcome {
+                        WriteOutcome::Written => {
+                            account_id.or_else(|| account_id_from_jwt(&new_access))
+                        }
+                        _ => account_id,
+                    };
+                    let returned = match outcome {
+                        WriteOutcome::Written => new_access,
+                        _ => access,
+                    };
+                    return Some((returned, acc));
                 }
                 Err(e) => {
                     crate::log_line(&format!("[quota] Codex OAuth 刷新失败，沿用旧令牌：{e}"));
@@ -252,20 +622,6 @@ fn account_id_from_jwt(token: &str) -> Option<String> {
         .or_else(|| p.get("chatgpt_account_id"))
         .and_then(|x| x.as_str())
         .map(|s| s.to_string())
-}
-
-fn write_back_codex(path: &Path, v: &mut Value, access: &str, refresh: &str, now_ms: i64) {
-    let has_nested = v.get("tokens").map(|t| t.is_object()).unwrap_or(false);
-    let target = if has_nested { v.get_mut("tokens") } else { Some(&mut *v) };
-    if let Some(t) = target.and_then(|x| x.as_object_mut()) {
-        t.insert("access_token".into(), json!(access));
-        t.insert("refresh_token".into(), json!(refresh));
-    }
-    if let Some(o) = v.as_object_mut() {
-        // 与 Codex CLI 一致的 last_refresh（RFC3339 UTC）
-        o.insert("last_refresh".into(), json!(ms_to_rfc3339(now_ms)));
-    }
-    write_json_pretty(path, v);
 }
 
 fn ms_to_rfc3339(ms: i64) -> String {
@@ -286,7 +642,7 @@ fn ms_to_rfc3339(ms: i64) -> String {
 
 // ── Gemini CLI：~/.gemini/oauth_creds.json ──────────────────────────────────
 
-pub fn gemini_creds_path(home: &Path) -> std::path::PathBuf {
+pub fn gemini_creds_path(home: &Path) -> PathBuf {
     home.join(".gemini/oauth_creds.json")
 }
 
@@ -336,7 +692,7 @@ pub fn gemini_access_token(home: &Path) -> Option<String> {
             .map(|s| s * 1000)
     });
     if let Some(rt) = refresh {
-        if access.is_empty() || needs_refresh(exp_ms, now) {
+        if renewal_allowed("gemini") && (access.is_empty() || needs_refresh(exp_ms, now)) {
             match gemini_refresh(&rt) {
                 Ok((new_access, expires_in)) => {
                     if let Some(o) = v.as_object_mut() {
@@ -345,8 +701,23 @@ pub fn gemini_access_token(home: &Path) -> Option<String> {
                             o.insert("expiry_date".into(), json!(now + sec * 1000));
                         }
                     }
-                    write_json_pretty(&path, &v);
-                    return Some(new_access);
+                    let outcome = safe_write_back(
+                        "gemini",
+                        &path,
+                        text.as_bytes(),
+                        &v,
+                        &TokenLocator::Gemini { access: new_access.clone() },
+                    );
+                    return match outcome {
+                        WriteOutcome::Written => Some(new_access),
+                        _ => {
+                            if access.is_empty() {
+                                None
+                            } else {
+                                Some(access)
+                            }
+                        }
+                    };
                 }
                 Err(e) => {
                     crate::log_line(&format!("[quota] Gemini OAuth 刷新失败，沿用旧令牌：{e}"));
@@ -367,6 +738,13 @@ mod tests {
 
     fn b64url(s: &str) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("atoll_oauth_test_{}_{}", tag, crate::engine::clock::unix_ms()));
+        let _ = fs::create_dir_all(&p);
+        p
     }
 
     #[test]
@@ -404,5 +782,133 @@ mod tests {
     fn rfc3339_roundtrip() {
         let s = ms_to_rfc3339(1_798_000_000_000);
         assert_eq!(parse_rfc3339_ms(&s).unwrap(), 1_798_000_000_000);
+    }
+
+    #[test]
+    fn safe_write_back_success_keeps_backup_and_cleans_lock() {
+        reset_renewal_state_for_test("*");
+        let dir = tmp_dir("ok");
+        let path = dir.join(".credentials.json");
+        let original = r#"{"claudeAiOauth":{"accessToken":"old","refreshToken":"r","expiresAt":123},"appId":"keep-me"}"#;
+        fs::write(&path, original).unwrap();
+
+        let mut v: Value = serde_json::from_str(original).unwrap();
+        v["claudeAiOauth"]["accessToken"] = json!("new");
+        v["claudeAiOauth"]["refreshToken"] = json!("r2");
+
+        let outcome = safe_write_back(
+            "claude",
+            &path,
+            original.as_bytes(),
+            &v,
+            &TokenLocator::Claude { access: "new".into() },
+        );
+        assert_eq!(outcome, WriteOutcome::Written);
+
+        // 新文件含新令牌，原顶层字段未丢失。
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("new"));
+        assert!(after.contains("keep-me"));
+
+        // 备份文件保留原始字节；锁与临时文件无残留。
+        let bak = fs::read(sibling(&path, ".atoll.bak")).unwrap();
+        assert_eq!(bak, original.as_bytes());
+        assert!(!sibling(&path, ".atoll.lock").exists());
+        assert!(!sibling(&path, ".atoll-tmp").exists());
+
+        let status = renewal_status();
+        assert!(status
+            .iter()
+            .any(|s| s["adapter"] == "claude" && s["mode"] == "write_back_safe"));
+        assert!(renewal_reminders().is_empty());
+    }
+
+    #[test]
+    fn verify_failure_rolls_back_and_demotes_read_only() {
+        reset_renewal_state_for_test("*");
+        let dir = tmp_dir("verify");
+        let path = dir.join("auth.json");
+        let original = r#"{"tokens":{"access_token":"old","refresh_token":"r"},"account_id":"acct"}"#;
+        fs::write(&path, original).unwrap();
+
+        // 构造的新值里令牌位置仍是旧值，写后校验必然失败。
+        let v: Value = serde_json::from_str(original).unwrap();
+        let outcome = safe_write_back(
+            "codex",
+            &path,
+            original.as_bytes(),
+            &v,
+            &TokenLocator::Codex { access: "brand-new".into() },
+        );
+        assert!(matches!(outcome, WriteOutcome::RolledBackReadOnly));
+
+        // 原文件被回滚为原字节。
+        let restored = fs::read(&path).unwrap();
+        assert_eq!(restored, original.as_bytes());
+
+        let status = renewal_status();
+        assert!(status
+            .iter()
+            .any(|s| s["adapter"] == "codex" && s["mode"] == "read_only"));
+        let reminders = renewal_reminders();
+        assert!(!reminders.is_empty());
+        assert!(reminders[0].contains("Codex"));
+    }
+
+    #[test]
+    fn write_back_failure_disables_adapter() {
+        reset_renewal_state_for_test("*");
+        let dir = tmp_dir("fail");
+        // 目标路径本身是目录：锁与备份可完成，但 rename 覆盖目录失败，属于写回阶段失败。
+        let path = dir.join("auth.json");
+        fs::create_dir_all(&path).unwrap();
+
+        let v = json!({"tokens": {"access_token": "n", "refresh_token": "r"}});
+        let outcome = safe_write_back(
+            "codex",
+            &path,
+            b"{}",
+            &v,
+            &TokenLocator::Codex { access: "n".into() },
+        );
+        assert!(matches!(outcome, WriteOutcome::RolledBackDisabled));
+
+        let status = renewal_status();
+        assert!(status
+            .iter()
+            .any(|s| s["adapter"] == "codex" && s["mode"] == "disabled"));
+        assert!(!renewal_reminders().is_empty());
+    }
+
+    #[test]
+    fn lock_contention_skips_write_back_without_demoting() {
+        reset_renewal_state_for_test("*");
+        // 缩短锁重试窗口，避免用例等待 ~1.5s。
+        let prev_interval = LOCK_RETRY_INTERVAL_MS.swap(5, Ordering::Relaxed);
+        let prev_count = LOCK_RETRY_COUNT.swap(2, Ordering::Relaxed);
+
+        let dir = tmp_dir("lock");
+        let path = dir.join("auth.json");
+        fs::write(&path, "{}").unwrap();
+        let lock = sibling(&path, ".atoll.lock");
+        fs::write(&lock, "").unwrap();
+
+        let v = json!({"access_token": "n", "refresh_token": "r"});
+        let outcome = safe_write_back(
+            "gemini",
+            &path,
+            b"{}",
+            &v,
+            &TokenLocator::Gemini { access: "n".into() },
+        );
+        assert!(matches!(outcome, WriteOutcome::SkippedLock));
+
+        // 原文件未被改动；锁竞争不降级状态；外部持有的锁文件保留。
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        assert!(renewal_status().is_empty());
+        assert!(lock.exists());
+
+        LOCK_RETRY_INTERVAL_MS.store(prev_interval, Ordering::Relaxed);
+        LOCK_RETRY_COUNT.store(prev_count, Ordering::Relaxed);
     }
 }

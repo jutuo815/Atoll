@@ -155,6 +155,96 @@ impl SubBalance {
     }
 }
 
+/// 数据来源分级（§2）：取数按级降级，前一级失败才用下一级。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// 官方 API（填了 Key / 连了官方账号）
+    OfficialApi,
+    /// 本地守护进程 / CLI 直连（Antigravity language_server、agy CLI）
+    LocalDaemon,
+    /// 本地文件解析（会话文件、用量日志、state 数据库）
+    LocalFile,
+    /// 进程 / 窗口推断（只能推断运行 / 待命，不许推断审批）
+    Inference,
+}
+
+impl Source {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Source::OfficialApi => "official_api",
+            Source::LocalDaemon => "local_daemon",
+            Source::LocalFile => "local_file",
+            Source::Inference => "inference",
+        }
+    }
+}
+
+/// 可信度（§2）：估算 / 推断 / 缓存必须在前端视觉降级，不许冒充精确值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confidence {
+    Exact,
+    Estimated,
+    Inferred,
+    Stale,
+}
+
+impl Confidence {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Confidence::Exact => "exact",
+            Confidence::Estimated => "estimated",
+            Confidence::Inferred => "inferred",
+            Confidence::Stale => "stale",
+        }
+    }
+}
+
+/// 所有状态 / 额度值内部统一结构（增量挂到现有 row JSON 的 `reading` 字段）。
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct Reading {
+    pub source: Source,
+    pub fetched_at: i64,
+    pub confidence: Confidence,
+}
+
+impl Reading {
+    pub fn new(source: Source, confidence: Confidence, fetched_at: i64) -> Self {
+        Self { source, fetched_at, confidence }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "source": self.source.as_str(),
+            "fetched_at": self.fetched_at,
+            "confidence": self.confidence.as_str(),
+        })
+    }
+}
+
+/// 给现有 row JSON 增量挂 Reading（不动旧字段与前端契约）。
+pub fn attach_reading(row: &mut Value, source: Source, confidence: Confidence, fetched_at: i64) {
+    row["reading"] = Reading::new(source, confidence, fetched_at).to_json();
+}
+
+/// 更新已有 reading 的可信度（保留原 source / fetched_at；缺失时按兜底创建）。
+pub fn set_reading_confidence(row: &mut Value, confidence: Confidence, fetched_at: Option<i64>) {
+    let existing = row.get("reading").cloned();
+    let source = existing
+        .as_ref()
+        .and_then(|r| r.get("source").and_then(|s| s.as_str()))
+        .unwrap_or("inference")
+        .to_string();
+    let at = fetched_at
+        .or_else(|| existing.as_ref().and_then(|r| r.get("fetched_at").and_then(|x| x.as_i64())))
+        .unwrap_or_else(crate::engine::clock::unix_ms);
+    row["reading"] = json!({
+        "source": source,
+        "fetched_at": at,
+        "confidence": confidence.as_str(),
+    });
+}
+
 pub fn level_of(pct: f64) -> &'static str {
     if pct <= 10.0 {
         "bad"

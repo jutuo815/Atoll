@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+pub const KEY_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 pub const OAUTH_CACHE_TTL: Duration = Duration::from_secs(3 * 60);
 
 /// 走 API Key 查余额的 provider
@@ -127,8 +127,9 @@ fn backoff_map() -> &'static Mutex<HashMap<String, (Instant, u32)>> {
     B.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[allow(dead_code)]
 pub fn cache_get(key: &str) -> Option<Value> {
-    cache_get_ttl(key, CACHE_TTL)
+    cache_get_ttl(key, KEY_CACHE_TTL)
 }
 
 pub fn cache_get_ttl(key: &str, ttl: Duration) -> Option<Value> {

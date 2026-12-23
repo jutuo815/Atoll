@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use super::super::common::*;
 use crate::modules::quota::schema::{level_of, CreditQuota};
-pub fn parse_dual_windows(v: &Value, now_ms: i64) -> Option<(i64, String, Vec<Value>)> {
+pub fn parse_dual_windows(v: &Value, now_ms: i64) -> Option<(i64, String, Vec<Value>, Option<i64>)> {
     let specs = [
         ("five_hour", "5h", 5 * 3_600_000i64),
         ("seven_day", "7d", 7 * 86_400_000i64),
@@ -9,7 +9,7 @@ pub fn parse_dual_windows(v: &Value, now_ms: i64) -> Option<(i64, String, Vec<Va
         ("seven_day_opus", "Opus", 7 * 86_400_000i64),
     ];
     let mut windows = Vec::new();
-    let mut worst: Option<(f64, String)> = None;
+    let mut worst: Option<(f64, String, Option<i64>)> = None;
 
     for (key, label, span_ms) in specs {
         let Some(w) = v.pointer(&format!("/{key}")) else {
@@ -43,30 +43,33 @@ pub fn parse_dual_windows(v: &Value, now_ms: i64) -> Option<(i64, String, Vec<Va
         } else {
             (None, "ok", String::new())
         };
+        let reset_at_ms = parse_rfc3339_ms(resets_raw);
 
-        if worst.as_ref().map(|(b, _)| pct_f < *b).unwrap_or(true) {
-            worst = Some((pct_f, reset.clone()));
+        if worst.as_ref().map(|(b, _, _)| pct_f < *b).unwrap_or(true) {
+            worst = Some((pct_f, reset.clone(), reset_at_ms));
         }
         windows.push(json!({
             "label": label,
             "pct": pct,
             "level": level_of(pct_f),
             "reset": reset,
+            "reset_at": reset_at_ms,
             "time_pct": time_pct,
             "pace": pace,
             "eta": eta,
         }));
     }
 
-    let (best_pct, best_reset) = worst?;
-    Some((best_pct.round() as i64, best_reset, windows))
+    let (best_pct, best_reset, best_reset_at) = worst?;
+    Some((best_pct.round() as i64, best_reset, windows, best_reset_at))
 }
 
 pub(crate) fn parse_claude_usage(v: &Value, note: &str, source: &str) -> Option<Value> {
     let now = crate::engine::clock::unix_ms();
-    let (pct, reset, windows) = parse_dual_windows(v, now)?;
+    let (pct, reset, windows, reset_at) = parse_dual_windows(v, now)?;
     let mut row = percent_row(pct, reset, note, source);
     row["windows"] = json!(windows);
+    row["reset_at"] = json!(reset_at);
 
     // 解析 extra_usage（Claude Extra Usage / Overage 封顶）
     if let Some(ex) = v.get("extra_usage").filter(|x| x.is_object()) {
@@ -96,7 +99,7 @@ pub(crate) fn parse_claude_usage(v: &Value, note: &str, source: &str) -> Option<
     }
     Some(row)
 }
-fn parse_codex_window(w: &Value, default_label: &str, now_ms: i64) -> Option<(f64, String, Value)> {
+fn parse_codex_window(w: &Value, default_label: &str, now_ms: i64) -> Option<(f64, String, Value, Option<i64>)> {
     if !w.is_object() {
         return None;
     }
@@ -145,28 +148,30 @@ fn parse_codex_window(w: &Value, default_label: &str, now_ms: i64) -> Option<(f6
         None => (None, "ok", String::new()),
     };
 
+    let reset_at_ms = rem_secs.map(|rs| now_ms + rs * 1000);
     let obj = json!({
         "label": label,
         "pct": pct,
         "level": level_of(pct_f),
         "reset": reset,
+        "reset_at": reset_at_ms,
         "time_pct": time_pct,
         "pace": pace,
         "eta": eta,
     });
-    Some((pct_f, reset, obj))
+    Some((pct_f, reset, obj, reset_at_ms))
 }
 
 pub fn parse_codex_wham_usage(v: &Value, now_ms: i64, note: &str, source: &str) -> Option<Value> {
     let mut windows = Vec::new();
-    let mut worst: Option<(f64, String)> = None;
+    let mut worst: Option<(f64, String, Option<i64>)> = None;
 
     if let Some(rl) = v.get("rate_limit").filter(|x| x.is_object()) {
         for (k, lbl) in [("primary_window", "5h"), ("secondary_window", "7d")] {
             if let Some(w) = rl.get(k) {
-                if let Some((pct_f, reset, obj)) = parse_codex_window(w, lbl, now_ms) {
-                    if worst.as_ref().map(|(b, _)| pct_f < *b).unwrap_or(true) {
-                        worst = Some((pct_f, reset));
+                if let Some((pct_f, reset, obj, reset_at)) = parse_codex_window(w, lbl, now_ms) {
+                    if worst.as_ref().map(|(b, _, _)| pct_f < *b).unwrap_or(true) {
+                        worst = Some((pct_f, reset, reset_at));
                     }
                     windows.push(obj);
                 }
@@ -174,10 +179,10 @@ pub fn parse_codex_wham_usage(v: &Value, now_ms: i64, note: &str, source: &str) 
         }
     }
     if let Some(cr) = v.pointer("/code_review_rate_limit/primary_window") {
-        if let Some((pct_f, reset, mut obj)) = parse_codex_window(cr, "Review", now_ms) {
+        if let Some((pct_f, reset, mut obj, reset_at)) = parse_codex_window(cr, "Review", now_ms) {
             obj["label"] = json!("Review");
-            if worst.as_ref().map(|(b, _)| pct_f < *b).unwrap_or(true) {
-                worst = Some((pct_f, reset));
+            if worst.as_ref().map(|(b, _, _)| pct_f < *b).unwrap_or(true) {
+                worst = Some((pct_f, reset, reset_at));
             }
             windows.push(obj);
         }
@@ -185,15 +190,16 @@ pub fn parse_codex_wham_usage(v: &Value, now_ms: i64, note: &str, source: &str) 
 
     // 兜底兼容根路径 five_hour / seven_day
     if windows.is_empty() {
-        if let Some((pct, reset, wins)) = parse_dual_windows(v, now_ms) {
-            worst = Some((pct as f64, reset));
+        if let Some((pct, reset, wins, reset_at)) = parse_dual_windows(v, now_ms) {
+            worst = Some((pct as f64, reset, reset_at));
             windows = wins;
         }
     }
 
-    let (best_pct, best_reset) = worst?;
+    let (best_pct, best_reset, best_reset_at) = worst?;
     let mut row = percent_row(best_pct.round() as i64, best_reset, note, source);
     row["windows"] = json!(windows);
+    row["reset_at"] = json!(best_reset_at);
 
     if let Some(plan) = v.get("plan_type").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
         row["plan"] = json!(plan);

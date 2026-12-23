@@ -1,0 +1,94 @@
+{
+  "schema_version": "1",
+  "description": "额度解析器脱敏响应样本库。所有样本均为人工构造的合法结构，不含真实令牌、邮箱、账号或个人信息；版本号为合理标注，详见 README.md。",
+  "samples": [
+    {
+      "file": "claude_usage.v1.json",
+      "agent": "Claude Code",
+      "agent_version": "Claude Code 2.x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_claude_usage",
+      "notes": "组织用量接口 /api/organizations/{uuid}/usage 或 OAuth /api/oauth/usage；含 5h / 7d / Sonnet 窗口与 Extra Usage 超额封顶。"
+    },
+    {
+      "file": "codex_wham.v1.json",
+      "agent": "Codex",
+      "agent_version": "codex-cli 0.5x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_codex_wham_usage",
+      "notes": "ChatGPT wham/usage 接口；含 primary/secondary 窗口、Code Review 窗口与 Credits 余额。"
+    },
+    {
+      "file": "cursor_usage.v1.json",
+      "agent": "Cursor",
+      "agent_version": "Cursor 1.x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_cursor_usage",
+      "notes": "新版 /api/usage-summary；含套餐 Auto/API 分项与 On-Demand 超额美元。"
+    },
+    {
+      "file": "cursor_legacy_usage.v1.json",
+      "agent": "Cursor",
+      "agent_version": "Cursor 1.x（旧版 /api/usage）",
+      "captured_at": "2026-12-23",
+      "parser": "parse_cursor_usage",
+      "notes": "旧版 /api/usage 请求计数样本，永久保留用于回归兼容；结构与新版 usage-summary 不同。"
+    },
+    {
+      "file": "kiro_usage_limits.v1.json",
+      "agent": "Kiro",
+      "agent_version": "Kiro CLI 1.x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_kiro_usage_limits",
+      "notes": "GetUsageLimits 响应；含套餐积分、赠送积分 bonuses、超额 overage 与套餐标题。"
+    },
+    {
+      "file": "gemini_quota.v1.json",
+      "agent": "Gemini",
+      "agent_version": "Gemini CLI 1.x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_gemini_quota",
+      "notes": "retrieveUserQuota 响应；按 Pro / Flash / Flash-Lite 分桶剩余比例。"
+    },
+    {
+      "file": "agy_usage.v1.json",
+      "agent": "Antigravity",
+      "agent_version": "agy 1.x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_agy_usage",
+      "notes": "agy usage --json 输出；含分组 groups、5h/周窗口与 AI Credits 余额。"
+    },
+    {
+      "file": "windsurf_cached_plan.v1.json",
+      "agent": "Windsurf",
+      "agent_version": "Windsurf 1.x",
+      "captured_at": "2026-12-23",
+      "parser": "parse_windsurf_cached_plan",
+      "notes": "本地 state.vscdb 缓存的 windsurf.settings.cachedPlanInfo；含 Prompt / Flow 两类积分与套餐名。"
+    },
+    {
+      "file": "openrouter_credits.v1.json",
+      "agent": "OpenCode",
+      "agent_version": "OpenRouter API",
+      "captured_at": "2026-12-23",
+      "parser": "openrouter_row_for_test",
+      "notes": "OpenRouter /api/v1/credits 余额响应；总额度与已用额度。"
+    },
+    {
+      "file": "deepseek_balance.v1.json",
+      "agent": "OpenCode",
+      "agent_version": "DeepSeek API",
+      "captured_at": "2026-12-23",
+      "parser": "deepseek_row_for_test",
+      "notes": "DeepSeek /user/balance 余额响应；人民币余额，字段为字符串。"
+    },
+    {
+      "file": "siliconflow_user_info.v1.json",
+      "agent": "OpenCode",
+      "agent_version": "SiliconFlow API",
+      "captured_at": "2026-12-23",
+      "parser": "siliconflow_row_for_test",
+      "notes": "SiliconFlow /v1/user/info 余额响应；人民币余额。"
+    }
+  ]
+}

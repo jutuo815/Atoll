@@ -1,0 +1,17 @@
+{
+  "membershipType": "pro",
+  "billingCycleEnd": "2027-01-01T00:00:00Z",
+  "individualUsage": {
+    "plan": {
+      "used": 640,
+      "limit": 2000,
+      "totalPercentUsed": 32,
+      "autoPercentUsed": 20,
+      "apiPercentUsed": 44
+    },
+    "onDemand": {
+      "used": 150,
+      "limit": 5000
+    }
+  }
+}

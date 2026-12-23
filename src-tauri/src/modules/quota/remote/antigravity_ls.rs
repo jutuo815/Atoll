@@ -124,7 +124,7 @@ fn parse_antigravity_ls_quota(proto: &[u8], now_ms: i64) -> Option<Value> {
 
     let mut out_groups = Vec::new();
     let mut flat_windows = Vec::new();
-    let mut worst: Option<(f64, String)> = None;
+    let mut worst: Option<(f64, String, Option<i64>)> = None;
 
     for (f, p) in &root_fields {
         if *f != 2 {
@@ -182,6 +182,7 @@ fn parse_antigravity_ls_quota(proto: &[u8], now_ms: i64) -> Option<Value> {
                     } else {
                         ("额度", 5 * 3_600_000i64)
                     };
+                    let reset_at_ms = reset_epoch.map(|e| e * 1000);
                     let reset = reset_epoch
                         .map(|e| format_countdown_secs(e - now_ms / 1000))
                         .unwrap_or_default();
@@ -189,14 +190,15 @@ fn parse_antigravity_ls_quota(proto: &[u8], now_ms: i64) -> Option<Value> {
                         Some(e) => compute_pace(1.0 - frac, pct, e * 1000 - now_ms, span_ms),
                         None => (None, "ok", String::new()),
                     };
-                    if worst.as_ref().map(|(w, _)| pct_f < *w).unwrap_or(true) {
-                        worst = Some((pct_f, reset.clone()));
+                    if worst.as_ref().map(|(w, _, _)| pct_f < *w).unwrap_or(true) {
+                        worst = Some((pct_f, reset.clone(), reset_at_ms));
                     }
                     let w_obj = json!({
                         "label": label,
                         "pct": pct,
                         "level": level_of(pct_f),
                         "reset": reset,
+                        "reset_at": reset_at_ms,
                         "time_pct": time_pct,
                         "pace": pace,
                         "eta": eta,
@@ -215,10 +217,11 @@ fn parse_antigravity_ls_quota(proto: &[u8], now_ms: i64) -> Option<Value> {
         }
     }
 
-    let (best_pct, best_reset) = worst?;
+    let (best_pct, best_reset, best_reset_at) = worst?;
     let mut row = percent_row(best_pct.round() as i64, best_reset, "", "Antigravity 本机");
     row["groups"] = json!(out_groups);
     row["windows"] = json!(flat_windows);
+    row["reset_at"] = json!(best_reset_at);
     Some(row)
 }
 
@@ -456,7 +459,15 @@ mod tests {
     fn live_language_server_returns_quota_when_running() {
         let home = crate::modules::quota::local::home_dir();
         let eps = discover_endpoints(&home);
-        if eps.is_empty() {
+        // hub_*.json 可能是历史残留：先确认端口真的可连，不可连则视为未运行跳过
+        let live = eps.iter().any(|e| {
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], e.port)),
+                std::time::Duration::from_millis(200),
+            )
+            .is_ok()
+        });
+        if !live {
             return;
         }
         let row = antigravity_ls_row().expect("language_server 在线时应能取到配额");

@@ -93,3 +93,23 @@ pub fn quota_test_key(provider: String, key: Option<String>) -> serde_json::Valu
 pub fn quota_network_probe(url: Option<String>) -> serde_json::Value {
     crate::modules::quota::network_probe_command(url.as_deref().unwrap_or(""))
 }
+
+/// 导出脱敏诊断 JSON 到本地（指标 / 熔断 / 续期状态 / 误报记录，自动脱敏）
+#[tauri::command]
+pub fn quota_export_diagnostics() -> Result<serde_json::Value, String> {
+    crate::modules::quota::export_diagnostics_command()
+}
+
+/// 「标为误报」一键记录（状态误报，本地留痕用于统计）
+#[tauri::command]
+pub fn quota_mark_false_positive(
+    app: String,
+    state: Option<String>,
+    text: Option<String>,
+) -> serde_json::Value {
+    crate::modules::quota::mark_false_positive_command(
+        &app,
+        state.as_deref().unwrap_or(""),
+        text.as_deref().unwrap_or(""),
+    )
+}

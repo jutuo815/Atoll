@@ -6,11 +6,11 @@ use crate::modules::quota::schema::{level_of, CreditQuota};
 /// 解析 Cursor `usage-summary` 或旧版 `/api/usage`（支持套餐百分比、Auto/API 分项、On-Demand 超额美元）
 pub fn parse_cursor_usage(usage: &Value, source: &str) -> Option<Value> {
     let now = crate::engine::clock::unix_ms();
-    let reset = usage
-        .get("billingCycleEnd")
-        .and_then(|x| x.as_str())
+    let reset_raw = usage.get("billingCycleEnd").and_then(|x| x.as_str());
+    let reset = reset_raw
         .map(|s| format_countdown(s, now))
         .unwrap_or_default();
+    let reset_at = reset_raw.and_then(parse_rfc3339_ms);
     let plan_name = usage
         .get("membershipType")
         .and_then(|x| x.as_str())
@@ -40,6 +40,7 @@ pub fn parse_cursor_usage(usage: &Value, source: &str) -> Option<Value> {
                 "pct": rem_pct.round() as i64,
                 "level": level_of(rem_pct),
                 "reset": reset,
+                "reset_at": reset_at,
                 "time_pct": Value::Null,
                 "pace": "ok",
                 "eta": "",
@@ -71,6 +72,7 @@ pub fn parse_cursor_usage(usage: &Value, source: &str) -> Option<Value> {
 
             let mut row = percent_row(rem_pct.round() as i64, reset.clone(), "Cursor 官方套餐", source);
             row["windows"] = json!(wins);
+            row["reset_at"] = json!(reset_at);
             if !plan_name.is_empty() {
                 row["plan"] = json!(plan_name);
             }
@@ -114,7 +116,9 @@ pub fn parse_cursor_usage(usage: &Value, source: &str) -> Option<Value> {
     if let (Some(rem), Some(lim)) = (remaining, limit) {
         if lim > 0.0 {
             let pct = (rem / lim * 100.0).clamp(0.0, 100.0);
-            return Some(percent_row(pct.round() as i64, reset, "Cursor 官方用量", source));
+            let mut row = percent_row(pct.round() as i64, reset, "Cursor 官方用量", source);
+            row["reset_at"] = json!(reset_at);
+            return Some(row);
         }
     }
     let rem = remaining?;
@@ -248,17 +252,21 @@ pub fn parse_kiro_usage_limits(v: &Value, now_ms: i64) -> Option<Value> {
     let rem = (plan_limit - plan_used).max(0.0);
     let pct_f = (rem / plan_limit * 100.0).clamp(0.0, 100.0);
 
-    let reset = v
+    let reset_secs = v
         .get("nextDateReset")
         .and_then(|x| x.as_f64())
+        .or_else(|| first.get("nextDateReset").and_then(|x| x.as_f64()));
+    let reset = reset_secs
         .map(|sec| format_countdown_secs(sec as i64 - (now_ms / 1000)))
-        .or_else(|| {
-            first
-                .get("nextDateReset")
-                .and_then(|x| x.as_f64())
-                .map(|sec| format_countdown_secs(sec as i64 - (now_ms / 1000)))
-        })
         .unwrap_or_default();
+    let reset_at_ms = reset_secs.map(|sec| {
+        let sec = sec as i64;
+        if sec.abs() < 1_000_000_000_000 {
+            sec * 1000
+        } else {
+            sec
+        }
+    });
 
     let mut bonus_used = 0.0;
     let mut bonus_total = 0.0;
@@ -316,10 +324,12 @@ pub fn parse_kiro_usage_limits(v: &Value, now_ms: i64) -> Option<Value> {
         "pct": pct_f.round() as i64,
         "level": level_of(pct_f),
         "reset": reset,
+        "reset_at": reset_at_ms,
         "time_pct": Value::Null,
         "pace": "ok",
         "eta": "",
     }]);
+    row["reset_at"] = json!(reset_at_ms);
     row["credits"] = credit.to_json();
     if !plan_name.is_empty() {
         row["plan"] = json!(plan_name);
@@ -356,9 +366,9 @@ pub fn parse_gemini_quota(v: &Value, now_ms: i64) -> Option<Value> {
         .get("buckets")
         .or_else(|| v.pointer("/data/buckets"))
         .and_then(|x| x.as_array())?;
-    let mut best_pro: Option<(f64, String)> = None;
-    let mut best_flash: Option<(f64, String)> = None;
-    let mut best_lite: Option<(f64, String)> = None;
+    let mut best_pro: Option<(f64, String, Option<i64>)> = None;
+    let mut best_flash: Option<(f64, String, Option<i64>)> = None;
+    let mut best_lite: Option<(f64, String, Option<i64>)> = None;
 
     for b in buckets {
         let mid = b
@@ -373,12 +383,14 @@ pub fn parse_gemini_quota(v: &Value, now_ms: i64) -> Option<Value> {
             .and_then(|x| x.as_f64());
         let Some(frac) = frac else { continue };
         let pct_f = (frac * 100.0).clamp(0.0, 100.0);
-        let reset = b
+        let reset_raw = b
             .get("resetTime")
             .or_else(|| b.get("reset_time"))
-            .and_then(|x| x.as_str())
+            .and_then(|x| x.as_str());
+        let reset = reset_raw
             .map(|s| format_countdown(s, now_ms))
             .unwrap_or_default();
+        let reset_at = reset_raw.and_then(parse_rfc3339_ms);
 
         let slot = if mid.contains("flash-lite") {
             &mut best_lite
@@ -389,23 +401,24 @@ pub fn parse_gemini_quota(v: &Value, now_ms: i64) -> Option<Value> {
         } else {
             continue;
         };
-        if slot.as_ref().map(|(p, _)| pct_f < *p).unwrap_or(true) {
-            *slot = Some((pct_f, reset));
+        if slot.as_ref().map(|(p, _, _)| pct_f < *p).unwrap_or(true) {
+            *slot = Some((pct_f, reset, reset_at));
         }
     }
 
     let mut windows = Vec::new();
-    let mut worst: Option<(f64, String)> = None;
+    let mut worst: Option<(f64, String, Option<i64>)> = None;
     for (label, slot) in [("Pro", best_pro), ("Flash", best_flash), ("Lite", best_lite)] {
-        if let Some((pct_f, reset)) = slot {
-            if worst.as_ref().map(|(w, _)| pct_f < *w).unwrap_or(true) {
-                worst = Some((pct_f, reset.clone()));
+        if let Some((pct_f, reset, reset_at)) = slot {
+            if worst.as_ref().map(|(w, _, _)| pct_f < *w).unwrap_or(true) {
+                worst = Some((pct_f, reset.clone(), reset_at));
             }
             windows.push(json!({
                 "label": label,
                 "pct": pct_f.round() as i64,
                 "level": level_of(pct_f),
                 "reset": reset,
+                "reset_at": reset_at,
                 "time_pct": Value::Null,
                 "pace": "ok",
                 "eta": "",
@@ -413,9 +426,10 @@ pub fn parse_gemini_quota(v: &Value, now_ms: i64) -> Option<Value> {
         }
     }
 
-    let (best_pct, best_reset) = worst?;
+    let (best_pct, best_reset, best_reset_at) = worst?;
     let mut row = percent_row(best_pct.round() as i64, best_reset, "Gemini 24h 配额", "Gemini OAuth");
     row["windows"] = json!(windows);
+    row["reset_at"] = json!(best_reset_at);
     Some(row)
 }
 pub fn gemini_oauth_row(token: &str) -> Option<Value> {
@@ -440,7 +454,7 @@ pub fn parse_agy_usage(v: &Value, now_ms: i64) -> Option<Value> {
 
     let mut out_groups = Vec::new();
     let mut flat_windows = Vec::new();
-    let mut worst: Option<(f64, String)> = None;
+    let mut worst: Option<(f64, String, Option<i64>)> = None;
 
     for g in groups_arr {
         let gname = g
@@ -512,14 +526,17 @@ pub fn parse_agy_usage(v: &Value, now_ms: i64) -> Option<Value> {
                 (None, "ok", String::new())
             };
 
-            if worst.as_ref().map(|(w, _)| pct_f < *w).unwrap_or(true) {
-                worst = Some((pct_f, reset.clone()));
+            let reset_at_ms = if has_reset { parse_rfc3339_ms(resets_raw) } else { None };
+
+            if worst.as_ref().map(|(w, _, _)| pct_f < *w).unwrap_or(true) {
+                worst = Some((pct_f, reset.clone(), reset_at_ms));
             }
             let w_obj = json!({
                 "label": label,
                 "pct": pct,
                 "level": level_of(pct_f),
                 "reset": reset,
+                "reset_at": reset_at_ms,
                 "time_pct": time_pct,
                 "pace": pace,
                 "eta": eta,
@@ -536,10 +553,11 @@ pub fn parse_agy_usage(v: &Value, now_ms: i64) -> Option<Value> {
         }
     }
 
-    let (best_pct, best_reset) = worst?;
+    let (best_pct, best_reset, best_reset_at) = worst?;
     let mut row = percent_row(best_pct.round() as i64, best_reset, "", "agy CLI");
     row["groups"] = json!(out_groups);
     row["windows"] = json!(flat_windows);
+    row["reset_at"] = json!(best_reset_at);
 
     // 若 agy 输出附带 AI Credits，则写入 credits 维度
     if let Some(rem) = f64_at(v, "/command/data/ai_credits/remaining")

@@ -187,10 +187,8 @@ pub fn relay_row(base: &str, key: &str) -> Result<Value, String> {
 
 pub fn key_row(provider: &str, key: &str) -> Option<Value> {
     let cache_key = format!("key:{provider}");
-    if let Some(cached) = accounts::cache_get(&cache_key) {
-        return Some(cached);
-    }
-    let fetched: Result<Value, String> = match provider {
+    // 走统一缓存包装：适配器级独立熔断（连续 3 次失败退避 5 分钟）+ 旧快照兜底
+    cached_remote_ttl(&cache_key, accounts::KEY_CACHE_TTL, || match provider {
         "relay" => match accounts::relay_base() {
             Some(base) => relay_row(&base, key),
             None => Err("未配置中转站地址".to_string()),
@@ -218,18 +216,7 @@ pub fn key_row(provider: &str, key: &str) -> Option<Value> {
         )
         .and_then(|v| minimax_row(&v).ok_or_else(|| "MiniMax 余额字段解析失败".to_string())),
         _ => Err(format!("不支持的 Key 提供商：{provider}")),
-    };
-    match fetched {
-        Ok(r) => {
-            clear_remote_error(&cache_key);
-            accounts::cache_put(&cache_key, r.clone());
-            Some(r)
-        }
-        Err(e) => {
-            record_remote_error(&cache_key, &e);
-            None
-        }
-    }
+    })
 }
 
 /// 设置页「测试连接」：直接向官方余额接口发起一次实时请求（不走缓存），回显具体余额或报错。

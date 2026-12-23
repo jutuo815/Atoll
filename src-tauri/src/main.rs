@@ -164,6 +164,8 @@ fn main() {
         host::quota::quota_set_relay_base,
         host::quota::quota_test_key,
         host::quota::quota_network_probe,
+        host::quota::quota_export_diagnostics,
+        host::quota::quota_mark_false_positive,
         host::system::app_version,
         host::onboarding::onboarding_city_search,
         host::hotkeys::hotkeys_status,

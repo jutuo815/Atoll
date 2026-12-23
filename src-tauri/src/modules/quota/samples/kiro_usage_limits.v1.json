@@ -1,0 +1,21 @@
+{
+  "nextDateReset": 1767225600,
+  "subscriptionInfo": {
+    "subscriptionTitle": "Kiro Pro"
+  },
+  "usageBreakdownList": [
+    {
+      "currentUsageWithPrecision": 120.5,
+      "usageLimitWithPrecision": 500.0,
+      "bonuses": [
+        {
+          "currentUsage": 10.0,
+          "usageLimit": 50.0
+        }
+      ],
+      "currentOveragesWithPrecision": 2.0,
+      "overageCapWithPrecision": 100.0,
+      "overageRate": 0.04
+    }
+  ]
+}

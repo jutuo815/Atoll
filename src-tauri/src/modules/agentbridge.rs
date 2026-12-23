@@ -407,7 +407,7 @@ fn handle_claude_hook(v: &Value, app_handle: &tauri::AppHandle) -> Result<String
             // 岛内零焦点直批：挂起 HTTP 连接等待用户点击 Allow / Deny / 去窗口
             let tool_label = if tool.is_empty() { "工具调用" } else { tool };
             let (aid, rx) =
-                agent_store::register_approval("Claude Code", sid, tool_label, &preview, cwd, pid);
+                agent_store::register_approval("Claude Code", sid, tool_label, &preview, cwd, pid, "hook");
             trigger_refresh(app_handle);
 
             let resp = match rx.recv_timeout(Duration::from_secs(APPROVAL_WAIT_SECS)) {
@@ -531,7 +531,7 @@ fn handle_agent_hook(
             "MCP"
         };
         let (aid, rx) =
-            agent_store::register_approval(app_name, sid, tool_label, &preview, cwd, pid);
+            agent_store::register_approval(app_name, sid, tool_label, &preview, cwd, pid, "hook");
         trigger_refresh(app_handle);
 
         let resp = match rx.recv_timeout(Duration::from_secs(APPROVAL_WAIT_SECS)) {

@@ -687,9 +687,105 @@ pub(crate) fn compute_pace(util: f64, pct: i64, rem_ms: i64, span_ms: i64) -> (O
     }
 }
 
+// ── 适配器级熔断（§4，P1）───────────────────────────────────────────────
+// 同一适配器连续 3 次取数失败 → 打开 5 分钟；退避期内不再发请求，直接走旧快照 / 报原因。
+// 5 分钟后放行一次探测：成功则清零恢复，失败则继续退避 5 分钟。
+pub(crate) const BREAKER_FAIL_THRESHOLD: u32 = 3;
+pub(crate) const BREAKER_BACKOFF_MS: i64 = 5 * 60_000;
+
+#[derive(Default, Clone)]
+struct BreakerState {
+    fails: u32,
+    open_until_ms: i64,
+    last_error: String,
+    opened_count: u64,
+}
+
+fn breaker_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, BreakerState>> {
+    static B: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, BreakerState>>> =
+        std::sync::OnceLock::new();
+    B.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn now_ms() -> i64 {
+    crate::engine::clock::unix_ms()
+}
+
+/// 该 cache_key 当前是否处于熔断退避期（true = 本轮不要发请求）。
+pub(crate) fn breaker_is_open(key: &str, at_ms: i64) -> bool {
+    breaker_map()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(key).map(|b| b.open_until_ms > at_ms))
+        .unwrap_or(false)
+}
+
+/// 记录一次失败；连续失败达到阈值时打开熔断，返回是否刚刚打开 / 仍处于打开状态。
+pub(crate) fn breaker_record_failure(key: &str, err: &str, at_ms: i64) -> bool {
+    let mut g = match breaker_map().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let b = g.entry(key.to_string()).or_default();
+    b.fails = b.fails.saturating_add(1);
+    b.last_error = err.chars().take(160).collect();
+    if b.fails >= BREAKER_FAIL_THRESHOLD {
+        // 首次达到阈值，或退避到期后的探测再次失败 → 重新退避 5 分钟
+        if b.open_until_ms <= at_ms {
+            b.opened_count = b.opened_count.saturating_add(1);
+        }
+        b.open_until_ms = at_ms + BREAKER_BACKOFF_MS;
+        true
+    } else {
+        false
+    }
+}
+
+/// 成功一次 → 清零失败计数并关闭熔断。
+pub(crate) fn breaker_record_success(key: &str) {
+    if let Ok(mut g) = breaker_map().lock() {
+        if let Some(b) = g.get_mut(key) {
+            b.fails = 0;
+            b.open_until_ms = 0;
+            b.last_error.clear();
+        }
+    }
+}
+
+/// 熔断状态快照（诊断导出用）。
+pub(crate) fn breaker_snapshot() -> Value {
+    let at = now_ms();
+    let g = match breaker_map().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let mut out = serde_json::Map::new();
+    for (k, b) in g.iter() {
+        if b.fails == 0 && b.open_until_ms == 0 {
+            continue;
+        }
+        out.insert(
+            k.clone(),
+            json!({
+                "fails": b.fails,
+                "open": b.open_until_ms > at,
+                "open_until_ms": if b.open_until_ms > at { json!(b.open_until_ms) } else { Value::Null },
+                "opened_count": b.opened_count,
+                "last_error": b.last_error,
+            }),
+        );
+    }
+    Value::Object(out)
+}
+
 /// 给 stale 快照打上「缓存 · X 分钟前」并附上本次失败原因。
-fn mark_stale(mut stale: Value, age_s: u64, err_msg: Option<&str>) -> Value {
+fn mark_stale(mut stale: Value, age_s: u64, err_msg: Option<&str>, at_ms: i64) -> Value {
     let mins = (age_s / 60).max(1);
+    let last_ok = stale
+        .pointer("/reading/fetched_at")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(at_ms - age_s as i64 * 1000);
+    stale["last_success_at"] = json!(last_ok);
     if let Some(msg) = err_msg {
         let kind = classify_error(msg);
         stale["note"] = json!(format!("缓存 · {mins} 分钟前 · {}", error_hint(kind)));
@@ -701,30 +797,54 @@ fn mark_stale(mut stale: Value, age_s: u64, err_msg: Option<&str>) -> Value {
         stale["note"] = json!(format!("缓存 · {mins} 分钟前"));
         stale["freshness"] = json!("stale");
     }
+    crate::modules::quota::schema::set_reading_confidence(
+        &mut stale,
+        crate::modules::quota::schema::Confidence::Stale,
+        Some(last_ok),
+    );
     stale
 }
 
-/// 拉取远端额度结果的统一包装：
+/// 拉取远端额度结果的统一包装（可指定缓存 TTL）：
 /// · 命中 TTL 直接返回；
-/// · 429 退避期间返回旧快照并标注限流原因；
-/// · 失败时记录 error_kind / 原始错误，有旧快照则带错误标记返回，否则返回 None（由上层回退本地统计或给出原因）。
-pub(crate) fn cached_remote<F>(cache_key: &str, fetch: F) -> Option<Value>
+/// · 熔断退避 / 429 退避期间返回旧快照并标注原因；
+/// · 失败时记录 error_kind / 原始错误 / 熔断计数，有旧快照则带错误标记返回，否则返回 None。
+pub(crate) fn cached_remote_ttl<F>(cache_key: &str, ttl: std::time::Duration, fetch: F) -> Option<Value>
 where
     F: FnOnce() -> Result<Value, String>,
 {
-    if let Some(hit) = accounts::cache_get_ttl(cache_key, accounts::OAUTH_CACHE_TTL) {
+    let at = now_ms();
+    if let Some(hit) = accounts::cache_get_ttl(cache_key, ttl) {
         return Some(hit);
+    }
+    if breaker_is_open(cache_key, at) {
+        let msg = "连续失败（熔断退避中）".to_string();
+        record_remote_error(cache_key, &msg);
+        if let Some((stale, age_s)) = accounts::cache_get_stale(cache_key) {
+            return Some(mark_stale(stale, age_s, Some(&msg), at));
+        }
+        return None;
     }
     if accounts::is_backed_off(cache_key) {
         let msg = "HTTP 429（退避中）".to_string();
         if let Some((stale, age_s)) = accounts::cache_get_stale(cache_key) {
-            return Some(mark_stale(stale, age_s, Some(&msg)));
+            return Some(mark_stale(stale, age_s, Some(&msg), at));
         }
         return None;
     }
     match fetch() {
-        Ok(row) => {
+        Ok(mut row) => {
             clear_remote_error(cache_key);
+            breaker_record_success(cache_key);
+            // 默认官方 API 精确值；若解析器已标更准确的来源（如 local_daemon）则保留
+            if row.get("reading").is_none() {
+                crate::modules::quota::schema::attach_reading(
+                    &mut row,
+                    crate::modules::quota::schema::Source::OfficialApi,
+                    crate::modules::quota::schema::Confidence::Exact,
+                    at,
+                );
+            }
             accounts::cache_put(cache_key, row.clone());
             Some(row)
         }
@@ -732,16 +852,50 @@ where
             if e.contains("HTTP 429") {
                 accounts::record_rate_limit(cache_key);
             }
+            let opened = breaker_record_failure(cache_key, &e, at);
             record_remote_error(cache_key, &e);
             crate::log_line(&format!(
-                "[quota] remote fetch failed ({cache_key}): {} — {e}",
-                classify_error(&e)
+                "[quota] remote fetch failed ({cache_key}): {} — {e}{}",
+                classify_error(&e),
+                if opened { "（连续失败，熔断退避 5 分钟）" } else { "" }
             ));
             if let Some((stale, age_s)) = accounts::cache_get_stale(cache_key) {
-                return Some(mark_stale(stale, age_s, Some(&e)));
+                return Some(mark_stale(stale, age_s, Some(&e), at));
             }
             None
         }
+    }
+}
+
+pub(crate) fn cached_remote<F>(cache_key: &str, fetch: F) -> Option<Value>
+where
+    F: FnOnce() -> Result<Value, String>,
+{
+    cached_remote_ttl(cache_key, accounts::OAUTH_CACHE_TTL, fetch)
+}
+
+#[cfg(test)]
+mod breaker_tests {
+    use super::*;
+
+    #[test]
+    fn breaker_opens_after_three_failures_and_recovers_on_success() {
+        let key = "test:breaker:demo";
+        let t0 = 1_900_000_000_000i64;
+        assert!(!breaker_is_open(key, t0));
+        assert!(!breaker_record_failure(key, "proxy timeout", t0));
+        assert!(!breaker_record_failure(key, "proxy timeout", t0 + 1000));
+        assert!(breaker_record_failure(key, "proxy timeout", t0 + 2000), "第 3 次连续失败应打开熔断");
+        assert!(breaker_is_open(key, t0 + 2000 + BREAKER_BACKOFF_MS - 1));
+        // 退避 5 分钟后放行探测
+        assert!(!breaker_is_open(key, t0 + 2000 + BREAKER_BACKOFF_MS));
+        // 探测再失败 → 重新退避 5 分钟
+        assert!(breaker_record_failure(key, "still down", t0 + 2000 + BREAKER_BACKOFF_MS));
+        assert!(breaker_is_open(key, t0 + 2000 + BREAKER_BACKOFF_MS + 1000));
+        // 成功一次立即清零恢复
+        breaker_record_success(key);
+        assert!(!breaker_is_open(key, t0 + 2000 + BREAKER_BACKOFF_MS + 1000));
+        assert!(!breaker_record_failure(key, "one off", t0 + 2000 + BREAKER_BACKOFF_MS + 2000));
     }
 }
 

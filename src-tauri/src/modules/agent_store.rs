@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 pub const DEFAULT_TTL_SECS: u64 = 300;
 pub const MAX_HISTORY: usize = 10;
@@ -118,6 +119,39 @@ struct PendingApproval {
     app: String,
     session_id: String,
     tx: SyncSender<ApprovalDecision>,
+    tool_name: String,
+    /// 审批信号来源（仅显式实证信号允许触发岛内审批按钮）
+    evidence: String,
+}
+
+/// 允许触发岛内审批的显式信号源：仅原生 hook / 桥接上报的实证事件。
+/// 窗口标题、UIA、进程推断等推测状态一律不得进入此白名单。
+pub const APPROVAL_EVIDENCE_SOURCES: &[&str] = &["hook", "bridge"];
+
+pub fn approval_evidence_allowed(source: &str) -> bool {
+    APPROVAL_EVIDENCE_SOURCES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(source.trim()))
+}
+
+pub fn approval_audit_path() -> std::path::PathBuf {
+    crate::engine::paths::data_dir().join("approval-audit.jsonl")
+}
+
+/// 审批审计日志（本地 JSONL，追加写）：请求 / 允许 / 拒绝 / 交还 / 取消 全留痕。
+fn append_approval_audit(rec: Value) {
+    use std::io::Write;
+    let path = approval_audit_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{}", rec);
+    }
 }
 
 #[derive(Default)]
@@ -730,6 +764,7 @@ pub fn bump_subagent(app: &str, session_id: &str, delta: i32) {
 }
 
 /// 登记一个挂起的岛内审批请求，返回 `(approval_id, Receiver<ApprovalDecision>)`
+/// `evidence_source` 必须是显式实证信号（hook / bridge），推断来源将被拒绝并降级为普通等待输入。
 pub fn register_approval(
     app: &str,
     session_id: &str,
@@ -737,6 +772,7 @@ pub fn register_approval(
     tool_preview: &str,
     cwd: Option<String>,
     pid: Option<u32>,
+    evidence_source: &str,
 ) -> (String, Receiver<ApprovalDecision>) {
     let now = crate::engine::clock::unix_ms();
     let sid = if session_id.trim().is_empty() {
@@ -744,6 +780,45 @@ pub fn register_approval(
     } else {
         session_id.trim().to_string()
     };
+    let evidence = evidence_source.trim().to_ascii_lowercase();
+    let allowed = approval_evidence_allowed(&evidence);
+    if !allowed {
+        // 非实证信号：只记一条普通等待输入，不产生 approval_id，岛内不会出现审批按钮
+        let mut rec = SessionRecord {
+            app: app.to_string(),
+            session_id: sid.clone(),
+            state: "wait_input".into(),
+            text: format!("等你确认 · {tool_name}"),
+            tool_name: if tool_name.is_empty() { None } else { Some(tool_name.to_string()) },
+            tool_preview: if tool_preview.is_empty() {
+                None
+            } else {
+                Some(tool_preview.chars().take(160).collect())
+            },
+            cwd,
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: None,
+            duration_ms: None,
+            pid,
+            icon_hint: None,
+            need_id: String::new(),
+            approval_id: None,
+            danger: false,
+            source: evidence.clone(),
+            updated_at: now,
+            ttl_secs: 120,
+        };
+        rec.approval_id = None;
+        upsert_session(rec);
+        let (_tx, rx) = mpsc::sync_channel(1);
+        append_approval_audit(json!({
+            "ts": now, "event": "rejected_non_evidence", "app": app, "session_id": sid,
+            "tool_name": tool_name, "evidence": evidence,
+        }));
+        return (String::new(), rx);
+    }
 
     let approval_id = {
         let mut g = match store_lock().write() {
@@ -769,9 +844,18 @@ pub fn register_approval(
                 app: app.to_string(),
                 session_id: sid.clone(),
                 tx,
+                tool_name: tool_name.to_string(),
+                evidence: evidence.clone(),
             },
         );
     }
+
+    append_approval_audit(json!({
+        "ts": now, "event": "requested", "approval_id": approval_id, "app": app,
+        "session_id": sid, "tool_name": tool_name, "danger": danger,
+        "tool_preview": tool_preview.chars().take(120).collect::<String>(),
+        "evidence": evidence, "pid": pid,
+    }));
 
     upsert_session(SessionRecord {
         app: app.to_string(),
@@ -799,7 +883,7 @@ pub fn register_approval(
         need_id: format!("apr:{approval_id}"),
         approval_id: Some(approval_id.clone()),
         danger,
-        source: "hook".into(),
+        source: evidence,
         updated_at: now,
         ttl_secs: 180,
     });
@@ -821,7 +905,28 @@ pub fn resolve_approval(approval_id: &str, decision: ApprovalDecision) -> Result
         return Err("审批请求已超时或已处理".into());
     };
 
+    // 实证信号二次校验：非白名单来源（推断 / 窗口标题猜测等）不允许岛内裁决
+    if !approval_evidence_allowed(&p.evidence) {
+        append_approval_audit(json!({
+            "ts": crate::engine::clock::unix_ms(), "event": "rejected_non_evidence_resolve",
+            "approval_id": approval_id, "app": p.app, "session_id": p.session_id,
+            "tool_name": p.tool_name, "evidence": p.evidence,
+        }));
+        return Err("该请求不是显式实证信号，已禁止岛内审批，请到原窗口处理".into());
+    }
+
     let _ = p.tx.send(decision.clone());
+    let now = crate::engine::clock::unix_ms();
+    let (decision_label, reason) = match &decision {
+        ApprovalDecision::Allow => ("allow", None),
+        ApprovalDecision::Deny(r) => ("deny", r.clone()),
+        ApprovalDecision::Fallback => ("fallback", None),
+    };
+    append_approval_audit(json!({
+        "ts": now, "event": "resolved", "approval_id": approval_id, "app": p.app,
+        "session_id": p.session_id, "tool_name": p.tool_name, "decision": decision_label,
+        "reason": reason, "evidence": p.evidence,
+    }));
 
     // 同步更新内存会话状态，避免界面继续停留在 wait_approval
     let mut g = match store_lock().write() {
@@ -873,6 +978,11 @@ pub fn cancel_approval(approval_id: &str) {
         map.remove(approval_id)
     };
     if let Some(p) = pending {
+        append_approval_audit(json!({
+            "ts": crate::engine::clock::unix_ms(), "event": "cancelled",
+            "approval_id": approval_id, "app": p.app, "session_id": p.session_id,
+            "tool_name": p.tool_name, "evidence": p.evidence, "reason": "timeout_or_disconnect",
+        }));
         let mut g = match store_lock().write() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -998,11 +1108,34 @@ mod tests {
             "cargo test",
             Some("C:\\WorkXingYao\\Atoll".into()),
             None,
+            "hook",
         );
         let msg = resolve_approval(&aid, ApprovalDecision::Allow).expect("审批应成功");
         assert!(msg.contains("已允许"));
         assert_eq!(rx.recv().unwrap(), ApprovalDecision::Allow);
         end_session("TestApproveApp", "sess-a");
+    }
+
+    #[test]
+    fn non_evidence_signal_cannot_create_inline_approval() {
+        let (aid, _rx) = register_approval(
+            "TestInferApp",
+            "sess-infer",
+            "Bash",
+            "rm -rf /",
+            None,
+            None,
+            "uia",
+        );
+        assert!(aid.is_empty(), "推断来源不得生成 approval_id");
+        let list: Vec<_> = snapshot_sessions(crate::engine::clock::unix_ms())
+            .into_iter()
+            .filter(|r| r.app == "TestInferApp")
+            .collect();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].approval_id.is_none());
+        assert_eq!(list[0].state, "wait_input");
+        end_session("TestInferApp", "sess-infer");
     }
 
     #[test]

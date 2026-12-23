@@ -2,6 +2,42 @@
 //
 // 仅在本地日志未直接提供 `costUSD` / `cost` 时用于合理估算，
 // 优先匹配更具体的型号前缀，包含 Prompt Cache 读取与写入单价。
+//
+// 生效日期（§7）：本表为离线估算表，仅在生效期内视为当前估算口径；
+// 过期后自动标记「估算 / 已过期」，绝不冒充官方精确计费。
+
+pub const PRICING_EFFECTIVE_FROM: &str = "2026-01-01";
+pub const PRICING_EFFECTIVE_UNTIL: &str = "2026-12-31";
+
+fn ymd_of(ms: i64) -> i64 {
+    let days = ms.div_euclid(86_400_000);
+    let (y, m, d) = crate::engine::clock::civil_from_days(days);
+    y * 10000 + m * 100 + d
+}
+
+/// 单价表在 `now_ms` 时是否已过期（不在生效区间内）。
+pub fn is_expired_at(now_ms: i64) -> bool {
+    let ymd = ymd_of(now_ms);
+    !(20260101..=20261231).contains(&ymd)
+}
+
+/// 单价表元信息（增量挂到含 tokens / 费用估算的行）。
+pub fn meta_at(now_ms: i64) -> serde_json::Value {
+    let expired = is_expired_at(now_ms);
+    serde_json::json!({
+        "effective_from": PRICING_EFFECTIVE_FROM,
+        "effective_until": PRICING_EFFECTIVE_UNTIL,
+        "expired": expired,
+        "estimated": true,
+        "currency": "USD",
+        "unit": "per 1M tokens",
+        "note": if expired {
+            "单价表已过生效期，费用仅为估算"
+        } else {
+            "离线单价表估算（非官方账单）"
+        },
+    })
+}
 
 /// 返回 `(input, output, cache_read, cache_write)` 美元 / 1M tokens。
 pub fn prices_per_million(model: &str) -> (f64, f64, f64, f64) {
@@ -91,6 +127,21 @@ pub fn estimate_cost_usd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pricing_dates_mark_expired_after_effective_until() {
+        // 2026-06-01 生效期内
+        let in_range = crate::engine::clock::days_from_civil(2026, 6, 1) * 86_400_000;
+        assert!(!is_expired_at(in_range));
+        assert_eq!(meta_at(in_range)["expired"], false);
+        // 2027-01-01 已过期
+        let expired = crate::engine::clock::days_from_civil(2027, 1, 1) * 86_400_000;
+        assert!(is_expired_at(expired));
+        let meta = meta_at(expired);
+        assert_eq!(meta["expired"], true);
+        assert_eq!(meta["estimated"], true);
+        assert_eq!(meta["effective_until"], "2026-12-31");
+    }
 
     #[test]
     fn pricing_distinguishes_major_families() {

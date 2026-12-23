@@ -1,0 +1,27 @@
+{
+  "command": {
+    "data": {
+      "groups": [
+        {
+          "title": "Models",
+          "buckets": [
+            {
+              "label": "5h",
+              "remaining_fraction": 0.55,
+              "reset_time": "2026-12-24T05:00:00Z"
+            },
+            {
+              "label": "week",
+              "remaining_fraction": 0.70,
+              "reset_time": "2026-12-30T00:00:00Z"
+            }
+          ]
+        }
+      ],
+      "ai_credits": {
+        "remaining": 80.0,
+        "total": 100.0
+      }
+    }
+  }
+}
