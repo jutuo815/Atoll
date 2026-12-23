@@ -132,9 +132,15 @@ fn write_bridge_file(port: u16, token: &str) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     lock_down_file(&path);
     Ok(())
+}
+
+#[cfg(unix)]
+fn lock_down_file(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 
 #[cfg(windows)]

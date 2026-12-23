@@ -15,13 +15,17 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.1.0-111827?style=flat-square" alt="Version" />
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20macOS-0078D6?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-30c48d?style=flat-square" alt="License" />
 </p>
 
 <p align="center">
   <img src="docs/assets/preview-agents.png" width="48%" alt="Atoll Agent 状态面板（极光玻璃主题）" />
   <img src="docs/assets/preview-quota.png" width="48%" alt="Atoll 额度面板（极光玻璃主题）" />
+</p>
+<p align="center">
+  <img src="docs/assets/preview-weather.png" width="48%" alt="Atoll 天气面板（极光玻璃主题）" />
+  <img src="docs/assets/preview-prefs.png" width="48%" alt="Atoll 独立设置窗口（极光玻璃主题）" />
 </p>
 
 ## 为什么做这个
@@ -42,7 +46,9 @@
 
 ## 安装与首次启动
 
-1. 从 [Releases](https://github.com/jutuo815/Atoll/releases) 下载 `Atoll_*_x64-setup.exe`（或 `.msi`）安装，或本地构建（见下）。
+1. 从 [Releases](https://github.com/jutuo815/Atoll/releases) 下载对应平台的安装包：
+   - **Windows 10/11**：`Atoll_*_x64-setup.exe`（或 `.msi`）
+   - **macOS（Preview）**：`Atoll_*_aarch64.dmg`（Apple Silicon）或 `Atoll_*_x64.dmg`（Intel / 虚拟机）
 2. 首次启动会弹出 30 秒引导：勾选本机检测到的 Agent → 搜索并选择城市 → 选择停靠边与开机自启 → 完成。
 3. 日常操作：鼠标悬停长条展开面板；托盘右键可打开「设置…」或退出；全局热键默认 `Alt+Shift+S` 截图、`Alt+Space` 搜索、`Alt+V` 剪贴板。
 
@@ -105,7 +111,7 @@ pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/a
 先看额度行右侧的失败原因提示（代理超时、登录过期、被限流等都有分类）。免登录直读依赖各 Agent 的本地文件格式，对方升级后可能需要 Atoll 跟进适配，欢迎提 issue 并附上 Agent 版本号。
 
 **支持 macOS / Linux 吗？**
-目前只支持 Windows 10/11。核心逻辑是 Rust + Tauri，移植的主要工作量在窗口贴边、热键和各 Agent 的本地路径适配，欢迎有兴趣的人一起做。
+Windows 10/11 为完整主力平台；macOS 已提供预览版构建（`.dmg`，支持 Apple Silicon 与 Intel，包含 Agent 进程探测/切窗、独立额度引擎、天气、日历、暗色模式跟随与 `~/Library/Application Support/atoll` 配置目录；部分 Win32 特性如全盘索引/WinRT OCR/全局热键仍在持续补齐中）。Linux 欢迎共建。
 
 **和动态岛类工具（如 NotchNook）有什么区别？**
 那些以媒体控制、文件暂存为主；Atoll 的核心是多 Agent 状态与额度，剪贴板/搜索/截图是顺带解决的桌面工具。

@@ -369,7 +369,11 @@ pub fn probe_apps(keys: &[String]) -> std::collections::HashMap<String, Probe> {
     {
         probe_win::probe_apps(keys)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        probe_mac::probe_apps(keys)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = keys;
         std::collections::HashMap::new()
@@ -382,7 +386,11 @@ pub fn focus_app(app: &str) -> Result<String, String> {
     {
         win::focus(app)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        probe_mac::focus(app)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         Err(format!("{app}：当前平台不支持跳窗口"))
     }
@@ -394,7 +402,12 @@ pub fn focus_agent(app: &str, pid: Option<u32>, project: Option<&str>) -> Result
     {
         win::focus_precise(app, pid, project)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (pid, project);
+        probe_mac::focus(app)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = (pid, project);
         Err(format!("{app}：当前平台不支持跳窗口"))
@@ -410,6 +423,64 @@ pub fn peek_app(app: &str) -> Result<String, String> {
     #[cfg(not(windows))]
     {
         Err(format!("{app}：当前平台不支持"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod probe_mac {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{stem_matches, Probe};
+
+    pub fn probe_apps(keys: &[String]) -> HashMap<String, Probe> {
+        let mut out: HashMap<String, Probe> = keys
+            .iter()
+            .map(|k| (k.clone(), Probe { running: false, window: None }))
+            .collect();
+        let Ok(res) = Command::new("ps").args(["-ax", "-o", "comm="]).output() else {
+            return out;
+        };
+        if !res.status.success() {
+            return out;
+        }
+        let text = String::from_utf8_lossy(&res.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let stem = Path::new(trimmed)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(trimmed);
+            for key in keys {
+                if let Some(p) = out.get_mut(key) {
+                    if !p.running && stem_matches(stem, key) {
+                        p.running = true;
+                        p.window = Some(stem.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn focus(app: &str) -> Result<String, String> {
+        let safe = app.trim();
+        if safe.is_empty() {
+            return Err("应用名为空".into());
+        }
+        let st = Command::new("open")
+            .args(["-a", safe])
+            .status()
+            .map_err(|e| format!("{safe}：调用 open 失败（{e}）"))?;
+        if st.success() {
+            Ok(safe.to_string())
+        } else {
+            Err(format!("未找到 macOS 应用：{safe}"))
+        }
     }
 }
 

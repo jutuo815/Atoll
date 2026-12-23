@@ -48,7 +48,17 @@ pub fn taskbar_is_dark() -> bool {
     data == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn taskbar_is_dark() -> bool {
+    std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("dark"))
+        .unwrap_or(false)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn taskbar_is_dark() -> bool {
     true
 }
