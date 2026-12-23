@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/jutuo815/Atoll/security/advisories/new
+    about: 安全问题请私下报告，不要公开提 issue

@@ -6,6 +6,10 @@
 
 <p align="center">
   贴在屏幕边缘的 AI 仪表盘：只展示、不派活。<br />
+  一眼看清每个 Agent 在干什么、额度还剩多少，不用挨个切窗口。
+</p>
+
+<p align="center">
   Rust + Tauri v2 + 原生前端（零打包器、零外部依赖）· 曜黑 / 瓷白 / 极光玻璃三主题
 </p>
 
@@ -20,6 +24,10 @@
   <img src="docs/assets/preview-quota.png" width="48%" alt="Atoll 额度面板（极光玻璃主题）" />
 </p>
 
+## 为什么做这个
+
+同时开着 Claude Code、Codex、Cursor、Antigravity 的人都有同一个问题：谁在跑、谁在等我批准、谁的额度快见底了，要挨个切窗口才知道。Atoll 把这些收进屏幕边缘一条长条里，悬停展开、移开收起，不抢注意力，只在需要你的时候亮起来。
+
 ## 能做什么
 
 - **Agent 状态**：每 2.5s 读进程 / 窗口 / 本机会话，用「环上那颗豆」表示 运行 / 等待审批 / 出错 / 待命；支持岛内直接 允许 / 拒绝 审批。
@@ -30,13 +38,26 @@
 - **本地搜索**：全盘文件名 + 拼音首字母 + 剪贴板历史 + 截图 OCR 文字，`Alt+Space` 唤起。
 - **截图**：全屏框选 → 保存 / OCR 提取文字 / 翻译（任意 OpenAI 兼容接口或 Zen）/ 置顶贴图。
 
+所有模块可开关、可排序，用不上的关掉就是零开销。
+
 ## 安装与首次启动
 
-1. 从 Releases 下载 `Atoll_*_x64-setup.exe`（或 `.msi`）安装，或本地构建（见下）。
+1. 从 [Releases](https://github.com/jutuo815/Atoll/releases) 下载 `Atoll_*_x64-setup.exe`（或 `.msi`）安装，或本地构建（见下）。
 2. 首次启动会弹出 30 秒引导：勾选本机检测到的 Agent → 搜索并选择城市 → 选择停靠边与开机自启 → 完成。
 3. 日常操作：鼠标悬停长条展开面板；托盘右键可打开「设置…」或退出；全局热键默认 `Alt+Shift+S` 截图、`Alt+Space` 搜索、`Alt+V` 剪贴板。
 
 > 代理：自动跟随 `HTTPS_PROXY` 环境变量与 Windows 系统代理；也可在 设置 → 通用 → 网络代理 中手动指定并做连通性测试。
+>
+> 安装包暂未做代码签名，首次运行 Windows SmartScreen 可能弹出提示，点「更多信息 → 仍要运行」即可；介意的话可以从源码自行构建。
+
+## 隐私与凭据
+
+额度引擎需要读取本机各 Agent 的用量与登录状态，这是它能免登录显示额度的前提，边界说清楚：
+
+- **只读优先**：默认只读取本机用量文件与会话状态，不修改其他工具的数据。
+- **本地存储**：你填的 API Key / 登录会话只保存在本机 `%APPDATA%\atoll\quota-accounts.json`，经 Windows DPAPI 加密，不上传任何服务器。
+- **无遥测**：Atoll 不收集使用数据。网络请求只发生在你启用的功能上（天气、额度查询、截图翻译等），目标都是你配置的服务。
+- **可审计**：全部代码开源，额度读取逻辑在 `src-tauri/src/modules/quota/`，欢迎审查。
 
 ## 从源码构建
 
@@ -78,6 +99,17 @@ pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/a
 
 离线重置：退出 Atoll 后删除上述文件即可；卸载时安装包会询问是否保留个人数据。
 
+## 常见问题
+
+**额度显示不准 / 取不到？**
+先看额度行右侧的失败原因提示（代理超时、登录过期、被限流等都有分类）。免登录直读依赖各 Agent 的本地文件格式，对方升级后可能需要 Atoll 跟进适配，欢迎提 issue 并附上 Agent 版本号。
+
+**支持 macOS / Linux 吗？**
+目前只支持 Windows 10/11。核心逻辑是 Rust + Tauri，移植的主要工作量在窗口贴边、热键和各 Agent 的本地路径适配，欢迎有兴趣的人一起做。
+
+**和动态岛类工具（如 NotchNook）有什么区别？**
+那些以媒体控制、文件暂存为主；Atoll 的核心是多 Agent 状态与额度，剪贴板/搜索/截图是顺带解决的桌面工具。
+
 ## 文档
 
 - [docs/DEV_NOTES.md](docs/DEV_NOTES.md)：完整实现记录、配置字段、踩坑表、调试与验收命令
@@ -85,6 +117,10 @@ pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/a
 - [docs/AGENT_BRIDGE.md](docs/AGENT_BRIDGE.md)：Agent 状态上报协议
 - [docs/SIGNAL_PROTOCOL.md](docs/SIGNAL_PROTOCOL.md)：文件信号协议
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录
+
+## 参与贡献
+
+提 issue、报 bug、加 Agent 适配器都欢迎，先看 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开提 issue。
 
 ## 许可
 
