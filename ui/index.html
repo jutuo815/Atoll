@@ -4,7 +4,17 @@
     <meta charset="utf-8" />
     <title>Atoll</title>
     <link rel="stylesheet" href="css/themes.css" />
-    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/app/base.css" />
+    <link rel="stylesheet" href="css/app/panel.css" />
+    <link rel="stylesheet" href="css/app/frame.css" />
+    <link rel="stylesheet" href="css/app/rail.css" />
+    <link rel="stylesheet" href="css/app/agent.css" />
+    <link rel="stylesheet" href="css/app/weather.css" />
+    <link rel="stylesheet" href="css/app/calendar.css" />
+    <link rel="stylesheet" href="css/app/quota-page.css" />
+    <link rel="stylesheet" href="css/app/clipboard.css" />
+    <link rel="stylesheet" href="css/app/search-shot.css" />
+    <link rel="stylesheet" href="css/app/bar-extras.css" />
     <link rel="stylesheet" href="css/quota.css" />
   </head>
   <body>
@@ -17,7 +27,7 @@
           <span class="seg left" id="bar-left"></span>
           <span class="spring"></span>
           <span class="seg right" id="bar-right"></span>
-          <button class="collapse" id="collapse" data-no-drag title="收起" aria-label="收起">
+          <button class="collapse" id="collapse" data-no-drag title="收起" aria-label="收起" data-i18n-title="bar.collapse" data-i18n-aria="bar.collapse">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 14.5 12 9l5.5 5.5" /></svg>
           </button>
         </header>
@@ -57,7 +67,13 @@
     <script src="js/modules/settings.js"></script>
     <script src="js/modules/demo.js"></script>
 
-    <!-- 壳 -->
-    <script src="js/app.js"></script>
+    <!-- 壳（shell 拆分：bridge → bar → panel → menus → panel-actions → drag → interact） -->
+    <script src="js/shell/bridge.js"></script>
+    <script src="js/shell/bar.js"></script>
+    <script src="js/shell/panel.js"></script>
+    <script src="js/shell/menus.js"></script>
+    <script src="js/shell/panel-actions.js"></script>
+    <script src="js/shell/drag.js"></script>
+    <script src="js/shell/interact.js"></script>
   </body>
 </html>

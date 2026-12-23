@@ -1,4 +1,4 @@
-/* 剪贴板中转站（模块 id: tray）—— 统一心智模型（V4）
+/* 剪贴板中转站（模块 id: clipboard）—— 统一心智模型（V4）
  *
  * 单一入口：不再区分「内存剪贴板」和「stash」两套概念，面板里只呈现一个中转站：
  *   · 最近：刚复制进来的条目（最多显示 12 条）
@@ -12,10 +12,19 @@
   const RECENT_SHOW = 12;
 
   const S = {
-    thumbs: new Map(), // id -> data URL
+    thumbs: new Map(), // id -> data URL（有上限的 FIFO 缓存，防常驻进程内存无限涨）
+    thumbPending: new Map(), // id -> Promise，去重并发请求
     busy: new Set(), // 正在识图的 id
-    files: new Map(), // id -> [{ name, url }] 供 dragstart 同步取用
+    files: new Map(), // id -> [{ name, url }] 供 dragstart 同步取用（同样限容）
   };
+  const MAX_THUMB_CACHE = 64;
+  const MAX_FILE_CACHE = 120;
+
+  function setBounded(map, key, val, cap) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    while (map.size > cap) map.delete(map.keys().next().value);
+  }
 
   function kb(n) {
     if (!n) return "";
@@ -31,52 +40,68 @@
     return `${Math.floor(d / 86_400_000)} 天前`;
   }
 
-  async function ensureThumb(id) {
-    if (S.thumbs.has(id)) return S.thumbs.get(id);
-    const url = await I.invoke("stash_thumb", { id });
-    S.thumbs.set(id, url);
-    return url;
+  function ensureThumb(id) {
+    if (S.thumbs.has(id)) return Promise.resolve(S.thumbs.get(id));
+    if (S.thumbPending.has(id)) return S.thumbPending.get(id);
+    const p = I.invoke("stash_thumb", { id })
+      .then((url) => {
+        setBounded(S.thumbs, id, url, MAX_THUMB_CACHE);
+        return url;
+      })
+      .finally(() => S.thumbPending.delete(id));
+    S.thumbPending.set(id, p);
+    return p;
   }
 
   async function fillThumbs(root) {
     const imgs = [...root.querySelectorAll("img[data-cl-thumb]")];
-    for (const img of imgs) {
-      const id = Number(img.dataset.clThumb);
-      try {
-        img.src = await ensureThumb(id);
-        img.classList.add("on");
-      } catch (e) {
-        img.replaceWith(
-          Object.assign(document.createElement("i"), { className: "cl-noimg", textContent: "读不出" })
-        );
-      }
-    }
+    // 并行拉缩略图，避免十几张图串行 await 造成瀑布式白屏
+    await Promise.all(
+      imgs.map(async (img) => {
+        const id = Number(img.dataset.clThumb);
+        try {
+          const url = await ensureThumb(id);
+          if (img.isConnected === false) return; // 面板已重绘，旧节点不必再改
+          img.src = url;
+          img.classList.add("on");
+        } catch (e) {
+          if (img.isConnected === false) return;
+          img.replaceWith(
+            Object.assign(document.createElement("i"), { className: "cl-noimg", textContent: "读不出" })
+          );
+        }
+      })
+    );
   }
 
   /** 预取文件条目的可拖出 URL（拖拽事件必须同步 setData，所以提前缓存） */
   async function prefetchFiles(root) {
     const rows = [...root.querySelectorAll(".cl-row[data-cl-files]")];
     const convert = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.convertFileSrc;
-    for (const row of rows) {
-      const id = Number(row.dataset.clFiles);
-      if (!id || S.files.has(id)) continue;
-      try {
-        const paths = await I.invoke("stash_stored_files", { id });
-        let names = [];
+    await Promise.all(
+      rows.map(async (row) => {
+        const id = Number(row.dataset.clFiles);
+        if (!id || S.files.has(id)) return;
         try {
-          names = JSON.parse(row.dataset.clNames || "[]");
-        } catch (e) {}
-        S.files.set(
-          id,
-          (paths || []).map((p, i) => ({
-            name: names[i] || String(p).split(/[\\/]/).pop() || `file-${i}`,
-            url: convert ? convert(p) : p,
-          }))
-        );
-      } catch (e) {
-        S.files.set(id, []);
-      }
-    }
+          const paths = await I.invoke("stash_stored_files", { id });
+          let names = [];
+          try {
+            names = JSON.parse(row.dataset.clNames || "[]");
+          } catch (e) {}
+          setBounded(
+            S.files,
+            id,
+            (paths || []).map((p, i) => ({
+              name: names[i] || String(p).split(/[\\/]/).pop() || `file-${i}`,
+              url: convert ? convert(p) : p,
+            })),
+            MAX_FILE_CACHE
+          );
+        } catch (e) {
+          setBounded(S.files, id, [], MAX_FILE_CACHE);
+        }
+      })
+    );
   }
 
   function toast(msg) {
@@ -84,7 +109,7 @@
   }
 
   function refresh() {
-    if (I.store && I.store.refresh) I.store.refresh("tray");
+    if (I.store && I.store.refresh) I.store.refresh("clipboard");
   }
 
   function rowHtml(it, i, fresh) {
@@ -143,7 +168,7 @@
   }
 
   I.registry.defineModule({
-    id: "tray",
+    id: "clipboard",
     title: "剪贴板中转站",
     icon: I.icons.tray,
     tint: "tray",

@@ -1,0 +1,246 @@
+/* prefs.css 拆分产物 · prefs-controls.css（顺序见 prefs.html） */
+/* ── Segmented Control ────────────────────────────────── */
+.seg-ctl {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--t3) 16%, transparent);
+}
+
+.seg-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.seg-btn:hover {
+  color: var(--t1);
+}
+
+.seg-btn.on {
+  background: color-mix(in srgb, var(--t1) 13%, transparent);
+  color: var(--t1);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+/* ── Toggle Switch ────────────────────────────────────── */
+.sw {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t3) 38%, transparent);
+  cursor: pointer;
+  transition: background 180ms var(--ease);
+}
+
+.sw i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--knob);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 180ms var(--ease);
+}
+
+.sw.on {
+  background: var(--st-run);
+}
+
+.sw.on i {
+  transform: translateX(16px);
+}
+
+/* ── 区块（多行表单/芯片）──────────────────────────────── */
+.set-block {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+}
+
+.set-block-in {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.set-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.set-line b {
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.set-line span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t2);
+}
+
+.set-sub .dim {
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.set-sub-row .chip {
+  margin-left: auto;
+}
+
+/* ── 输入框与表单 ─────────────────────────────────────── */
+.set-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.set-in {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--shell-border);
+  background: var(--shell-bg);
+  color: var(--t1);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.set-in::placeholder {
+  color: var(--t3);
+}
+
+.set-in:focus {
+  border-color: color-mix(in srgb, var(--t1) 34%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--t1) 7%, transparent);
+}
+
+.set-form .set-in {
+  flex: 1 1 90px;
+  min-width: 0;
+}
+
+.set-form .set-in.grow {
+  flex: 1 1 170px;
+}
+
+.set-form .set-in.num {
+  flex: 0 0 68px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-row > .set-in {
+  flex: none;
+  width: 152px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 设置窗里的芯片：统一中性微光按钮 ─────────────────── */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pw-body .chip {
+  background: color-mix(in srgb, var(--t1) 7%, transparent);
+  color: var(--t1);
+  font-size: 12px;
+}
+
+.pw-body .chip:hover {
+  background: color-mix(in srgb, var(--t1) 12%, transparent);
+}
+
+.pw-body .chip.on {
+  background: var(--active-pill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t1) 14%, transparent);
+  font-weight: 600;
+}
+
+.pw-body .chip.plain {
+  flex: none;
+}
+
+.pw-body .chip.mini {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.pw-body .chip.danger {
+  color: var(--st-err);
+}
+
+.pw-body .chip.danger:hover {
+  background: color-mix(in srgb, var(--st-err) 12%, transparent);
+}
+
+.pw-body .chip .badge {
+  width: 15px;
+  height: 15px;
+}
+
+.pw-body .chip .badge svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pw-body .dim {
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.pw-body .chips .dim {
+  flex-basis: 100%;
+}
+
+/* 路由组/列表里如果混进 dim 说明，给点行距 */
+.pw-body [data-tr-routes] .dim {
+  flex-basis: 100%;
+  margin-top: 2px;
+}
+

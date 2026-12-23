@@ -6,12 +6,12 @@
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
   #pin { width: 100%; height: 100%; position: relative; border-radius: 8px; overflow: hidden;
-         border: 1px solid rgba(255,255,255,.18); box-shadow: 0 6px 22px rgba(0,0,0,.35); background: #111;
+         border: 1px solid rgba(255,255,255,.18); box-shadow: 0 6px 22px rgba(0,0,0,.35); background: var(--shell-bg, #111);
          cursor: grab; user-select: none; -webkit-user-select: none; }
   #pin:active { cursor: grabbing; }
   #img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; user-select: none; -webkit-user-drag: none; }
   #x { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; border: 0; border-radius: 50%;
-       background: rgba(20,22,26,.72); color: #fff; font: 12px/22px system-ui, sans-serif; cursor: pointer;
+       background: var(--shell-elevated, rgba(20,22,26,.72)); color: var(--on-deep, #fff); font: 12px/22px system-ui, sans-serif; cursor: pointer;
        opacity: 0; transition: opacity .15s; z-index: 2; }
   #pin:hover #x { opacity: 1; }
   #x:hover { background: rgba(220,60,60,.9); }
@@ -19,9 +19,11 @@
 </head>
 <body>
 <div id="pin">
-  <img id="img" alt="贴图">
-  <button id="x" title="关闭贴图">×</button>
+  <img id="img" alt="贴图" data-i18n-alt="win.pin.alt">
+  <button id="x" title="关闭贴图" data-i18n-title="win.pin.close">×</button>
 </div>
+<script src="js/core/ns.js"></script>
+<script src="js/core/i18n.js"></script>
 <script src="js/pin.js"></script>
 </body>
 </html>

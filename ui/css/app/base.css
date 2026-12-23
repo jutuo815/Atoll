@@ -1,0 +1,526 @@
+/* app.css 拆分产物 · base.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
+/* Atoll · 壳与各视图（Design System V2 · 灵动岛一体化）
+ *
+ * 结构：.shell（唯一材质承载）→ .bar（顶栏） + .drawer（向下展开抽屉）
+ * 颜色全部来自 themes.css 的变量；语义状态色只用于 Agent 豆 / 天气 / 额度告警 / 休字标。
+ */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(
+    --app-font,
+    "Segoe UI Variable Text",
+    "HarmonyOS Sans SC",
+    "Microsoft YaHei UI",
+    sans-serif
+  );
+  color: var(--t1);
+  font-size: var(--app-font-size, 14px);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* 透明窗口的阴影安全留白：窗口宽 = 壳宽 + 24，高 = 壳高 + 16（悬浮再加 8px 顶留白） */
+.atoll {
+  width: 100%;
+  padding: 0 12px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.atoll[data-docked="0"] {
+  padding-top: 8px;
+}
+
+/* ── 统一外壳 ──────────────────────────────────────────── */
+.shell {
+  position: relative;
+  width: 100%;
+  background: var(--shell-bg);
+  border: 1px solid var(--shell-border);
+  border-radius: 20px;
+  box-shadow: var(--shell-highlight), var(--shadow-shell);
+  overflow: hidden;
+  transition: border-radius 200ms var(--ease), box-shadow 180ms ease;
+}
+
+/* 展开态：胶囊更饱满一点（20 → 22） */
+.atoll[data-mode="busy"] .shell {
+  border-radius: 22px;
+}
+
+/* 贴顶态：顶边两角收平，像从屏幕顶边自然垂落生长的一体化硬件灵动岛 */
+.atoll[data-docked="1"] .shell {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.atoll[data-docked="1"][data-mode="busy"] .shell {
+  border-bottom-left-radius: 22px;
+  border-bottom-right-radius: 22px;
+}
+
+
+
+/* ── 长条（顶栏） ──────────────────────────────────────── */
+.bar {
+  width: 100%;
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 12px;
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.atoll[data-dragging="1"] .bar {
+  cursor: grabbing;
+}
+
+.seg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* 弹簧：把左右两串条目推到两头 */
+.spring {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 长条上的一个条目（由模块的 barItem() 画） */
+.bi {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--t2);
+  transition: background 160ms var(--ease), color 160ms var(--ease);
+}
+
+.bi:hover {
+  background: var(--hover);
+}
+
+/* 当前展开的模块条目：柔和胶囊底 + 底部 2px 居中短指示条 */
+.bi.active {
+  background: var(--active-pill);
+  color: var(--t1);
+}
+
+.bi[data-item="agents"].active::after {
+  display: none;
+}
+
+.bi.active::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 1px;
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--t1);
+  opacity: 0.85;
+  transform: translateX(-50%);
+}
+
+.bi .txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+  font-size: 12.5px;
+}
+
+/* 只放一个图标的条目：26×26 透明热区 + 15px 中性单色线条图标 */
+.bi:has(.bi-ico) {
+  padding: 0 2px;
+}
+
+.bi-ico {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--t2);
+  transition: color 160ms var(--ease);
+}
+
+.bi:hover .bi-ico,
+.bi.active .bi-ico {
+  color: var(--t1);
+}
+
+.bi-ico svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 额度低电量告警：唯一允许染色的长条入口 */
+.bi-ico.warn {
+  color: var(--st-wait);
+}
+
+.bi-ico.bad {
+  color: var(--st-err);
+}
+
+.bi-ico .bi-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--shell-bg);
+}
+
+/* ── 长条最左：Agent 环礁徽章组 + 状态消息槽 ───────────── */
+.agbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.bi[data-item="agents"] {
+  gap: 6px;
+  padding: 0 5px;
+}
+
+/* 状态消息：一次只显示一条，上下翻页；待处理常驻 + 左侧圆点 */
+.agn {
+  position: relative;
+  width: 168px;
+  height: 20px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agn::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--st-wait);
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+}
+
+.agn.wait::before {
+  opacity: 1;
+  transform: none;
+}
+
+.agn b {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--t2);
+  will-change: transform, opacity;
+}
+
+.agn.wait b {
+  font-weight: 600;
+}
+
+.clock {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--t1);
+}
+
+/* 长条上的天气条目：彩色微图标 + 温度 + 雨雪提示胶囊 */
+.wx {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--t1);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.wx > svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+  flex: none;
+}
+
+.wx b {
+  font-weight: 500;
+}
+
+.wx .wx-drop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 6px;
+  min-width: 18px;
+  border-radius: 999px;
+  color: var(--wx-blue);
+  background: color-mix(in srgb, var(--wx-blue) 16%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx .wx-drop.l3,
+.wx .wx-drop.l4 {
+  color: var(--on-deep);
+  background: var(--wx-blue-deep);
+}
+
+.wx .wx-drop.snow {
+  color: var(--wx-snow);
+  background: color-mix(in srgb, var(--wx-snow) 18%, transparent);
+}
+
+.wx .wx-drop.snow.l3,
+.wx .wx-drop.snow.l4 {
+  color: var(--on-deep);
+  background: color-mix(in srgb, var(--wx-snow) 85%, var(--mix-dark));
+}
+
+/* 收起键：只在展开态淡入（收起态 visibility 隐藏但仍占位，岛宽不跳） */
+.collapse {
+  position: relative;
+  width: 24px;
+  height: 26px;
+  flex: none;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--t3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, opacity 180ms ease, visibility 180ms ease;
+}
+
+.collapse svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.collapse:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.atoll[data-mode="quiet"] .collapse {
+  visibility: hidden;
+  opacity: 0;
+}
+
+
+
+/* ── 徽章（通用）：中性单色图标，不再有灰底盘 ──────────── */
+.badge {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--t2);
+  background: transparent;
+  box-shadow: none;
+}
+
+.badge svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.badge.warn {
+  color: var(--st-wait);
+}
+
+.badge.bad {
+  color: var(--st-err);
+}
+
+/* ── Agent 环礁徽章（双层分离：中心 Logo 静止层 + 外圈环礁超采样旋转层）──
+ * 尺寸偶数：面板 24×24、长条 26×26；全部是 2 的倍数，1x/1.5x/2x 不产生半像素毛边。
+ * 外圈环礁为 256×256 离屏 Canvas 预渲染透明 PNG（见 icons.js），缩放到显示尺寸由 GPU
+ * 高质量下采样，旋转走独立合成层，零毛边零闪烁。 */
+.badge.agent,
+.agb {
+  width: 24px;
+  height: 24px;
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  box-shadow: none;
+  cursor: default;
+}
+
+.agb {
+  width: 26px;
+  height: 26px;
+  cursor: pointer;
+  transition: transform 160ms var(--ease);
+}
+
+.agb:hover {
+  transform: scale(1.06);
+}
+
+/* 底层（静止）：中心 Logo / 字母，正圆裁切，直径 72%，落在环内缘以内绝不溢出 */
+.agb-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 72%;
+  height: 72%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.agb-ico {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.agb-ch {
+  color: var(--t2);
+  font-size: 44%;
+  line-height: 1;
+  font-weight: 700;
+  font-family: inherit;
+  user-select: none;
+}
+
+/* 顶层（旋转）：256px 高清环礁 <img>，独立合成层匀速旋转 */
+.agb-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  will-change: transform;
+  transform-origin: 50% 50%;
+  backface-visibility: hidden;
+}
+
+.seg.lead:empty {
+  display: none;
+}
+
+.agent-empty {
+  padding: 14px 4px;
+  font-size: 12.5px;
+  color: var(--t3);
+  text-align: center;
+}
+
+/* 模块健康微状态：独立于 Agent 行的 6px 小点（有模块取不到数据才出现） */
+.hdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  margin-left: 5px;
+  background: var(--st-err);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-err) 24%, transparent);
+  animation: atoll-blink 1.4s ease-in-out infinite;
+  cursor: pointer;
+}
+
+/* 未运行：整体压低（豆色已固化在预渲染图里，不再做 CSS 脉冲/外晕） */
+.agb.off,
+.badge.agent.off {
+  opacity: 0.45;
+}
+
+/* 工作中：只有顶层 .agb-ring（环 + 豆）顺时针匀速旋转，豆常亮；中心 Logo 静止 */
+.agb.run .agb-ring,
+.badge.agent.run .agb-ring {
+  animation: atoll-ring-spin 2.4s linear infinite;
+}
+
+@keyframes atoll-ring-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+

@@ -26,11 +26,15 @@ sha2 = "0.10"
 rusqlite = { version = "0.31", features = ["bundled"] }
 # 和风天气 Ed25519 JWT：从 PKCS#8 PEM 私钥签发 EdDSA（纯 Rust，不碰 Windows 证书库/CNG）
 ed25519-dalek = { version = "2.1", features = ["pkcs8"] }
+# 安全随机数（桥接 token 生成）；OsRng 走 getrandom，不引入额外系统依赖
+rand_core = { version = "0.6", features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_System_SystemInformation",
   "Win32_System_DataExchange",
   "Win32_System_Memory",
@@ -61,5 +65,7 @@ windows = { version = "0.58", features = [
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# 框架的 fetch_with_budget 用 catch_unwind 兜住模块 panic；release 下必须保留 unwind，
+# 否则 panic="abort" 会让兜底失效（模块 panic 直接终止整个进程）。
+panic = "unwind"
 strip = true

@@ -197,7 +197,38 @@
     "set.about.version": "版本",
     "set.about.config": "配置文件",
     "set.about.preview": "开发预览",
-    "set.about.preview.desc": "不启动真窗口也能看界面：ui/preview.html?theme=ink&page=weather&edge=left",
+    "set.about.preview.desc": "不启动真窗口也能看界面：dev/preview/preview.html?theme=ink&page=weather&edge=left",
+
+    /* ── 独立窗静态文案 ─────────────────────────────── */
+    "win.search.placeholder": "搜索",
+    "win.search.clip": "搜剪贴板",
+    "win.search.clip_title": "搜索剪贴板（Alt+B）",
+    "win.stash.placeholder": "搜索剪贴板",
+    "win.close_title": "关闭（Esc）",
+    "win.close": "关闭",
+    "bar.collapse": "收起",
+    "win.pin.alt": "贴图",
+    "win.pin.close": "关闭贴图",
+    "win.clip.hint": "拖动框选一块 · Esc 取消",
+    "win.cb.copy_title": "复制图片",
+    "win.cb.ocr_title": "提取文字",
+    "win.cb.trans_title": "识别并翻译",
+    "win.cb.pin_title": "置顶贴图",
+    "win.cb.save_title": "保存到 图片\\Atoll",
+    "win.cb.close_title": "关闭 (Esc)",
+    "win.cb.result": "结果",
+    "win.cb.copyText": "复制文字",
+    "win.ob.later": "稍后",
+    "win.ob.agent_step": "本机 Agent",
+    "win.ob.scan": "正在扫描…",
+    "win.ob.city_step": "选一个城市",
+    "win.ob.edge_step": "把岛停在哪条边？",
+    "win.ob.edge_top": "顶部居中",
+    "win.ob.default": "默认",
+    "win.ob.edge_left": "左侧居中",
+    "win.ob.edge_right": "右侧居中",
+    "win.ob.autostart": "开机自动启动 Atoll",
+    "win.ob.done": "完成",
   };
 
   const EN = {
@@ -386,7 +417,38 @@
     "set.about.version": "Version",
     "set.about.config": "Config file",
     "set.about.preview": "Dev preview",
-    "set.about.preview.desc": "Inspect the UI without launching the app: ui/preview.html?theme=ink&page=weather&edge=left",
+    "set.about.preview.desc": "Inspect the UI without launching the app: dev/preview/preview.html?theme=ink&page=weather&edge=left",
+
+    /* ── Independent window static strings ─────────── */
+    "win.search.placeholder": "Search",
+    "win.search.clip": "Clipboard",
+    "win.search.clip_title": "Search clipboard (Alt+B)",
+    "win.stash.placeholder": "Search clipboard",
+    "win.close_title": "Close (Esc)",
+    "win.close": "Close",
+    "bar.collapse": "Collapse",
+    "win.pin.alt": "Pinned image",
+    "win.pin.close": "Close",
+    "win.clip.hint": "Drag to select · Esc to cancel",
+    "win.cb.copy_title": "Copy image",
+    "win.cb.ocr_title": "Extract text",
+    "win.cb.trans_title": "Recognize & translate",
+    "win.cb.pin_title": "Pin on top",
+    "win.cb.save_title": "Save to Pictures\\Atoll",
+    "win.cb.close_title": "Close (Esc)",
+    "win.cb.result": "Result",
+    "win.cb.copyText": "Copy text",
+    "win.ob.later": "Later",
+    "win.ob.agent_step": "Local agents",
+    "win.ob.scan": "Scanning…",
+    "win.ob.city_step": "Pick a city",
+    "win.ob.edge_step": "Which edge should the dock sit on?",
+    "win.ob.edge_top": "Top center",
+    "win.ob.default": "Default",
+    "win.ob.edge_left": "Left center",
+    "win.ob.edge_right": "Right center",
+    "win.ob.autostart": "Launch Atoll at sign-in",
+    "win.ob.done": "Done",
   };
 
   const DICT = { zh: ZH, en: EN };
@@ -424,6 +486,9 @@
     });
     scope.querySelectorAll("[data-i18n-aria]").forEach((el) => {
       el.setAttribute("aria-label", t(el.dataset.i18nAria));
+    });
+    scope.querySelectorAll("[data-i18n-alt]").forEach((el) => {
+      el.alt = t(el.dataset.i18nAlt);
     });
   }
 

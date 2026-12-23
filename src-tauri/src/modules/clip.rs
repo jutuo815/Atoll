@@ -63,14 +63,13 @@ impl Module for Clip {
         };
         // 每张截图带一句 OCR 文字（后台识别完才有）：面板上能看到「图里认出了什么」
         let ocr_map: std::collections::HashMap<String, String> =
-            crate::modules::stash::StashStore::open()
-                .map(|s| {
-                    shots
-                        .iter()
-                        .filter_map(|sh| s.shot_ocr_get(&sh.name).map(|t| (sh.name.clone(), t)))
-                        .collect()
-                })
-                .unwrap_or_default();
+            crate::modules::stash::with_store(|s| {
+                Ok(shots
+                    .iter()
+                    .filter_map(|sh| s.shot_ocr_get(&sh.name).map(|t| (sh.name.clone(), t)))
+                    .collect())
+            })
+            .unwrap_or_default();
         Ok(json!({
             "dir": shot::shots_dir().display().to_string(),
             "total": total,
@@ -126,7 +125,7 @@ pub fn begin(app: &tauri::AppHandle) -> Result<(), String> {
         win.show().map_err(|e| e.to_string())?;
         win.set_always_on_top(true).map_err(|e| e.to_string())?;
         win.set_focus().map_err(|e| e.to_string())?;
-        let _ = win.emit("clip://reset", ());
+        let _ = win.emit("atoll://clip-reset", ());
         return Ok(());
     }
 

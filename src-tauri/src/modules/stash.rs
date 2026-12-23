@@ -1,4 +1,4 @@
-// 剪贴板中转站（模块 id 仍是 "tray"）的持久化层
+// 剪贴板中转站（模块 id: clipboard）的持久化层
 //
 // 方案 §3.3：文字 / 图片 / 文件都能暂放；条目存岛自己的 SQLite（%APPDATA%\atoll\stash\stash.db），
 // 图片和文件在 stash\files 里存副本（原文件删了中转站还在）。默认保留 200 条 / 30 天，可调；
@@ -9,6 +9,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::engine::clock;
@@ -17,6 +18,13 @@ use crate::engine::paths;
 pub struct StashStore {
     conn: Connection,
     pub dir: PathBuf,
+}
+
+/// 全局唯一连接：所有读写经同一把 Mutex 串行化（单写者），避免每个命令新开连接、
+/// 并发写撞 busy_timeout 丢条。WAL + synchronous=NORMAL 在 open_in 里统一配置。
+fn global_store() -> &'static Mutex<StashStore> {
+    static STORE: OnceLock<Mutex<StashStore>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(StashStore::open().expect("初始化中转站库失败")))
 }
 
 fn now_ms() -> i64 {
@@ -520,10 +528,86 @@ impl StashStore {
     }
 }
 
-/// 命令层：开一个临时连接做一件事（SQLite WAL 允许多连接并发读写）
+/// 命令层：经全局唯一连接（单写者）执行一次存取。
 pub fn with_store<T>(f: impl FnOnce(&StashStore) -> Result<T, String>) -> Result<T, String> {
-    let s = StashStore::open()?;
-    f(&s)
+    let g = global_store()
+        .lock()
+        .map_err(|e| format!("中转站锁坏了：{e}"))?;
+    f(&g)
+}
+
+// ── 用例门面（R3）：命令层不再直接拿 with_store 闭包拼行数据，改调这里的门面。──
+
+/// 取一条的纯文本：文字取正文，图片取已识别出的 OCR 文字。
+pub fn plain_text(id: i64) -> Result<String, String> {
+    with_store(|s| {
+        let v = s.get(id).ok_or_else(|| "这条已经不在了".to_string())?;
+        match v["kind"].as_str().unwrap_or("") {
+            "text" => Ok(v["body"].as_str().unwrap_or("").to_string()),
+            "image" => {
+                let ocr = v["ocr"].as_str().unwrap_or("").trim().to_string();
+                if ocr.is_empty() {
+                    Err("这张图还没识别文字：先点「识图」".to_string())
+                } else {
+                    Ok(ocr)
+                }
+            }
+            _ => Err("文件条目没有纯文本可复制".to_string()),
+        }
+    })
+}
+
+/// 文件条目在本机的副本路径列表（前端据此生成可拖出的 URL）。
+pub fn stored_file_paths(id: i64) -> Result<Vec<String>, String> {
+    with_store(|s| {
+        Ok(s.stored_files(id)
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect())
+    })
+}
+
+/// 钉住 / 取消钉住一条。
+pub fn pin(id: i64, pinned: bool) -> Result<(), String> {
+    with_store(|s| s.set_pinned(id, pinned))
+}
+
+/// 删除一条（连同文件副本）。
+pub fn remove(id: i64) -> Result<(), String> {
+    with_store(|s| s.delete(id))
+}
+
+/// 清空；返回清掉的条数。
+pub fn clear_all(keep_pinned: bool) -> Result<usize, String> {
+    with_store(|s| s.clear(keep_pinned))
+}
+
+/// 把一批路径存成中转站的一个文件条目。
+pub fn insert_into(paths: &[String], source: &str) -> Result<i64, String> {
+    with_store(|s| s.insert_files(paths, source))
+}
+
+/// 按保留策略清理（钉住的不动）；失败仅记日志，不打扰命令调用方。
+pub fn prune_limits(max_items: u32, max_days: u32) {
+    if let Err(e) = with_store(|s| {
+        s.prune(max_items, max_days);
+        Ok(())
+    }) {
+        crate::host::log_line(&format!("[stash] 清理旧条目失败：{e}"));
+    }
+}
+
+/// 某条图片条目的缩略图 data URL（120px）。
+pub fn thumb_url(id: i64) -> Result<String, String> {
+    with_store(|s| {
+        let path = s.image_path(id).ok_or_else(|| "图片副本不在了".to_string())?;
+        crate::engine::shot::thumb_data_url(&path, 120)
+    })
+}
+
+/// 中转站条目搜索（最多 limit 条）。
+pub fn search_find(q: &str, limit: usize) -> Result<Vec<Value>, String> {
+    with_store(|s| Ok(s.find(q, limit)))
 }
 
 impl StashStore {
@@ -537,21 +621,23 @@ impl StashStore {
 
 /// 对某条图片条目做 OCR（Windows.Media.Ocr），结果写回条目并返回
 pub fn ocr_item(id: i64) -> Result<String, String> {
-    let store = StashStore::open()?;
-    let item = store.get(id).ok_or_else(|| "这条已经不在了".to_string())?;
-    if item["kind"] != "image" {
-        return Err("只有图片条目能识别文字".into());
-    }
-    let path = store.image_path(id).ok_or_else(|| "图片副本不在了".to_string())?;
+    let path = with_store(|store| {
+        let item = store.get(id).ok_or_else(|| "这条已经不在了".to_string())?;
+        if item["kind"] != "image" {
+            return Err("只有图片条目能识别文字".into());
+        }
+        store.image_path(id).ok_or_else(|| "图片副本不在了".to_string())
+    })?;
     let text = crate::engine::ocr::recognize_file(&path)?;
-    store.set_ocr(id, &text)?;
+    with_store(|store| store.set_ocr(id, &text))?;
     Ok(text)
 }
 
 /// 用系统默认程序打开某条图片条目（看大图）
 pub fn open_image(id: i64) -> Result<String, String> {
-    let store = StashStore::open()?;
-    let path = store.image_path(id).ok_or_else(|| "图片副本不在了".to_string())?;
+    let path = with_store(|store| {
+        store.image_path(id).ok_or_else(|| "图片副本不在了".to_string())
+    })?;
     if !path.is_file() {
         return Err("图片副本不在了".into());
     }
@@ -566,8 +652,7 @@ pub fn add_shot(name: &str) -> Result<i64, String> {
     let path = paths::shots_dir().join(name);
     let bytes = std::fs::read(&path).map_err(|_| "这张截图已经不在了".to_string())?;
     let (_, w, h) = crate::engine::shot::png_to_rgba(&bytes)?;
-    let store = StashStore::open()?;
-    store.insert_image_png(&bytes, w, h, "截图")
+    with_store(|store| store.insert_image_png(&bytes, w, h, "截图"))
 }
 
 /// 截图 OCR 的结果存进索引（供本地搜索用）；返回识别文字
@@ -577,8 +662,7 @@ pub fn ocr_shot(name: &str) -> Result<String, String> {
     }
     let path = paths::shots_dir().join(name);
     let text = crate::engine::ocr::recognize_file(&path)?;
-    let store = StashStore::open()?;
-    store.shot_ocr_put(name, &text)?;
+    with_store(|store| store.shot_ocr_put(name, &text))?;
     Ok(text)
 }
 
@@ -593,9 +677,7 @@ pub fn ocr_shot_quiet(name: String) {
         }
     } {
         if let Ok(text) = crate::engine::ocr::recognize_file(&path) {
-            if let Ok(store) = StashStore::open() {
-                let _ = store.shot_ocr_put(&name, &text);
-            }
+            let _ = with_store(|store| store.shot_ocr_put(&name, &text));
         }
     }
 }
@@ -740,5 +822,28 @@ mod tests {
         assert_eq!(s.shot_ocr_get("a.png").unwrap(), "今天下午三点开会");
         // 文件不在 shots 目录时搜索会跳过（避免返回点不开的结果）
         assert!(s.shot_ocr_find("开会", 5).is_empty());
+    }
+
+    #[test]
+    fn concurrent_inserts_all_persist_under_single_writer() {
+        use std::sync::Arc;
+        let dir = temp_dir("concurrent");
+        // 与全局单写者同构：一把 Mutex 护着一个连接，并发写串行化。
+        let store = Arc::new(Mutex::new(StashStore::open_in(&dir).unwrap()));
+        const N: usize = 20;
+        let mut handles = Vec::new();
+        for i in 0..N {
+            let s = store.clone();
+            handles.push(std::thread::spawn(move || {
+                let g = s.lock().unwrap();
+                g.insert_text(&format!("并发条目 {i}"), "concurrency").unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let g = store.lock().unwrap();
+        let list = g.list(100, "并发条目");
+        assert_eq!(list.len(), N, "并发插入必须全部落库");
     }
 }

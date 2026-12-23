@@ -22,14 +22,8 @@
   let debounce = 0;
   let reqSeq = 0;
 
-  const esc = (s) =>
-    String(s ?? "").replace(/[&<>"']/g, (c) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    })[c]);
+  /* 共享小工具：转义 / 相对时间口径统一走 shared/util.js */
+  const esc = (s) => window.AtollUtil.esc(s);
 
   function kb(n) {
     if (!n) return "";
@@ -37,12 +31,7 @@
   }
 
   function ago(ms) {
-    if (!ms) return "";
-    const d = Date.now() - ms;
-    if (d < 60e3) return "刚刚";
-    if (d < 3600e3) return `${Math.floor(d / 60e3)} 分钟前`;
-    if (d < 86400e3) return `${Math.floor(d / 3600e3)} 小时前`;
-    return `${Math.floor(d / 86400e3)} 天前`;
+    return window.AtollUtil.relTime(ms);
   }
 
   function metaOf(it) {
@@ -72,7 +61,7 @@
       if (img.dataset.filled === "1") continue;
       const url = await thumbOf(Number(img.dataset.id));
       if (url) {
-        img.src = url;
+        img.src = window.AtollUtil.attrUrl(url);
         img.dataset.filled = "1";
       }
     }
@@ -106,7 +95,7 @@
     if (it.kind === "image") {
       const url = await thumbOf(it.id);
       body =
-        (url ? `<img class="t-side-img" data-act="open" src="${url}" alt="" title="点一下看大图" />` : "") +
+        (url ? `<img class="t-side-img" data-act="open" src="${window.AtollUtil.attrUrl(url)}" alt="" title="点一下看大图" />` : "") +
         (it.ocr
           ? `<div class="t-side-title">图片文字</div><p class="t-side-text">${esc(it.ocr)}</p>`
           : `<div class="t-side-title">暂无文字</div>`);

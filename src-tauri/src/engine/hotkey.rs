@@ -130,7 +130,11 @@ where
                     return;
                 }
                 let tid = windows::Win32::System::Threading::GetCurrentThreadId();
-                let _ = tx.send(Ok(tid));
+                if tx.send(Ok(tid)).is_err() {
+                    // 接收端已超时放弃：立刻注销晚到的热键，线程退出，绝不留下管理表外的孤儿热键。
+                    let _ = UnregisterHotKey(None, id);
+                    return;
+                }
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == id {
@@ -158,7 +162,11 @@ where
                 let _ = join.join();
                 Err(e)
             }
-            Err(_) => Err("热键线程没起来".into()),
+            Err(_) => {
+                // 不 join 卡死的系统调用以免冻住调用方；线程若稍后注册成功，会因 rx 已 drop
+                // 导致 tx.send 失败而自行注销退出，不会泄漏到 HOTKEYS 表之外。
+                Err("热键线程没起来".into())
+            }
         }
     }
     #[cfg(not(windows))]

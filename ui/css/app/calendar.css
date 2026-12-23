@@ -1,0 +1,349 @@
+/* app.css 拆分产物 · calendar.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
+/* ── 万年历页 ─────────────────────────────────────────── */
+.cal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cal-head-l {
+  min-width: 0;
+}
+
+.cal-title {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cal-sub {
+  font-size: 11.5px;
+  color: var(--t3);
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--shell-elevated);
+}
+
+.cal-arrow,
+.cal-today {
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.cal-arrow {
+  width: 24px;
+  font-size: 15px;
+}
+
+.cal-today {
+  padding: 0 8px;
+  color: var(--t1);
+}
+
+.cal-arrow:hover,
+.cal-today:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px 0;
+  margin-top: 12px;
+}
+
+.cal-wd {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--t3);
+  text-align: center;
+  padding: 0 0 6px;
+}
+
+.cal-wd.we {
+  color: color-mix(in srgb, var(--t3) 62%, transparent);
+}
+
+.cal-cell {
+  position: relative;
+  height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  isolation: isolate;
+  color: var(--t1);
+}
+
+.cal-cell.out {
+  color: var(--t3);
+  opacity: 0.45;
+}
+
+.cal-cell.rest {
+  color: var(--st-err);
+}
+
+.cal-cell.rest.out {
+  color: var(--t3);
+}
+
+/* 「休 / 班」微标：绝对定位在数字下方，不顶动同行数字的基线 */
+.cal-cell .cmark {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  font-style: normal;
+  font-size: 8px;
+  line-height: 1;
+  color: var(--st-err);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.cal-cell.work .cmark {
+  color: var(--t2);
+  opacity: 0.9;
+}
+
+.cal-cell.out .cmark {
+  opacity: 0.5;
+}
+
+/* 「今天」：高对比实心圆点（macOS Calendar） */
+.cal-cell.today {
+  color: var(--shell-bg);
+  font-weight: 600;
+}
+
+.cal-cell.today::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--t1);
+  transform: translate(-50%, -50%);
+  z-index: -1;
+}
+
+.cal-cell.today .cmark {
+  bottom: 5px;
+  color: var(--shell-bg);
+  opacity: 0.8;
+}
+
+.cal-foot {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+  color: var(--t2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cal-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.cal-line b {
+  font-weight: 600;
+  color: var(--st-err);
+  min-width: 32px;
+}
+
+.cal-line.work b {
+  color: var(--t3);
+}
+
+.cal-line span {
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 农历 · 节气 · 倒计时/番茄钟 */
+.cal-lunar {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 2px;
+  font-size: 12px;
+  color: var(--t2);
+}
+.cal-lunar b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.cal-timer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tmr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tmr-big {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--t1);
+  min-width: 64px;
+}
+.tmr-lab {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--t2);
+  white-space: nowrap;
+}
+.tmr-prog {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--divider);
+  overflow: hidden;
+  min-width: 40px;
+}
+.tmr-prog > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  background: var(--st-ok, #5aa0ff);
+  transition: width 0.4s linear;
+}
+.tmr-ctl {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.tmr-in {
+  width: 44px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--divider);
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  outline: 0;
+  padding: 0 3px;
+}
+.tmr-u {
+  font-size: 11.5px;
+  color: var(--t2);
+  margin-right: 2px;
+}
+.tmr-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 9px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  color: var(--t1);
+  background: color-mix(in srgb, var(--t1) 10%, transparent);
+}
+.tmr-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t1) 17%, transparent);
+}
+.tmr-btn.ghost {
+  background: transparent;
+  color: var(--t2);
+}
+.tmr-btn.ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t1) 9%, transparent);
+  color: var(--t1);
+}
+.tmr-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.tmr-sp {
+  flex: 1 1 6px;
+}
+/* 收起态顶栏的倒计时胶囊 */
+.tmr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--t1);
+}
+.tmr-pill[hidden] {
+  display: none;
+}
+.tmr-mini {
+  display: block;
+  width: 26px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--divider);
+  overflow: hidden;
+}
+.tmr-mini > b {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--st-ok, #5aa0ff);
+  transition: width 0.4s linear;
+}
+.atoll[data-edge="left"] .bar .tmr-pill,
+.atoll[data-edge="right"] .bar .tmr-pill {
+  margin: 1px 0 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+}
+.atoll[data-edge="left"] .bar .tmr-mini,
+.atoll[data-edge="right"] .bar .tmr-mini {
+  width: 24px;
+}
+

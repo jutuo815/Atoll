@@ -32,7 +32,7 @@ impl Default for BarCfg {
                 "quota".into(),
                 "clip".into(),
                 "search".into(),
-                "tray".into(),
+                "clipboard".into(),
             ],
         }
     }
@@ -377,9 +377,31 @@ impl Default for Config {
             search: SearchCfg::default(),
             stash: StashCfg::default(),
             hotkey_rev: 1,
-            bar_rev: 1,
+            bar_rev: 2,
         }
     }
+}
+
+/// 把单侧长条列表里的旧模块 id `tray` 改名为 `clipboard`；已存在 clipboard 时去重丢弃旧 tray。
+/// 返回是否发生了改动。
+fn rename_tray_to_clipboard(side: &mut Vec<String>) -> bool {
+    let mut seen = side.iter().any(|x| x == "clipboard");
+    let mut changed = false;
+    let mut out = Vec::with_capacity(side.len());
+    for item in side.drain(..) {
+        if item == "tray" {
+            changed = true;
+            if seen {
+                continue;
+            }
+            seen = true;
+            out.push("clipboard".to_string());
+        } else {
+            out.push(item);
+        }
+    }
+    *side = out;
+    changed
 }
 
 pub fn path() -> PathBuf {
@@ -403,21 +425,54 @@ impl Config {
         true
     }
 
-    /// 老配置一次性补上长条里的 clip / search（只补不在任何一侧的），之后用手动调整为准。
-    /// 正在运行/已升级的配置 bar_rev=1，不再覆盖用户后续手动关闭的选择。
+    /// 长条布局一次性迁移（分两个版本阶段，只迁一次）：
+    /// rev 0→1：补上 clip / search（只补不在任何一侧的）；
+    /// rev 1→2：模块 id `tray` 更名为 `clipboard`（去重：已存在 clipboard 时丢弃旧 tray）。
+    /// 用户自己手动调整过的条目不再被覆盖。返回是否发生了改动。
     pub fn migrate_bar(&mut self) -> bool {
-        if self.bar_rev >= 1 {
-            return false;
+        let mut changed = false;
+
+        if self.bar_rev < 1 {
+            for id in ["clip", "search"] {
+                let exists = self.bar.left.iter().any(|x| x == id)
+                    || self.bar.right.iter().any(|x| x == id);
+                if !exists {
+                    self.bar.right.push(id.to_string());
+                }
+            }
+            self.bar_rev = 1;
+            changed = true;
         }
-        for id in ["clip", "search"] {
-            let exists = self.bar.left.iter().any(|x| x == id)
-                || self.bar.right.iter().any(|x| x == id);
-            if !exists {
-                self.bar.right.push(id.to_string());
+
+        if self.bar_rev < 2 {
+            let left_changed = rename_tray_to_clipboard(&mut self.bar.left);
+            let right_changed = rename_tray_to_clipboard(&mut self.bar.right);
+            if left_changed || right_changed {
+                changed = true;
+            }
+            self.bar_rev = 2;
+        }
+
+        changed
+    }
+
+    /// 把落盘的 DPAPI 密文凭据解密回内存明文；旧明文原样保留。解密失败的字段留空。
+    fn unseal_secrets(&mut self) {
+        match crate::engine::secret::open(&self.clip.zen_key) {
+            Ok(plain) => self.clip.zen_key = plain,
+            Err(e) => {
+                eprintln!("[atoll] zen_key 解密失败，已置空：{e}");
+                self.clip.zen_key = String::new();
             }
         }
-        self.bar_rev = 1;
-        true
+    }
+
+    /// 生成一份用于落盘的副本：敏感字段写回 DPAPI 密文（加密失败回退明文）。
+    fn sealed_clone(&self) -> Self {
+        let mut c = self.clone();
+        c.clip.zen_key = crate::engine::secret::seal(&c.clip.zen_key)
+            .unwrap_or_else(|_| c.clip.zen_key.clone());
+        c
     }
 
     pub fn load() -> Self {
@@ -431,6 +486,8 @@ impl Config {
                         c.window.anchor = 0.5;
                     }
                     c.window.anchor = c.window.anchor.clamp(0.0, 1.0);
+                    // 解密落盘的密文凭据（旧明文兼容）；下次 save 写回密文
+                    c.unseal_secrets();
                     // 方案 §2 的默认热键：搜索 Alt+Space、截图 Alt+Shift+S；老配置是旧默认就迁一次
                     let mut changed = c.migrate_hotkeys();
                     changed |= c.migrate_bar();
@@ -450,13 +507,15 @@ impl Config {
         }
     }
 
-    /// 原子写：先写同目录临时文件，再 rename 覆盖（写到一半崩了不会留下半截 JSON）
+    /// 原子写：先写同目录临时文件，再 rename 覆盖（写到一半崩了不会留下半截 JSON）。
+    /// 敏感字段在落盘副本里写回 DPAPI 密文，内存里仍是明文。
     pub fn save(&self) -> Result<(), String> {
         let p = path();
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let out = self.sealed_clone();
+        let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
@@ -501,14 +560,14 @@ mod tests {
         assert!(c.migrate_bar());
         assert_eq!(
             c.bar.right,
-            vec!["calendar", "weather", "quota", "tray", "clip", "search"]
+            vec!["calendar", "weather", "quota", "clipboard", "clip", "search"]
         );
-        assert_eq!(c.bar_rev, 1);
+        assert_eq!(c.bar_rev, 2);
         assert!(!c.migrate_bar(), "只迁一次");
         // 用户之后手动移除搜索，下次加载不能再补回来
         let after = serde_json::to_string(&c).unwrap();
         let mut again: Config = serde_json::from_str(&after).unwrap();
-        assert_eq!(again.bar_rev, 1);
+        assert_eq!(again.bar_rev, 2);
         assert!(!again.migrate_bar());
         // 已在左侧或右侧出现的不重复追加
         let custom = r#"{"bar":{"left":["clip"],"right":["search"]}}"#;
@@ -516,6 +575,18 @@ mod tests {
         assert!(c2.migrate_bar());
         assert_eq!(c2.bar.left, vec!["clip"]);
         assert_eq!(c2.bar.right, vec!["search"]);
+    }
+
+    #[test]
+    fn bar_migration_renames_tray_to_clipboard_and_dedups() {
+        // rev=1 的老配置：列表里还是旧 id tray；同名 clipboard 已在右侧时旧 tray 去重丢弃
+        let old = r#"{"bar_rev":1,"bar":{"left":["tray"],"right":["calendar","clipboard","tray"]}}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        assert!(c.migrate_bar());
+        assert_eq!(c.bar.left, vec!["clipboard"]);
+        assert_eq!(c.bar.right, vec!["calendar", "clipboard"]);
+        assert_eq!(c.bar_rev, 2);
+        assert!(!c.migrate_bar(), "只迁一次");
     }
 
     #[test]
@@ -561,5 +632,20 @@ mod tests {
         assert_eq!(back.appearance.font, "HarmonyOS Sans SC");
         assert!((back.appearance.font_size - 15.0).abs() < 1e-9);
         assert_eq!(back.ui.hover_close_ms, 3000);
+    }
+
+    #[test]
+    fn zen_key_round_trips_through_sealed_clone() {
+        let mut c = Config::default();
+        c.clip.zen_key = "sk-round-trip-123".into();
+        let sealed = c.sealed_clone();
+        #[cfg(windows)]
+        {
+            assert!(sealed.clip.zen_key.starts_with("dpapi:"));
+            assert_ne!(sealed.clip.zen_key, "sk-round-trip-123");
+        }
+        let mut opened = sealed;
+        opened.unseal_secrets();
+        assert_eq!(opened.clip.zen_key, "sk-round-trip-123");
     }
 }

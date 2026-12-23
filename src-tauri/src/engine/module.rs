@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -41,11 +41,14 @@ impl Cost {
         handles: 0,
         watchers: 0,
     };
+    /// 每个启用模块固定「调度 + 取数」两条常驻线程，这里必须如实报 2。
     pub const THREAD: Self = Self {
-        threads: 1,
+        threads: 2,
         handles: 0,
         watchers: 0,
     };
+    /// 一次性 refresh 临时线程的并发上限（已禁用模块临时起的取数线程不打爆线程池）。
+    pub const MAX_TEMP_REFRESH: usize = 8;
 }
 
 pub trait Module: Send + Sync + 'static {
@@ -93,12 +96,12 @@ struct Fetcher {
 }
 
 impl Fetcher {
-    fn spawn(m: &Arc<dyn Module>) -> Self {
+    fn spawn(m: &Arc<dyn Module>) -> (Self, JoinHandle<()>) {
         let (tx, rx) = mpsc::channel::<Sender<Result<Value, String>>>();
         let busy = Arc::new(AtomicBool::new(false));
         let busy_w = busy.clone();
         let module = m.clone();
-        let _ = thread::Builder::new()
+        let join = thread::Builder::new()
             .name(format!("atoll-{}-fetch", m.id()))
             .spawn(move || {
                 while let Ok(reply) = rx.recv() {
@@ -108,8 +111,9 @@ impl Fetcher {
                     busy_w.store(false, Ordering::SeqCst);
                     let _ = reply.send(res);
                 }
-            });
-        Self { tx, busy }
+            })
+            .expect("起取数线程失败");
+        (Self { tx, busy }, join)
     }
 }
 
@@ -117,8 +121,8 @@ struct Worker {
     stop: Arc<AtomicBool>,
     live: Arc<AtomicUsize>,
     join: Option<JoinHandle<()>>,
-    /// 丢掉这个 fetcher 的 tx 后，取数线程会在当前 fetch 结束后自然退出
-    _fetcher: Fetcher,
+    fetcher: Fetcher,
+    fetcher_join: Option<JoinHandle<()>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -133,12 +137,56 @@ pub struct CatalogItem {
     pub threads_live: usize,
 }
 
+/// 一次性 refresh 临时线程的并发信号量（见 Cost::MAX_TEMP_REFRESH）：剩余许可数 + 等待条件变量。
+static REFRESH_PERMITS: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+
+fn acquire_refresh_permit() {
+    let pair = REFRESH_PERMITS.get_or_init(|| (Mutex::new(Cost::MAX_TEMP_REFRESH), Condvar::new()));
+    let (lock, cvar) = pair;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *guard == 0 {
+        guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+    }
+    *guard -= 1;
+}
+
+fn release_refresh_permit() {
+    if let Some(pair) = REFRESH_PERMITS.get() {
+        let (lock, cvar) = pair;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard += 1;
+        cvar.notify_one();
+    }
+}
+
+/// 信号量许可 RAII：即使刷新或回调 panic，许可也一定归还，不会永久缩容。
+struct RefreshPermitGuard;
+
+impl RefreshPermitGuard {
+    fn acquire() -> Self {
+        acquire_refresh_permit();
+        Self
+    }
+}
+
+impl Drop for RefreshPermitGuard {
+    fn drop(&mut self) {
+        release_refresh_permit();
+    }
+}
+
 pub struct Registry {
     mods: Vec<Arc<dyn Module>>,
     store: Arc<Store>,
     notify: Notify,
     workers: Mutex<HashMap<&'static str, Worker>>,
     enabled: Mutex<HashSet<&'static str>>,
+    /// 串行化 enable / disable：防止一个启、一个停交错后留下不在 workers 表里的孤儿线程。
+    lifecycle: Mutex<()>,
+}
+
+fn log_refresh_error(id: &str, err: &str) {
+    crate::host::log_line(&format!("[module] 模块 {id} 手动刷新线程启动失败：{err}"));
 }
 
 fn panic_message(p: Box<dyn Any + Send>) -> String {
@@ -155,28 +203,23 @@ fn panic_message(p: Box<dyn Any + Send>) -> String {
 ///
 /// 超时就当失败（保留旧快照 + 底部写明原因），**不等它回来**；被放弃的那次
 /// 会在后台自然结束（结果被丢弃）。in-flight 标志保证同一模块最多只有一次取数在跑。
+/// 返回 `None` 表示上一轮取数仍在跑、本轮直接跳过——这不是取数失败，绝不能写成 Error 快照。
 fn fetch_with_budget(
     m: &Arc<dyn Module>,
     f: &Fetcher,
     stop: Option<&AtomicBool>,
-) -> (Result<Value, String>, u64) {
+) -> Option<(Result<Value, String>, u64)> {
     let budget = m.budget();
     let started = Instant::now();
 
     if f.busy.swap(true, Ordering::SeqCst) {
-        return (
-            Err(format!(
-                "上一轮取数还没返回（超过 {}ms，已放弃等待），本轮跳过",
-                budget.as_millis()
-            )),
-            0,
-        );
+        return None;
     }
 
     let (tx, rx) = mpsc::channel::<Result<Value, String>>();
     if f.tx.send(tx).is_err() {
         f.busy.store(false, Ordering::SeqCst);
-        return (Err("取数线程已经停了".to_string()), 0);
+        return Some((Err("取数线程已经停了".to_string()), 0));
     }
 
     let deadline = started + budget;
@@ -202,7 +245,7 @@ fn fetch_with_budget(
             }
         }
     };
-    (out, started.elapsed().as_millis() as u64)
+    Some((out, started.elapsed().as_millis() as u64))
 }
 
 impl Registry {
@@ -217,6 +260,7 @@ impl Registry {
             notify,
             workers: Mutex::new(HashMap::new()),
             enabled: Mutex::new(HashSet::new()),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -251,6 +295,7 @@ impl Registry {
 
     /// 起一个模块：Todo 只写一次提示不建线程；其余固定「调度 + 取数」两条长驻线程。
     pub fn enable(&self, id: &str) {
+        let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let Some(m) = self.module(id) else { return };
 
         {
@@ -278,7 +323,7 @@ impl Registry {
         let module = m.clone();
         let stop_t = stop.clone();
         let live_t = live.clone();
-        let fetcher = Fetcher::spawn(&m);
+        let (fetcher, fetcher_join) = Fetcher::spawn(&m);
         let fetcher_t = fetcher.clone();
         let name = format!("atoll-{}", m.id());
 
@@ -287,20 +332,22 @@ impl Registry {
             .spawn(move || {
                 while !stop_t.load(Ordering::Relaxed) {
                     let now = clock::now();
-                    let (res, took) = fetch_with_budget(&module, &fetcher_t, Some(&stop_t));
+                    let out = fetch_with_budget(&module, &fetcher_t, Some(&stop_t));
                     if stop_t.load(Ordering::Relaxed) {
                         break;
                     }
 
-                    let snap = match res {
-                        Ok(v) => Snapshot::ok(module.id(), v, &now, took),
-                        Err(e) => {
-                            Snapshot::fail(module.id(), store.get(module.id()), e, &now, took)
-                        }
-                    };
-                    // put 返回带正确 seq 的快照副本；广播它，前端才能判新旧
-                    let snap = store.put(snap);
-                    notify(snap);
+                    if let Some((res, took)) = out {
+                        let snap = match res {
+                            Ok(v) => Snapshot::ok(module.id(), v, &now, took),
+                            Err(e) => {
+                                Snapshot::fail(module.id(), store.get(module.id()), e, &now, took)
+                            }
+                        };
+                        // put 返回带正确 seq 的快照副本；广播它，前端才能判新旧
+                        let snap = store.put(snap);
+                        notify(snap);
+                    }
 
                     // 分片睡眠：停用时最多 100ms 就能退出，不用等满一个周期
                     let until = Instant::now() + module.interval();
@@ -325,7 +372,8 @@ impl Registry {
                     stop,
                     live,
                     join: Some(join),
-                    _fetcher: fetcher,
+                    fetcher,
+                    fetcher_join: Some(fetcher_join),
                 },
             );
     }
@@ -333,6 +381,7 @@ impl Registry {
     /// 停一个模块：置停止位并 join 调度线程，返回时线程已经真的结束（资源归零）。
     /// 同时清掉健康表里的故障标记，避免「禁用后豆包还一直报红」。
     pub fn disable(&self, id: &str) -> bool {
+        let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let key = self.mods.iter().find(|m| m.id() == id).map(|m| m.id());
         let Some(key) = key else { return false };
 
@@ -350,12 +399,19 @@ impl Registry {
         crate::engine::health::note(key, true);
 
         match worker {
-            Some(w) => {
+            Some(mut w) => {
                 w.stop.store(true, Ordering::SeqCst);
-                if let Some(j) = w.join {
+                // 先停调度线程并 join
+                if let Some(j) = w.join.take() {
                     let _ = j.join();
                 }
-                w.live.load(Ordering::SeqCst) == 0
+                // 丢掉 fetcher 的 tx：取数线程在当前 fetch 结束后退出，随后 join 取数线程
+                drop(w.fetcher);
+                if let Some(j) = w.fetcher_join.take() {
+                    let _ = j.join();
+                }
+                w.live.store(0, Ordering::SeqCst);
+                true
             }
             None => true,
         }
@@ -376,7 +432,7 @@ impl Registry {
             .contains(id)
     }
 
-    /// 手动刷新一次（面板上的「重试」按钮走这里）。不阻塞 IPC。
+    /// 手动刷新一次（面板上的「重试」按钮走这里）。不阻塞调用线程 / IPC。
     pub fn refresh(&self, id: &str) {
         let Some(m) = self.module(id) else { return };
         if m.status() == Status::Todo {
@@ -384,22 +440,33 @@ impl Registry {
         }
         let store = self.store.clone();
         let notify = self.notify.clone();
-        // 正在跑的模块复用它的长驻取数线程；已禁用的模块临时起一个（手动动作，低频）
         let fetcher = {
             let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.get(m.id()).map(|w| w._fetcher.clone())
+            workers.get(m.id()).map(|w| w.fetcher.clone())
         };
-        thread::spawn(move || {
-            let fetcher = fetcher.unwrap_or_else(|| Fetcher::spawn(&m));
-            let now = clock::now();
-            let (res, took) = fetch_with_budget(&m, &fetcher, None);
-            let snap = match res {
-                Ok(v) => Snapshot::ok(m.id(), v, &now, took),
-                Err(e) => Snapshot::fail(m.id(), store.get(m.id()), e, &now, took),
-            };
-            let snap = store.put(snap);
-            notify(snap);
-        });
+        let mod_id = m.id();
+        let spawn_res = thread::Builder::new()
+            .name(format!("atoll-refresh-{mod_id}"))
+            .spawn(move || {
+                // 信号量在后台线程里等待并自动归还：既不卡 IPC，也不会因 panic 永久漏许可。
+                let _permit = RefreshPermitGuard::acquire();
+                let fetcher = fetcher.unwrap_or_else(|| {
+                    let (f, _temp_handle) = Fetcher::spawn(&m);
+                    f
+                });
+                let now = clock::now();
+                if let Some((res, took)) = fetch_with_budget(&m, &fetcher, None) {
+                    let snap = match res {
+                        Ok(v) => Snapshot::ok(m.id(), v, &now, took),
+                        Err(e) => Snapshot::fail(m.id(), store.get(m.id()), e, &now, took),
+                    };
+                    let snap = store.put(snap);
+                    notify(snap);
+                }
+            });
+        if let Err(e) = spawn_res {
+            log_refresh_error(mod_id, &e.to_string());
+        }
     }
 
     pub fn catalog(&self) -> Vec<CatalogItem> {
@@ -486,7 +553,7 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         let before = calls.load(Ordering::SeqCst);
         assert!(before >= 2, "应该已经刷了几轮，实际 {before}");
-        assert_eq!(r.catalog()[0].threads_live, 1);
+        assert_eq!(r.catalog()[0].threads_live, 2, "调度 + 取数两条线程都应计入");
 
         assert!(r.disable("fake"), "禁用后线程数必须归零");
         assert_eq!(r.catalog()[0].threads_live, 0);
@@ -661,5 +728,78 @@ mod tests {
         assert!(!r.is_enabled("offmod"), "配置里关掉的模块不该起线程");
         r.stop_all();
         assert!(!r.is_enabled("onmod"));
+    }
+
+    struct SlowNet;
+    impl Module for SlowNet {
+        fn id(&self) -> &'static str {
+            "slownet"
+        }
+        fn title(&self) -> &'static str {
+            "slownet"
+        }
+        fn interval(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(3)
+        }
+        fn fetch(&self) -> Result<Value, String> {
+            thread::sleep(Duration::from_millis(250));
+            Ok(json!({ "fresh": true }))
+        }
+    }
+
+    #[test]
+    fn manual_refresh_while_busy_does_not_write_fail_snapshot() {
+        let (r, store) = reg(vec![Arc::new(SlowNet)]);
+        r.enable("slownet");
+        // 等首轮取数已经在 fetch 线程里跑起来
+        thread::sleep(Duration::from_millis(60));
+        assert!(store.get("slownet").is_none(), "首轮尚未返回时不应已有快照");
+        // 手动刷新撞上进行中的取数：应跳过，而不是把模块标成 Error
+        r.refresh("slownet");
+        thread::sleep(Duration::from_millis(30));
+        let mid = store.get("slownet");
+        assert!(
+            mid.is_none(),
+            "busy 跳过的手动刷新不得写入快照，实际写入了 {:?}",
+            mid.map(|s| (s.status, s.error))
+        );
+        thread::sleep(Duration::from_millis(320));
+        let done = store.get("slownet").expect("首轮慢取数完成后应有快照");
+        assert_eq!(done.status, Status::Ok, "慢取数成功后快照应健康：{:?}", done.error);
+        r.disable("slownet");
+    }
+
+    #[test]
+    fn concurrent_enable_disable_never_leaves_orphan_threads() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let m = Arc::new(Fake {
+            id: "tog",
+            calls: calls.clone(),
+            fail: false,
+            slow_ms: 5,
+        });
+        let (r, _store) = reg(vec![m]);
+        let mut hs = Vec::new();
+        for i in 0..6 {
+            let r2 = r.clone();
+            hs.push(thread::spawn(move || {
+                for _ in 0..20 {
+                    if i % 2 == 0 {
+                        r2.enable("tog");
+                    } else {
+                        r2.disable("tog");
+                    }
+                }
+            }));
+        }
+        for h in hs {
+            let _ = h.join();
+        }
+        r.disable("tog");
+        assert!(!r.is_enabled("tog"));
+        assert_eq!(r.catalog()[0].threads_live, 0, "并发启停结束后禁用模块不得残留线程");
     }
 }

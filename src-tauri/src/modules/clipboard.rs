@@ -1,4 +1,4 @@
-// 剪贴板中转站（模块 id 仍是 "tray"，跟长条配置里的名字对齐）
+// 剪贴板中转站（模块 id: clipboard，跟长条配置里的名字对齐；旧配置的 "tray" 由 config 迁移）
 //
 // 方案 §3.3：
 //   · 每 2s 问一次 `GetClipboardSequenceNumber`，序号变了才真的打开剪贴板读一次；
@@ -46,22 +46,14 @@ pub struct Clipboard {
 
 struct State {
     last_seq: u32,
-    store: Option<StashStore>,
-    store_err: String,
 }
 
 impl Clipboard {
     fn new(cfg: crate::modules::CfgHandle) -> Self {
-        let (store, store_err) = match StashStore::open() {
-            Ok(s) => (Some(s), String::new()),
-            Err(e) => (None, e),
-        };
         Self {
             state: Mutex::new(State {
                 // 从当前序号起步：启动前剪贴板里已有的内容不重复收录一次
                 last_seq: sys::sequence(),
-                store,
-                store_err,
             }),
             cfg,
         }
@@ -80,7 +72,7 @@ fn source_blacklisted(source: &str, blacklist: &[String]) -> bool {
 
 impl Module for Clipboard {
     fn id(&self) -> &'static str {
-        "tray"
+        "clipboard"
     }
     fn title(&self) -> &'static str {
         "剪贴板中转站"
@@ -122,11 +114,11 @@ impl Module for Clipboard {
                     Sniff::Item(cap) => {
                         st.last_seq = seq;
                         if auto_capture && !source_blacklisted(&cap.source, &blacklist) {
-                            if let Some(store) = st.store.as_ref() {
-                                match store_captured(store, &cap) {
-                                    Ok(_) => store.prune(max_items, max_days),
-                                    Err(e) => crate::log_line(&format!("[tray] 收录失败：{e}")),
-                                }
+                            let res = stash::with_store(|store| {
+                                store_captured(store, &cap).map(|_| store.prune(max_items, max_days))
+                            });
+                            if let Err(e) = res {
+                                crate::log_line(&format!("[clipboard] 收录失败：{e}"));
                             }
                         }
                     }
@@ -138,11 +130,9 @@ impl Module for Clipboard {
             }
         }
 
-        let Some(store) = st.store.as_ref() else {
-            return Err(format!("中转站库打不开：{}", st.store_err));
-        };
-        let items = store.list(60, "");
-        let (total, pinned) = store.count();
+        let (items, (total, pinned)) = stash::with_store(|store| {
+            Ok((store.list(60, ""), store.count()))
+        })?;
 
         Ok(json!({
             "items": items,

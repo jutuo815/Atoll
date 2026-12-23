@@ -1,0 +1,375 @@
+/* prefs.css 拆分产物 · prefs-pages.css（顺序见 prefs.html） */
+/* ══════════════════════════════════════════════════════════════════
+ * V3 设置页：左侧 7 组导航 + 右侧内容（浅色 / 深色 / 大字号都会自动跟随）
+ * ══════════════════════════════════════════════════════════════════ */
+.pw-body {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.pw-nav {
+  flex: 0 0 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px 14px 10px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.pw-nav::-webkit-scrollbar {
+  width: 0;
+}
+
+.pw-nav button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+  white-space: nowrap;
+}
+
+.pw-nav button:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.pw-nav button.on {
+  background: var(--active-pill);
+  color: var(--t1);
+  font-weight: 600;
+}
+
+.pw-nav button .n-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--t3);
+  opacity: 0.55;
+}
+
+.pw-nav button.on .n-dot {
+  background: var(--t1);
+  opacity: 0.9;
+}
+
+.pw-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 16px 18px 10px;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--t3) 40%, transparent) transparent;
+}
+
+.pw-content::-webkit-scrollbar {
+  width: 8px;
+}
+
+.pw-content::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--t3) 35%, transparent);
+  border-radius: 4px;
+}
+
+.pw-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 6px;
+}
+
+.pw-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--t1);
+  padding: 2px 4px 0;
+}
+
+.pw-title small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--t3);
+  line-height: 1.45;
+}
+
+/* 多行控件块（字体 / 搜索 / 测试结果） */
+.set-ctl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 0 10px;
+}
+
+.set-row + .set-ctl-row,
+.set-ctl-row + .set-row {
+  border-top: 1px solid var(--divider);
+}
+
+.set-hint {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  color: var(--t3);
+  line-height: 1.45;
+}
+
+.set-sel {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--shell-border);
+  background: var(--shell-bg);
+  color: var(--t1);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  max-width: 100%;
+}
+
+.set-in.wide {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.set-in.full {
+  width: 100%;
+}
+
+.set-in[readonly] {
+  color: var(--t3);
+}
+
+/* 长条条目 / 模块列表 */
+.set-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 0;
+}
+
+.set-item + .set-item {
+  border-top: 1px solid var(--divider);
+}
+
+.set-item .nm {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--t1);
+}
+
+.set-item .nm small {
+  margin-left: 6px;
+  color: var(--t3);
+  font-size: 11px;
+}
+
+.set-item .mv {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.set-item .mv:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.set-item .mv:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.set-item .mv.rm:hover {
+  color: var(--st-err);
+  background: color-mix(in srgb, var(--st-err) 12%, transparent);
+}
+
+.set-empty {
+  padding: 10px 0;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+
+.set-avail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0 4px;
+}
+
+/* 测试结果 / 状态行 */
+.set-out {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--shell-bg);
+  border: 1px solid var(--shell-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--t2);
+  user-select: text;
+  -webkit-user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.set-out:empty {
+  display: none;
+}
+
+.set-out.ok {
+  color: var(--t1);
+  border-color: color-mix(in srgb, var(--st-run) 45%, transparent);
+}
+
+.set-out.bad {
+  color: var(--t1);
+  border-color: color-mix(in srgb, var(--st-err) 50%, transparent);
+}
+
+.set-out .k {
+  flex: none;
+  font-weight: 600;
+}
+
+.set-out.ok .k {
+  color: var(--st-run);
+}
+
+.set-out.bad .k {
+  color: var(--st-err);
+}
+
+/* 状态点（私钥在不在 / 自启） */
+.set-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--t3);
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+
+.set-dot.ok {
+  background: var(--st-run);
+}
+
+.set-dot.bad {
+  background: var(--st-err);
+}
+
+/* 搜索候选 */
+.set-loc {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0 2px;
+}
+
+.set-loc button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--t1) 5%, transparent);
+  color: var(--t1);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.set-loc button:hover {
+  background: var(--active-pill);
+}
+
+.set-loc button small {
+  color: var(--t3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 外观页的小标题（在卡片内部） */
+.set-card .set-sub-h {
+  padding: 10px 0 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t3);
+  letter-spacing: 0.02em;
+}
+
+.pw-about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 10px 8px;
+  text-align: center;
+}
+
+.pw-about .mark {
+  width: 56px;
+  height: 56px;
+  overflow: visible;
+}
+
+.pw-about .mark path {
+  fill: none;
+  stroke: var(--mk-ring);
+  stroke-width: 92;
+  stroke-linecap: round;
+}
+
+.pw-about .mark circle {
+  fill: var(--t1);
+}
+
+.pw-about b {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.pw-about span {
+  color: var(--t3);
+  font-size: 12px;
+}

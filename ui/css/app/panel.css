@@ -1,0 +1,229 @@
+/* app.css 拆分产物 · panel.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
+/* ── 抽屉：与长条共用外壳，向下伸展 ─────────────────────── */
+.drawer {
+  height: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: height 220ms var(--ease), opacity 170ms ease;
+  will-change: height, opacity;
+}
+
+.atoll[data-mode="busy"] .drawer {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.drawer-inner {
+  transform: translateY(-4px);
+  transition: transform 220ms var(--ease);
+}
+
+.atoll[data-mode="busy"] .drawer-inner {
+  transform: translateY(0);
+}
+
+.divider {
+  height: 1px;
+  margin: 0 12px;
+  background: var(--divider);
+}
+
+.panel {
+  position: relative;
+  padding: 12px 16px 24px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pbody {
+  overflow: hidden;
+  transition: height 180ms var(--ease);
+}
+
+.pbody.fade {
+  animation: atoll-fade 130ms var(--ease);
+}
+
+@keyframes atoll-fade {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* noMeasure / 长内容页：页内自己滚，滚动条不画出来 */
+.pbody.scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.pbody.scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* 底部极简页签（替换原左右 44px 翻页热区） */
+.dots {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  z-index: 3;
+  height: 8px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+}
+
+.dots .pg {
+  width: 5px;
+  height: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t3) 55%, transparent);
+  cursor: pointer;
+  transition: width 200ms var(--ease), background 160ms ease;
+}
+
+.dots .pg:hover {
+  background: var(--t2);
+}
+
+.dots .pg.on {
+  width: 14px;
+  background: var(--t2);
+}
+
+/* 还能往下滚的时候，底部来一层渐隐 */
+.panel.scrollable::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+  background: linear-gradient(transparent, var(--shell-bg));
+  pointer-events: none;
+}
+
+/* ── 卡片头（弱化重复标题，只留发丝级分隔）─────────────── */
+.phead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--t2);
+}
+
+.phead .badge {
+  width: 16px;
+  height: 16px;
+  color: var(--t3);
+}
+
+.phead .badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+.phead .ttl {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--t2);
+}
+
+.phead .more {
+  margin-left: auto;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
+  letter-spacing: 1px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.phead .more:hover,
+.phead .more.menu-open {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.tag {
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--t2);
+  background: var(--shell-elevated);
+}
+
+.tag.dim {
+  color: var(--t3);
+}
+
+.muted,
+.dim {
+  color: var(--t3);
+}
+
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.stale {
+  font-size: 12px;
+  color: var(--t3);
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--divider);
+}
+
+/* ── 通用行 ── */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  padding: 7px 0;
+}
+
+.row .name {
+  width: 110px;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .st {
+  flex: 1;
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .tm {
+  color: var(--t3);
+  font-size: 11.5px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+

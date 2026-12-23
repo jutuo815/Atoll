@@ -17,6 +17,34 @@ pub(crate) fn title_matches(title: &str, key: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case(&needle))
 }
 
+/// 项目名边界包含匹配：允许项目名内部带 `-`/`_`（如 `my-proj` 命中 `my-proj - VS Code`），
+/// 但要求匹配位置首尾两侧是非字母数字边界，避免 `gem` 误中 `Gemini`。
+pub(crate) fn title_has_term(title: &str, term: &str) -> bool {
+    let needle = term.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let hay = title.to_lowercase();
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(&needle) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let left_ok = hay[..start]
+            .chars()
+            .next_back()
+            .map_or(true, |c| !c.is_alphanumeric());
+        let right_ok = hay[end..]
+            .chars()
+            .next()
+            .map_or(true, |c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 /// 纯后台辅助进程：不能作为「这个 Agent 正在运行」的依据。
 ///
 /// Electron / Chromium 架构的桌面应用会常驻 crashpad、connector、launcher、helper、
@@ -309,10 +337,9 @@ mod win {
             unsafe {
                 let _ = EnumWindows(Some(enum_titles), LPARAM(&mut s as *mut _ as isize));
             }
-            let needle = proj.to_ascii_lowercase();
             let mut matched: Option<(HWND, String)> = None;
             for (_, (hwnd, _, title)) in s.best {
-                if title.to_ascii_lowercase().contains(&needle) {
+                if super::title_has_term(&title, proj) {
                     matched = Some((hwnd, title));
                     break;
                 }
@@ -430,6 +457,16 @@ mod probe_win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_has_term_respects_boundaries() {
+        assert!(!title_has_term("Gemini - Google Chrome", "gem"));
+        assert!(!title_has_term("GeminiFoo - Chrome", "Gemini"));
+        assert!(title_has_term("my-proj — Visual Studio Code", "my-proj"));
+        assert!(title_has_term("Atoll - Cargo.toml", "atoll"));
+        assert!(!title_has_term("任意标题", ""));
+        assert!(!title_has_term("中文项目Atoll2标题", "Atoll"));
+    }
 
     #[test]
     fn focus_unknown_app_is_an_error_not_a_panic() {

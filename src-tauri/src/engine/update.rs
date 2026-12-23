@@ -1,19 +1,37 @@
 // 轻量版本检查 + 一键热更新（零额外 Tauri 插件）
 //
-// manifest 是任意静态 HTTP(S) JSON：
+// manifest 是任意静态 HTTP(S) JSON，且必须带 Ed25519 签名：
 //   { "version":"0.4.0",
 //     "url":"https://example.com/Atoll_0.4.0_x64-setup.exe",
 //     "kind":"nsis" | "msi" | "exe",
 //     "sha256":"下载文件的 SHA-256（十六进制）",
-//     "notes":"本次更新说明" }
+//     "notes":"本次更新说明",
+//     "signature":"base64(Ed25519 签名，覆盖 kind/notes/sha256/url/version 规范化载荷)" }
+//
+// 验签约定：载荷 = 按字母序排序的紧凑 JSON（kind, notes, sha256, url, version），
+// 不含 signature 字段；签名用发布私钥签发，公钥内嵌（构建期 env 可覆盖）。
+// 缺签名 / 签名不符 / 公钥未配置一律拒绝更新；之后再校验下载包 sha256。
 //
 // 一键更新：下载到 %TEMP%\Atoll-update\，校验 sha256，静默启动安装包后退出自己。
 // 没有配置 manifest / 当前已是最新 / 校验失败时都直说，不假装更新成功。
 
+use base64::Engine as _;
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::time::Duration;
+
+/// 内嵌发布公钥（base64，32 字节 Ed25519 验证公钥）。
+/// 构建期可用环境变量 `ATOLL_RELEASE_PUBLIC_KEY` 覆盖；为空表示未配置公钥，
+/// 此时清单验签一律拒绝（fail-closed），不允许「无签名即放行」。
+const RELEASE_PUBLIC_KEY: &str = match option_env!("ATOLL_RELEASE_PUBLIC_KEY") {
+    Some(k) => k,
+    None => "",
+};
+
+/// 签名清单覆盖的载荷字段（不含 signature 本身），按字母序规范化序列化后参与验签。
+const SIGNED_FIELDS: &[&str] = &["kind", "notes", "sha256", "url", "version"];
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -26,8 +44,56 @@ fn ver_parts(s: &str) -> Vec<u64> {
         .collect()
 }
 
-/// 语义化版本比较：latest > current
+/// 解析 x.y.z[-pre][+build]（支持 v 前缀）；核心三段非纯数字时返回 None 走宽松回退。
+fn parse_semver(s: &str) -> Option<([u64; 3], Option<String>)> {
+    let t = s.trim().trim_start_matches('v');
+    let build_split = t.split_once('+').map_or(t, |(a, _)| a);
+    let (core, pre) = build_split.split_once('-').map_or((build_split, None), |(a, b)| (a, Some(b.to_string())));
+    let nums: Vec<u64> = core.split('.').map(|x| x.parse::<u64>().ok()).collect::<Option<Vec<_>>>()?;
+    if nums.len() != 3 {
+        return None;
+    }
+    Some(([nums[0], nums[1], nums[2]], pre))
+}
+
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let ia: Vec<&str> = a.split('.').collect();
+    let ib: Vec<&str> = b.split('.').collect();
+    for (x, y) in ia.iter().zip(ib.iter()) {
+        if x == y {
+            continue;
+        }
+        let nx = x.parse::<u64>().ok();
+        let ny = y.parse::<u64>().ok();
+        let ord = match (nx, ny) {
+            (Some(px), Some(py)) => px.cmp(&py),
+            (Some(_), None) => Ordering::Less, // 数字标识符优先级低于字母标识符
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => x.as_bytes().cmp(y.as_bytes()),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    ia.len().cmp(&ib.len())
+}
+
+/// 语义化版本比较：latest > current（遵循 SemVer：预发布版低于同号正式版，忽略 +build 元数据）。
 pub fn is_newer(latest: &str, current: &str) -> bool {
+    if let (Some((na, pa)), Some((nb, pb))) = (parse_semver(latest), parse_semver(current)) {
+        for i in 0..3 {
+            if na[i] != nb[i] {
+                return na[i] > nb[i];
+            }
+        }
+        return match (pa.as_deref(), pb.as_deref()) {
+            (None, None) => false,
+            (Some(_), None) => false, // 0.4.0-beta 不比 0.4.0 新
+            (None, Some(_)) => true,  // 0.4.0 比 0.4.0-beta 新
+            (Some(a), Some(b)) => cmp_prerelease(a, b).is_gt(),
+        };
+    }
     let a = ver_parts(latest);
     let b = ver_parts(current);
     for i in 0..3 {
@@ -40,8 +106,7 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     false
 }
 
-fn parse_manifest(text: &str) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("更新清单不是 JSON：{e}"))?;
+fn normalize_manifest(v: &Value) -> Result<Value, String> {
     let latest = v
         .get("version")
         .and_then(|x| x.as_str())
@@ -103,6 +168,78 @@ fn parse_manifest(text: &str) -> Result<Value, String> {
     }))
 }
 
+/// 解析原始清单文本（仅做字段规范化，不做验签；测试辅助）。
+#[cfg(test)]
+fn parse_manifest(text: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("更新清单不是 JSON：{e}"))?;
+    normalize_manifest(&v)
+}
+
+/// 构造参与验签的规范化载荷：按 SIGNED_FIELDS 字母序输出紧凑 JSON，不含 signature。
+pub fn canonical_payload(v: &Value) -> Result<String, String> {
+    let mut map = serde_json::Map::new();
+    for k in SIGNED_FIELDS {
+        map.insert(
+            (*k).to_string(),
+            v.get(*k).cloned().unwrap_or(Value::Null),
+        );
+    }
+    serde_json::to_string(&Value::Object(map))
+        .map_err(|e| format!("规范化载荷序列化失败：{e}"))
+}
+
+/// 用指定验证公钥校验清单签名：缺签名 / 签名不符一律拒绝。
+pub fn verify_manifest_with_pk(raw: &Value, pk: &VerifyingKey) -> Result<(), String> {
+    let sig_b64 = raw
+        .get("signature")
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| "清单缺少 signature 字段（Ed25519 签名）".to_string())?;
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64.trim())
+        .map_err(|e| format!("signature 不是合法 base64：{e}"))?;
+    let sig: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "signature 必须是 64 字节 Ed25519 签名")?;
+    let normalized = normalize_manifest(raw)?;
+    let message = canonical_payload(&normalized)?;
+    pk.verify_strict(message.as_bytes(), &Signature::from_bytes(&sig))
+        .map_err(|e| format!("清单签名校验失败：{e}"))?;
+    Ok(())
+}
+
+/// 签发端与验签端共用的签名入口：先按 normalize_manifest 规范化，再对 canonical_payload 签名，
+/// 最后把规范化字段与 signature 一起写回 raw，并用私钥对应的公钥自验一次。
+/// （正式调用方是 examples/sign_manifest.rs 与单元测试；主程序只做验签所以非 test 构建不引用。）
+#[allow(dead_code)]
+pub fn sign_manifest_with_key(raw: &mut Value, key: &ed25519_dalek::SigningKey) -> Result<(), String> {
+    use ed25519_dalek::Signer;
+    let normalized = normalize_manifest(raw)?;
+    let message = canonical_payload(&normalized)?;
+    let sig = key.sign(message.as_bytes());
+    let mut signed = normalized;
+    signed["signature"] = Value::String(
+        base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
+    );
+    verify_manifest_with_pk(&signed, &key.verifying_key())?;
+    *raw = signed;
+    Ok(())
+}
+
+/// 校验清单签名：缺签名 / 签名不符 / 公钥未配置一律拒绝。
+fn verify_manifest(raw: &Value) -> Result<(), String> {
+    if RELEASE_PUBLIC_KEY.trim().is_empty() {
+        return Err("未配置发布公钥，拒绝验签更新（构建时设置 ATOLL_RELEASE_PUBLIC_KEY）".into());
+    }
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(RELEASE_PUBLIC_KEY.trim())
+        .map_err(|e| format!("内嵌公钥 base64 错误：{e}"))?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "公钥必须是 32 字节")?;
+    let pk = VerifyingKey::from_bytes(&pk_arr).map_err(|e| format!("内嵌公钥非法：{e}"))?;
+    verify_manifest_with_pk(raw, &pk)
+}
+
 fn fetch_manifest(url: &str) -> Result<Value, String> {
     let u = url.trim();
     if u.is_empty() {
@@ -111,13 +248,24 @@ fn fetch_manifest(url: &str) -> Result<Value, String> {
     if !(u.starts_with("http://") || u.starts_with("https://")) {
         return Err("更新清单 URL 必须以 http:// 或 https:// 开头".into());
     }
-    let body = ureq::get(u)
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024; // 1 MiB：防异常源用超大 body 撑爆内存
+    let resp = ureq::get(u)
         .timeout(Duration::from_secs(8))
         .call()
-        .map_err(|e| format!("连不上更新源：{e}"))?
-        .into_string()
+        .map_err(|e| format!("连不上更新源：{e}"))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("读取更新清单失败：{e}"))?;
-    parse_manifest(&body)
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("更新清单超过 1MB 大小上限，已拒绝读取".into());
+    }
+    let body = String::from_utf8(bytes).map_err(|_| "更新清单不是合法 UTF-8 文本".to_string())?;
+    let raw: Value =
+        serde_json::from_str(&body).map_err(|e| format!("更新清单不是 JSON：{e}"))?;
+    verify_manifest(&raw)?;
+    normalize_manifest(&raw)
 }
 
 /// 检查更新；返回 {current, latest, has_update, url, kind, sha256, notes}
@@ -154,6 +302,44 @@ fn sha256_file(path: &std::path::Path) -> Result<String, String> {
         .collect())
 }
 
+/// 比对下载包 sha256（大小写不敏感），不符返回 Err。
+fn verify_sha256(actual: &str, want: &str) -> Result<(), String> {
+    if !actual.eq_ignore_ascii_case(want) {
+        let a = &actual[..12.min(actual.len())];
+        let w = &want[..12.min(want.len())];
+        return Err(format!("安装包校验失败（sha256 不匹配）：期望 {w}…，实际 {a}…"));
+    }
+    Ok(())
+}
+
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB 单包上限
+
+/// 下载文件名只允许安全字符，杜绝签名清单里的 version 携带路径分隔符/`..`。
+fn safe_file_version(v: &str) -> String {
+    let mut s: String = v
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    s = s.trim_matches('.').to_string();
+    if s.is_empty() {
+        "new".to_string()
+    } else {
+        s
+    }
+}
+
+/// 清理更新临时目录里上次失败/中断遗留的 .part 文件。
+fn clean_stale_parts(dir: &std::path::Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("part") {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
 /// 下载并校验安装包，返回本地文件路径
 fn download_verified(m: &Value) -> Result<std::path::PathBuf, String> {
     let url = m["url"].as_str().unwrap_or("");
@@ -161,38 +347,65 @@ fn download_verified(m: &Value) -> Result<std::path::PathBuf, String> {
         return Err("更新清单里没有可下载的安装包 url".into());
     }
     let want = m["sha256"].as_str().unwrap_or("").to_lowercase();
-    if want.len() != 64 {
+    if want.len() != 64 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("更新清单缺少合法的 sha256 校验值：拒绝执行未校验的安装包".into());
     }
     let kind = m["kind"].as_str().unwrap_or("nsis");
     let ext = if kind == "msi" { "msi" } else { "exe" };
     let dir = std::env::temp_dir().join("Atoll-update");
     std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
-    let path = dir.join(format!("Atoll-{}.{ext}", m["version"].as_str().unwrap_or("new")));
-    let resp = ureq::get(url)
-        .timeout(Duration::from_secs(120))
-        .call()
-        .map_err(|e| format!("下载更新包失败：{e}"))?;
+    clean_stale_parts(&dir);
+    let path = dir.join(format!(
+        "Atoll-{}.{}",
+        safe_file_version(m["version"].as_str().unwrap_or("new")),
+        ext
+    ));
     let tmp = path.with_extension(format!("{ext}.part"));
-    {
+    // 任意下载/写入/校验错误都统一清理 .part，避免半截文件长期残留
+    let result: Result<(), String> = (|| {
+        let resp = ureq::get(url)
+            .timeout(Duration::from_secs(120))
+            .call()
+            .map_err(|e| format!("下载更新包失败：{e}"))?;
         let mut file = std::fs::File::create(&tmp).map_err(|e| format!("建下载文件失败：{e}"))?;
-        let mut reader = resp.into_reader();
+        let mut reader = resp.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
         let mut buf = [0u8; 65536];
+        let mut total: u64 = 0;
         loop {
             let n = reader.read(&mut buf).map_err(|e| format!("下载中断：{e}"))?;
             if n == 0 {
                 break;
             }
+            total += n as u64;
+            if total > MAX_DOWNLOAD_BYTES {
+                return Err("安装包超过 512MB 大小上限，已中止下载".into());
+            }
             file.write_all(&buf[..n]).map_err(|e| format!("写下载文件失败：{e}"))?;
         }
-        file.flush().ok();
-    }
-    let got = sha256_file(&tmp)?;
-    if got != want {
+        file.flush().map_err(|e| format!("刷写下载文件失败：{e}"))?;
+        drop(file);
+        let got = sha256_file(&tmp)?;
+        verify_sha256(&got, &want)
+    })();
+    if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("安装包校验失败（sha256 不匹配）：期望 {}…，实际 {}…", &want[..12], &got[..12]));
+        return Err(e);
     }
     std::fs::rename(&tmp, &path).map_err(|e| format!("保存安装包失败：{e}"))?;
+    // 顺手清理更新目录里旧版本安装包（只动本工具命名的 Atoll-* 安装包）
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p != path
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("Atoll-"))
+                && matches!(p.extension().and_then(|e| e.to_str()), Some("exe" | "msi"))
+            {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
     Ok(path)
 }
 
@@ -252,6 +465,57 @@ mod tests {
     }
 
     #[test]
+    fn version_compare_prerelease_semver() {
+        assert!(is_newer("0.4.0", "0.4.0-beta"));
+        assert!(!is_newer("0.4.0-beta", "0.4.0"));
+        assert!(is_newer("0.4.0-beta.2", "0.4.0-beta.1"));
+        assert!(is_newer("0.4.0-beta.11", "0.4.0-beta.2"));
+        assert!(is_newer("0.4.0-beta.beta", "0.4.0-beta.1"));
+        assert!(!is_newer("0.4.0-beta.1+build2", "0.4.0-beta.1+build1"), "+build 元数据不影响优先级");
+    }
+
+    #[test]
+    fn safe_file_version_blocks_traversal() {
+        assert_eq!(safe_file_version("0.4.2"), "0.4.2");
+        let bad = safe_file_version("../../evil\\x");
+        assert!(!bad.contains('/') && !bad.contains('\\') && !bad.starts_with('.'));
+        assert_eq!(safe_file_version(".."), "new");
+    }
+
+    #[test]
+    fn signer_and_verifier_agree_on_unnormalized_manifest() {
+        use rand_core::{OsRng, RngCore};
+        let mut secret = [0u8; 32];
+        OsRng.fill_bytes(&mut secret);
+        let signing = ed25519_dalek::SigningKey::from_bytes(&secret);
+
+        let cases = vec![
+            // 缺 kind / notes，version 带 v 和首尾空格，sha256 大写，notes 超 600 字
+            json!({
+                "version": " v0.4.2 ",
+                "url": "https://example.com/Atoll.exe",
+                "sha256": "A".repeat(64),
+            }),
+            json!({
+                "version": "v0.4.3",
+                "url": " https://example.com/b.msi ",
+                "kind": " MSI ",
+                "sha256": format!("{}BF", "ab".repeat(31)),
+                "notes": "长".repeat(700),
+            }),
+        ];
+        for mut raw in cases {
+            sign_manifest_with_key(&mut raw, &signing).expect("官方签名函数应成功");
+            assert_eq!(raw["sha256"].as_str().unwrap().len(), 64);
+            assert!(verify_manifest_with_pk(&raw, &signing.verifying_key()).is_ok());
+            // 篡改任一受保护字段后必须验签失败
+            let mut tampered = raw.clone();
+            tampered["notes"] = Value::String("被篡改".into());
+            assert!(verify_manifest_with_pk(&tampered, &signing.verifying_key()).is_err());
+        }
+    }
+
+    #[test]
     fn manifest_parses_fields_and_github_assets() {
         let m = parse_manifest(&sample("0.4.1")).unwrap();
         assert_eq!(m["version"], "0.4.1");
@@ -273,5 +537,94 @@ mod tests {
     fn empty_manifest_url_is_rejected_with_guidance() {
         let e = fetch_manifest("").unwrap_err();
         assert!(e.contains("更新源"), "{e}");
+    }
+
+    #[test]
+    fn signed_manifest_passes_verification() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use rand_core::{OsRng, RngCore};
+        let mut secret = [0u8; 32];
+        OsRng.fill_bytes(&mut secret);
+        let signing = SigningKey::from_bytes(&secret);
+        let manifest = json!({
+            "version": "0.4.2",
+            "url": "https://example.com/Atoll.exe",
+            "kind": "nsis",
+            "sha256": "a".repeat(64),
+            "notes": "修复",
+        });
+        let msg = canonical_payload(&manifest).unwrap();
+        let sig = signing.sign(msg.as_bytes());
+        let mut raw = manifest;
+        raw["signature"] = Value::String(
+            base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
+        );
+        let vk = signing.verifying_key();
+        assert!(verify_manifest_with_pk(&raw, &vk).is_ok());
+    }
+
+    #[test]
+    fn tampered_manifest_is_rejected() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use rand_core::{OsRng, RngCore};
+        let mut secret = [0u8; 32];
+        OsRng.fill_bytes(&mut secret);
+        let signing = SigningKey::from_bytes(&secret);
+        let manifest = json!({
+            "version": "0.4.2",
+            "url": "https://example.com/Atoll.exe",
+            "kind": "nsis",
+            "sha256": "a".repeat(64),
+            "notes": "修复",
+        });
+        let msg = canonical_payload(&manifest).unwrap();
+        let sig = signing.sign(msg.as_bytes());
+        let mut raw = manifest;
+        raw["signature"] = Value::String(
+            base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
+        );
+        // 篡改 url：签名必须失效
+        raw["url"] = Value::String("https://evil.example.com/Atoll.exe".into());
+        assert!(verify_manifest_with_pk(&raw, &signing.verifying_key()).is_err());
+    }
+
+    #[test]
+    fn missing_signature_is_rejected() {
+        use rand_core::{OsRng, RngCore};
+        let mut secret = [0u8; 32];
+        OsRng.fill_bytes(&mut secret);
+        let vk = ed25519_dalek::SigningKey::from_bytes(&secret).verifying_key();
+        let raw = json!({
+            "version": "0.4.2",
+            "url": "https://example.com/Atoll.exe",
+            "kind": "nsis",
+            "sha256": "a".repeat(64),
+            "notes": "修复",
+        });
+        // 重点是缺 signature 字段必须被拒
+        assert!(verify_manifest_with_pk(&raw, &vk).is_err());
+    }
+
+    #[test]
+    fn unsigned_manifest_is_rejected_fail_closed() {
+        // 未配置内嵌公钥时，verify_manifest 必须直接拒绝，不允许放行。
+        let raw = json!({
+            "version": "0.4.2",
+            "url": "https://example.com/Atoll.exe",
+            "kind": "nsis",
+            "sha256": "a".repeat(64),
+            "notes": "修复",
+        });
+        assert!(verify_manifest(&raw).is_err());
+    }
+
+    #[test]
+    fn sha256_mismatch_is_rejected_and_match_passes() {
+        let want = "A".repeat(64);
+        let got = "B".repeat(64);
+        assert!(verify_sha256(&got, &want).is_err());
+        assert!(verify_sha256(&want, &want).is_ok());
+        // 大小写不敏感
+        assert!(verify_sha256(&want.to_lowercase(), &want).is_ok());
     }
 }

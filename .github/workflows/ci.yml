@@ -1,0 +1,45 @@
+name: CI
+
+# 后端：cargo clippy（-D warnings）+ cargo test；前端：node:test + 静态检查。
+# 与本机验收口径一致（本机离线用 --offline；CI 联网拉取依赖，不加该参数）。
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Clippy (deny warnings)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --all-targets
+
+      - name: Frontend unit tests
+        run: node --test "ui/tests/**/*.test.js"
+
+      - name: Frontend static check
+        run: node ui/tests/static-check.mjs

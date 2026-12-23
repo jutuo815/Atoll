@@ -1,12 +1,12 @@
 {
-  "_comment": "Atoll Agent Hook · Claude Code 模板。把 hooks 段合并进 %USERPROFILE%\\.claude\\settings.json（或 ~/.claude/settings.json），重开 Claude Code 生效。路径按仓库位置修改。Atoll 没开时 Hook 会静默跳过（-SkipWhenOffline），不会卡 Claude Code。",
+  "_comment": "Atoll Agent Hook · Claude Code 模板。把 hooks 段合并进 %USERPROFILE%\\.claude\\settings.json（或 ~/.claude/settings.json），重开 Claude Code 生效。命令里的 {{ATOLL_ROOT}} 是占位符：跑 tools/agent-hooks/install-claude-code.ps1 安装时会自动替换成仓库实际根目录；手工合并时请把 {{ATOLL_ROOT}} 换成你的仓库绝对路径（例如 C:/WorkXingYao/Atoll）。Atoll 没开时 Hook 会静默跳过（offline），不会卡 Claude Code。",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook start -App \"Claude Code\"",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{ATOLL_ROOT}}/tools/agent-hooks/atoll-hook.ps1\" -Hook start -App \"Claude Code\"",
             "timeout": 5
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook tool -App \"Claude Code\"",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{ATOLL_ROOT}}/tools/agent-hooks/atoll-hook.ps1\" -Hook tool -App \"Claude Code\"",
             "timeout": 5
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook thinking -App \"Claude Code\"",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{ATOLL_ROOT}}/tools/agent-hooks/atoll-hook.ps1\" -Hook thinking -App \"Claude Code\"",
             "timeout": 5
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook wait -App \"Claude Code\" -Text \"等你确认\"",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{ATOLL_ROOT}}/tools/agent-hooks/atoll-hook.ps1\" -Hook wait -App \"Claude Code\" -Text \"等你确认\"",
             "timeout": 5
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook done -App \"Claude Code\"",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{ATOLL_ROOT}}/tools/agent-hooks/atoll-hook.ps1\" -Hook done -App \"Claude Code\"",
             "timeout": 5
           }
         ]
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/WorkXingYao/Atoll/tools/agent-hooks/atoll-hook.ps1\" -Hook done -App \"Claude Code\"",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{ATOLL_ROOT}}/tools/agent-hooks/atoll-hook.ps1\" -Hook done -App \"Claude Code\"",
             "timeout": 5
           }
         ]

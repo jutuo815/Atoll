@@ -16,15 +16,15 @@
       </svg>
       <b data-tauri-drag-region>Atoll</b>
     </div>
-    <button id="obLater" title="稍后再说">稍后</button>
+    <button id="obLater" title="稍后再说" data-i18n="win.ob.later">稍后</button>
   </header>
 
   <main class="ob-body">
     <section class="ob-step">
       <div class="ob-no">1</div>
       <div class="ob-main">
-        <h3>本机 Agent</h3>
-        <p class="ob-sub" id="obScanSub">正在扫描…</p>
+        <h3 data-i18n="win.ob.agent_step">本机 Agent</h3>
+        <p class="ob-sub" id="obScanSub" data-i18n="win.ob.scan">正在扫描…</p>
         <div class="ob-agents" id="obAgents"></div>
       </div>
     </section>
@@ -32,7 +32,7 @@
     <section class="ob-step">
       <div class="ob-no">2</div>
       <div class="ob-main">
-        <h3>选一个城市</h3>
+        <h3 data-i18n="win.ob.city_step">选一个城市</h3>
         <div class="ob-row">
           <select id="obCity"></select>
           <span class="ob-msg" id="obCityMsg"></span>
@@ -43,22 +43,25 @@
     <section class="ob-step">
       <div class="ob-no">3</div>
       <div class="ob-main">
-        <h3>把岛停在哪条边？</h3>
+        <h3 data-i18n="win.ob.edge_step">把岛停在哪条边？</h3>
         <div class="ob-edges" id="obEdges">
-          <button class="ob-edge" data-edge="top"><span class="ob-screen top"><i></i></span><b>顶部居中</b><em>默认</em></button>
-          <button class="ob-edge" data-edge="left"><span class="ob-screen left"><i></i></span><b>左侧居中</b></button>
-          <button class="ob-edge" data-edge="right"><span class="ob-screen right"><i></i></span><b>右侧居中</b></button>
+          <button class="ob-edge" data-edge="top"><span class="ob-screen top"><i></i></span><b data-i18n="win.ob.edge_top">顶部居中</b><em data-i18n="win.ob.default">默认</em></button>
+          <button class="ob-edge" data-edge="left"><span class="ob-screen left"><i></i></span><b data-i18n="win.ob.edge_left">左侧居中</b></button>
+          <button class="ob-edge" data-edge="right"><span class="ob-screen right"><i></i></span><b data-i18n="win.ob.edge_right">右侧居中</b></button>
         </div>
-        <label class="ob-check"><input type="checkbox" id="obAuto" checked><span>开机自动启动 Atoll</span></label>
+        <label class="ob-check"><input type="checkbox" id="obAuto" checked><span data-i18n="win.ob.autostart">开机自动启动 Atoll</span></label>
       </div>
     </section>
   </main>
 
   <footer class="ob-foot">
     <span class="ob-err" id="obErr"></span>
-    <button id="obDone" class="ob-primary">完成</button>
+    <button id="obDone" class="ob-primary" data-i18n="win.ob.done">完成</button>
   </footer>
 </div>
+<script src="js/core/ns.js"></script>
+<script src="js/core/i18n.js"></script>
+<script src="js/shared/util.js"></script>
 <script src="js/onboarding.js"></script>
 </body>
 </html>

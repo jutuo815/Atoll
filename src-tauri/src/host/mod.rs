@@ -1,0 +1,178 @@
+//! 命令宿主层（R3 拆分）：`main.rs` 只保留启动装配，命令按业务域落到 `host/` 下各模块。
+//!
+//! 本文件放跨域共享的状态类型、日志、模块 id 常量、单实例互斥与配置快照；
+//! 各命令域模块只认这里暴露的公共类型与帮助函数，不再互相直调内部实现。
+
+pub mod agents;
+pub mod clip;
+pub mod hotkeys;
+pub mod onboarding;
+pub mod prefs;
+pub mod quota;
+pub mod search;
+pub mod stash;
+pub mod system;
+pub mod update;
+pub mod weather;
+pub mod win;
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::engine::config::Config;
+use crate::engine::module::{CatalogItem, Registry};
+use crate::engine::snapshot::{Snapshot, Store};
+
+// ── 模块 id 常量（命令层 / 配置对齐用，避免裸字面量散落各处）──────────────────
+pub const MODULE_CALENDAR: &str = "calendar";
+pub const MODULE_AGENTS: &str = "agents";
+pub const MODULE_QUOTA: &str = "quota";
+pub const MODULE_WEATHER: &str = "weather";
+pub const MODULE_CLIPBOARD: &str = "clipboard";
+pub const MODULE_CLIP: &str = "clip";
+
+/// 岛后台模块注册表 + 会话快照存储 + 配置句柄，命令经 Tauri `State` 注入。
+pub struct AtollState {
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) store: Arc<Store>,
+    pub(crate) cfg: crate::modules::CfgHandle,
+}
+
+#[derive(serde::Serialize)]
+pub struct SnapshotBundle {
+    pub(crate) modules: Vec<Snapshot>,
+    pub(crate) catalog: Vec<CatalogItem>,
+}
+
+/// 当前是否处于全屏应用 / 游戏前台（全屏避让线程维护）
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+/// 进程内唯一一份配置句柄（托盘等没有 State 的地方用）
+static CFG_GLOBAL: OnceLock<crate::modules::CfgHandle> = OnceLock::new();
+
+pub fn config_snapshot() -> Option<Config> {
+    CFG_GLOBAL
+        .get()
+        .and_then(|h| h.lock().ok().map(|c| c.clone()))
+}
+
+pub fn is_fullscreen_now() -> bool {
+    FULLSCREEN.load(Ordering::Relaxed)
+}
+
+pub fn set_fullscreen(v: bool) {
+    FULLSCREEN.store(v, Ordering::Relaxed)
+}
+
+/// 把配置句柄登记到进程内全局（setup 时一次）。
+pub fn register_global_cfg(cfg: crate::modules::CfgHandle) {
+    // 有意忽略：OnceLock 只在 setup 里 set 一次，重复 set 在当前装配下不可能发生。
+    let _ = CFG_GLOBAL.set(cfg);
+}
+
+// ── 日志 ──────────────────────────────────────────────────────────────────
+
+static LOG_LOCK: Mutex<()> = Mutex::new(());
+const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+pub fn log_line(msg: &str) {
+    use std::io::Write;
+    let _g = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = crate::engine::paths::log_file();
+    if let Some(dir) = path.parent() {
+        // 有意忽略：目录建不出来时，下面的打开调用会自然失败，日志写不进去属预期。
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(m) = std::fs::metadata(&path) {
+        if m.len() > LOG_MAX_BYTES {
+            // 有意忽略：旧日志轮转失败不影响本次写入，留下当前文件继续记。
+            let _ = std::fs::rename(&path, path.with_extension("log.1"));
+        }
+    }
+    let t = crate::engine::clock::now();
+    let ts = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.year, t.month, t.day, t.hour, t.minute, t.second, t.millis
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        // 有意忽略：日志自身的写盘失败无法再写一条日志说明。
+        let _ = writeln!(f, "{ts} {msg}");
+    }
+}
+
+pub fn debug_enabled() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("ATOLL_DEBUG").is_some()
+}
+
+/// 命令 / 后台线程里发事件：失败只记日志（目标窗口可能已关闭），不向上抛错。
+pub fn log_emit_err(label: &str, res: Result<(), tauri::Error>) {
+    if let Err(e) = res {
+        log_line(&format!("[emit] {label} 失败：{e}"));
+    }
+}
+
+// ── 单实例 ───────────────────────────────────────────────────────────────
+
+/// 命名互斥锁：同一会话里只允许一个 Atoll。第二个实例不再静默退出，而是
+/// 先记日志、尽力唤起已有实例（见 `main.rs` 的第二实例分支）。
+/// 优先 `Global\AtollSingleInstance`（跨会话唯一），无权限时退到 `Local\`。
+#[cfg(windows)]
+pub fn acquire_single_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    fn try_name(name: &str) -> Option<bool> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            match CreateMutexW(None, false, PCWSTR(wide.as_ptr())) {
+                Ok(handle) => {
+                    let err = GetLastError();
+                    if err == ERROR_ALREADY_EXISTS {
+                        // 有意忽略：句柄关闭失败不影响互斥锁判定。
+                        let _ = CloseHandle(handle);
+                        Some(false)
+                    } else {
+                        // 不关闭句柄：进程活多久锁就持有多久
+                        Some(true)
+                    }
+                }
+                Err(_) => None,
+            }
+        }
+    }
+
+    decide_single_instance(try_name("Global\\AtollSingleInstance"), || {
+        try_name("Local\\AtollSingleInstance")
+    })
+}
+
+/// 单实例判定纯逻辑：Global 可用就用 Global；Global 创建失败退到 Local 时，
+/// Local 明确返回 Some(false)（已有实例）必须返回 false；Local 创建失败(None)才按独占放行。
+#[cfg(any(test, windows))]
+fn decide_single_instance(global: Option<bool>, local: impl FnOnce() -> Option<bool>) -> bool {
+    if let Some(ok) = global {
+        return ok;
+    }
+    local().unwrap_or(true)
+}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod single_instance_tests {
+    #[test]
+    fn local_fallback_respects_already_exists() {
+        assert!(super::decide_single_instance(Some(true), || Some(false)));
+        assert!(!super::decide_single_instance(Some(false), || Some(true)));
+        assert!(!super::decide_single_instance(None, || Some(false)));
+        assert!(super::decide_single_instance(None, || Some(true)));
+        assert!(super::decide_single_instance(None, || None));
+    }
+}

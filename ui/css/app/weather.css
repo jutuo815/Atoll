@@ -1,0 +1,356 @@
+/* app.css 拆分产物 · weather.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
+/* ── 天气页（对标 Apple Weather Widget）────────────────── */
+.wx-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 0 10px;
+}
+
+.wx-ico {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wx-ico svg {
+  width: 44px;
+  height: 44px;
+  display: block;
+}
+
+.wx-hero-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wx-hero-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.wx-temp {
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-desc {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--t1);
+}
+
+.wx-hero-sub {
+  font-size: 12px;
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 预警条：去粗框，极淡语义色底 + 左侧 3px 色条 */
+.wx-warns {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 2px 0 8px;
+}
+
+.wx-warn {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 6px 10px 6px 9px;
+  border-radius: 0 7px 7px 0;
+  border-left: 3px solid var(--lv, var(--t2));
+  background: color-mix(in srgb, var(--lv, var(--t2)) 10%, transparent);
+  font-size: 11.5px;
+  color: var(--lv, var(--t2));
+  max-width: 100%;
+}
+
+.wx-warn b {
+  font-weight: 600;
+  flex: none;
+}
+
+.wx-warn span {
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 分钟级降水提醒 + 顶栏橙/红预警强提示 */
+.wx-nowcast {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 2px 0 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wx-blue, #4f9cf0) 10%, transparent);
+  border-left: 3px solid var(--wx-blue, #4f9cf0);
+  font-size: 12px;
+}
+.wx-nowcast b {
+  font-weight: 600;
+  color: var(--t1);
+  white-space: nowrap;
+}
+.wx-nowcast span {
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wx-nowcast.k-snow {
+  background: color-mix(in srgb, var(--wx-snow, #8ec5ff) 14%, transparent);
+  border-left-color: var(--wx-snow, #8ec5ff);
+}
+.wx .wx-alert {
+  display: inline-flex;
+  align-items: center;
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.2;
+  padding: 1px 6px;
+  border-radius: 99px;
+  color: var(--on-deep);
+  background: var(--wx-orange);
+  box-shadow: 0 0 0 0 rgba(224, 122, 18, 0.55);
+  animation: wx-alert-pulse 1.8s ease-out infinite;
+  white-space: nowrap;
+}
+.wx .wx-alert.lv-red {
+  background: var(--st-err);
+  box-shadow: 0 0 0 0 rgba(220, 63, 54, 0.6);
+  animation-name: wx-alert-pulse-red;
+}
+@keyframes wx-alert-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(224, 122, 18, 0.55); }
+  70% { box-shadow: 0 0 0 7px rgba(224, 122, 18, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(224, 122, 18, 0); }
+}
+@keyframes wx-alert-pulse-red {
+  0% { box-shadow: 0 0 0 0 rgba(220, 63, 54, 0.6); }
+  70% { box-shadow: 0 0 0 7px rgba(220, 63, 54, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(220, 63, 54, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wx .wx-alert { animation: none; }
+}
+.wx-warn.lv-blue {
+  --lv: var(--lv-blue);
+}
+
+.wx-warn.lv-yellow {
+  --lv: var(--lv-yellow);
+}
+
+.wx-warn.lv-orange {
+  --lv: var(--lv-orange);
+}
+
+.wx-warn.lv-red {
+  --lv: var(--lv-red);
+}
+
+/* 未来 6 小时：统一微抬升底块 */
+.wx-hours {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  margin-top: 8px;
+  padding: 8px 2px;
+  border-radius: 12px;
+  background: var(--shell-elevated);
+}
+
+.wx-h {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0;
+}
+
+.wx-h + .wx-h::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14%;
+  bottom: 14%;
+  width: 1px;
+  background: var(--divider);
+}
+
+.wx-ht {
+  font-size: 10.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-hi svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+.wx-hv {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-hp {
+  font-size: 10px;
+  color: var(--wx-blue);
+  font-variant-numeric: tabular-nums;
+  min-height: 12px;
+}
+
+/* 下雨摘要 */
+.wx-rain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--shell-elevated);
+  font-size: 12px;
+  color: var(--t2);
+}
+
+.wx-rain b {
+  color: var(--t1);
+  font-weight: 600;
+}
+
+.wx-rain-t {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wx-rain .rd {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wx-blue);
+  flex: none;
+}
+
+.wx-rain .rd.l2 {
+  background: var(--wx-blue);
+}
+
+.wx-rain .rd.l3 {
+  background: var(--wx-blue-deep);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wx-blue-deep) 24%, transparent);
+}
+
+/* 未来 7 天：列表 + 横向迷你温差条（Apple Weather 风格） */
+.wx-days-h {
+  margin: 12px 0 5px;
+  font-size: 11px;
+  color: var(--t3);
+  letter-spacing: 0.02em;
+}
+
+.wx-days {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: var(--shell-elevated);
+}
+
+.wx-d {
+  display: grid;
+  grid-template-columns: 46px 22px 34px 34px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-d + .wx-d {
+  border-top: 1px solid var(--divider);
+}
+
+.wx-dw {
+  font-size: 12px;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.wx-d.today .wx-dw {
+  color: var(--t1);
+  font-weight: 600;
+}
+
+.wx-di {
+  display: flex;
+  justify-content: center;
+  width: 22px;
+}
+
+.wx-di svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.wx-dp {
+  font-size: 10.5px;
+  color: var(--wx-blue);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.wx-dmin {
+  font-size: 12px;
+  color: var(--t3);
+  text-align: right;
+}
+
+.wx-dmax {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--t1);
+  text-align: right;
+}
+
+.wx-range {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--t3) 24%, transparent);
+}
+
+.wx-range i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--t2) 50%, transparent), var(--t1));
+}
+

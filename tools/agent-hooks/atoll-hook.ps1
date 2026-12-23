@@ -7,7 +7,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\agent-hooks\atoll-hook.ps1 -Hook err   -App "Claude Code" -Text "出错原因"
 #
 # 从 stdin 读 JSON（Claude Code 会把 hook_event_name / tool_name / prompt 等喂过来）。
-# 任何错误都 exit 0：Hook 绝不能影响 Agent 本身的退出码；Atoll 没开时静默跳过。
+# 错误语义：Atoll 没在跑（offline）静默退出 0；已连上但被拒/超时（rejected）写 stderr 并以退出码 2 退出。
+# 鉴权 token 由 _atoll-hook-lib.ps1 统一读取（bridge.json > 环境变量），这里不改。
 param(
   [Parameter(Mandatory=$true)][ValidateSet("start","thinking","tool","wait","done","err","stop","idle")][string]$Hook,
   [string]$App = "",
@@ -37,5 +38,9 @@ try {
 $state = Get-AtollStateFor $Hook
 if (-not $Text -and $tool) { $Text = "执行工具 $tool" }
 if ($state -eq "run" -and -not $Text) { $Text = "执行工具中" }
-Invoke-AtollSignal -App $App -State $state -Text $Text -NeedId $NeedId -Ttl $Ttl
+$res = Invoke-AtollSignal -App $App -State $state -Text $Text -NeedId $NeedId -Ttl $Ttl
+if ($res.Status -eq "rejected") {
+  [Console]::Error.WriteLine("[atoll-hook] 上报失败：$($res.Message)（app=$App state=$state）")
+  exit 2
+}
 exit 0

@@ -2,6 +2,7 @@
 (() => {
   const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
   const $ = (s) => document.querySelector(s);
+  const esc = (s) => window.AtollUtil.esc(s);
 
   const CITIES = [
     ["塔城", 46.75, 82.98],
@@ -33,7 +34,7 @@
 
   // 城市下拉
   const sel = $("#obCity");
-  sel.innerHTML = CITIES.map(([n], i) => `<option value="${i}">${n}</option>`).join("");
+  sel.innerHTML = CITIES.map(([n], i) => `<option value="${Number(i)}">${esc(n)}</option>`).join("");
   sel.addEventListener("change", () => {
     cityIdx = Number(sel.value) || 0;
     $("#obCityMsg").textContent = `已选：${CITIES[cityIdx][0]}`;
@@ -62,7 +63,7 @@
       box.innerHTML = found
         .map(
           (r) =>
-            `<span class="ob-ag found" title="${r.path || r.app}"><i>${r.letter || "?"}</i>${r.app}${
+            `<span class="ob-ag found" title="${esc(r.path || r.app)}"><i>${esc(r.letter || "?")}</i>${esc(r.app)}${
               r.running ? "<em>运行中</em>" : ""
             }</span>`
         )

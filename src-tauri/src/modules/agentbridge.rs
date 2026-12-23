@@ -1,11 +1,20 @@
-// Agent 状态桥接协议 v2（多线程本地 HTTP + 原生多端 Hook + 岛内零焦点直批 + 极速 CLI 转发）
+// Agent 状态桥接协议 v3（本地 HTTP + 鉴权令牌 + 原生多端 Hook + 岛内零焦点直批 + 极速 CLI 转发）
 //
 // 监听：http://127.0.0.1:17850（可在 config.json 的 agents.bridge_port 调整）
 //
+// 鉴权（v3 新增）：
+//   · 启动时生成 256bit 强随机 token，写入 %APPDATA%\atoll\bridge.json（{port, token, pid}），
+//     文件 ACL 仅当前用户 + SYSTEM 可读；内存另留一份供 Rust 内 CLI 短路校验。
+//   · 除 GET /health（不回显敏感信息）外，所有路由必须带：
+//       Authorization: Bearer <token>   或   X-Atoll-Token: <token>
+//     对无法设置请求头的客户端（Claude Code 原生 HTTP Hook），也接受查询参数 ?token=<token>。
+//     鉴权失败返回 401，不透露 token 与内部状态。
+//   · 不再下发任何 Access-Control-Allow-Origin / 预检通配头（本地回环、非浏览器跨域场景）。
+//
 // 路由：
-//   GET  /health                     → 服务状态与在线会话数
-//   POST /signal | /hook             → 通用精简协议（完全向下兼容 v1，支持 session_id / cwd / tool / pid）
-//   POST /hook/claude                → Claude Code 原生 HTTP Hook（type:"http"，零进程启动；含 PermissionRequest 阻塞审批）
+//   GET  /health                     → 服务状态与在线会话数（免鉴权）
+//   POST /signal | /hook             → 通用精简协议（兼容 v1，支持 session_id / cwd / tool / pid）
+//   POST /hook/claude                → Claude Code 原生 HTTP Hook（含 PermissionRequest 阻塞审批）
 //   POST /hook/cursor                → Cursor hooks.json 原始 JSON
 //   POST /hook/codex                 → Codex CLI hooks.json / legacy notify 原始 JSON
 //   POST /hook/gemini                → Gemini CLI hooks 原始 JSON
@@ -18,8 +27,10 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -29,12 +40,29 @@ use crate::modules::agent_store::{
 
 pub const PORT: u16 = 17850;
 const MAX_BODY: usize = 64 * 1024;
-const MAX_CONNS: usize = 32;
+/// 在忙连接数上限：审批类 Hook 会长时间占住连接，槽位满时有界排队，排队超时才拒 503。
+const MAX_CONNS: usize = 64;
+/// 槽位排队最长等待（毫秒）：超过仍无槽位则拒绝，避免审批挂起时信号静默丢失。
+const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 const APPROVAL_WAIT_SECS: u64 = 115;
 
 static ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
 static LISTENING: AtomicBool = AtomicBool::new(false);
 static BOUND_PORT: AtomicU16 = AtomicU16::new(PORT);
+
+/// 内存内的桥接凭据（与 bridge.json 一致）；CLI 短路走本进程内存，外部脚本读磁盘文件。
+struct BridgeAuth {
+    port: u16,
+    token: String,
+}
+
+fn auth() -> &'static Mutex<BridgeAuth> {
+    static AUTH: OnceLock<Mutex<BridgeAuth>> = OnceLock::new();
+    AUTH.get_or_init(|| {
+        let (port, token) = read_bridge_file().unwrap_or((PORT, String::new()));
+        Mutex::new(BridgeAuth { port, token })
+    })
+}
 
 pub fn is_listening() -> bool {
     LISTENING.load(Ordering::Relaxed)
@@ -42,6 +70,123 @@ pub fn is_listening() -> bool {
 
 pub fn current_port() -> u16 {
     BOUND_PORT.load(Ordering::Relaxed)
+}
+
+/// 当前进程内存里的桥接 token（未初始化或为空时返回 None）。
+pub fn current_token() -> Option<String> {
+    auth()
+        .lock()
+        .ok()
+        .map(|a| a.token.clone())
+        .filter(|t| !t.is_empty())
+}
+
+/// bridge.json 绝对路径（供安装器 / 排错脚本读取 port + token）。
+pub fn bridge_file_path() -> PathBuf {
+    crate::engine::paths::data_dir().join("bridge.json")
+}
+
+fn gen_token() -> String {
+    use rand_core::{OsRng, RngCore};
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_bridge_file() -> Option<(u16, String)> {
+    let text = std::fs::read_to_string(bridge_file_path()).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let port = v
+        .get("port")
+        .and_then(|x| x.as_u64())
+        .filter(|&p| (1024..=65535).contains(&p))
+        .map(|p| p as u16)
+        .unwrap_or(PORT);
+    let token = v
+        .get("token")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        None
+    } else {
+        Some((port, token))
+    }
+}
+
+/// 写出 bridge.json（临时文件 + rename 原子落盘），并在 Windows 上收紧文件 ACL。
+fn write_bridge_file(port: u16, token: &str) -> Result<(), String> {
+    let path = bridge_file_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let value = json!({
+        "port": port,
+        "token": token,
+        "pid": std::process::id(),
+    });
+    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    lock_down_file(&path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn lock_down_file(path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Security::ACL;
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR};
+
+    // D:P = 显式 DACL；AU = 当前用户，SY = SYSTEM；FA = 完全控制。拒绝其余主体访问。
+    const SDDL: &str = "D:P(A;;FA;;AU)(A;;FA;;SY)";
+    unsafe {
+        let sddl_w: Vec<u16> = SDDL.encode_utf16().chain([0u16]).collect();
+        let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_w.as_ptr()),
+            1,
+            &mut sd,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let mut present = BOOL(0);
+        let mut defaulted = BOOL(0);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted).is_err() {
+            return;
+        }
+        let path_w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain([0u16])
+            .collect();
+        let r = SetNamedSecurityInfoW(
+            PCWSTR(path_w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl as *const ACL),
+            None,
+        );
+        if r.0 != 0 {
+            crate::log_line(&format!("[agent-bridge] bridge.json ACL 收紧失败（Win32 错误 {}）", r.0));
+        }
+        // SD 由 LocalAlloc 分配；进程生命周期内只写一次 bridge.json，此处不再显式 LocalFree，
+        // 避免 PSECURITY_DESCRIPTOR 不透明指针跨 FFI 释放的类型风险。
+    }
 }
 
 fn inline_approval_enabled() -> bool {
@@ -434,17 +579,67 @@ fn respond(stream: &mut TcpStream, code: u16, body: &str) {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         503 => "Service Unavailable",
         _ => "Error",
     };
+    // 本地回环桥接，不下发任何 CORS 头；Connection: close 逐连接复用由调用方线程承担。
     let head = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\n\r\n",
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
     let _ = stream.flush();
+}
+
+/// 常量时间比较，避免 token 校验走普通 == 带来的时序侧信道。
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// 从查询串里取 token 参数（供不能设请求头的客户端使用）。
+fn query_token(raw_path: &str) -> Option<String> {
+    let query = raw_path.split('?').nth(1)?;
+    for pair in query.split('&') {
+        if let Some(rest) = pair.strip_prefix("token=") {
+            let rest = rest.split('#').next().unwrap_or(rest);
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 校验请求头 / 查询参数里的 token 是否与内存凭据一致。
+fn authorized(headers: &[(String, String)], raw_path: &str, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    let mut candidates: Vec<String> = headers
+        .iter()
+        .filter(|(k, _)| k == "authorization" || k == "x-atoll-token")
+        .map(|(_, v)| v.clone())
+        .collect();
+    if let Some(q) = query_token(raw_path) {
+        candidates.push(q);
+    }
+    candidates.iter().any(|c| {
+        let bearer = c
+            .strip_prefix("Bearer ")
+            .or_else(|| c.strip_prefix("bearer "))
+            .unwrap_or(c);
+        ct_eq(bearer.as_bytes(), token.as_bytes())
+    })
 }
 
 fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
@@ -477,27 +672,36 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
+
+    let mut headers: Vec<(String, String)> = Vec::new();
     let mut content_len = 0usize;
     for l in lines {
-        let low = l.to_lowercase();
-        if let Some(rest) = low.strip_prefix("content-length:") {
-            content_len = rest.trim().parse().unwrap_or(0);
+        let Some(col) = l.find(':') else { continue };
+        let k = l[..col].trim().to_lowercase();
+        let v = l[col + 1..].trim().to_string();
+        if k == "content-length" {
+            content_len = v.parse().unwrap_or(0);
         }
+        headers.push((k, v));
     }
     if content_len > MAX_BODY {
         respond(&mut stream, 400, r#"{"ok":false,"error":"内容过大"}"#);
         return;
     }
+
+    // 预检：本地回环桥接不需要 CORS 协商，直接 204 且不下发任何跨域头。
     if method == "OPTIONS" {
         respond(&mut stream, 204, "");
         return;
     }
+
+    // 健康检查免鉴权；响应体不含 token / 凭据 / 会话明细。
     if method == "GET" && (path == "/health" || path == "/") {
         let sessions = agent_store::snapshot_sessions(crate::engine::clock::unix_ms()).len();
         let body = json!({
             "ok": true,
             "service": "atoll-agent-bridge",
-            "version": 2,
+            "version": 3,
             "port": current_port(),
             "inline_approval": inline_approval_enabled(),
             "sessions": sessions,
@@ -506,8 +710,16 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
         respond(&mut stream, 200, &body);
         return;
     }
+
     if method != "POST" {
         respond(&mut stream, 404, r#"{"ok":false,"error":"仅支持 GET /health 与 POST /signal /hook/*"}"#);
+        return;
+    }
+
+    // 所有写路由必须鉴权
+    let token = auth().lock().ok().map(|a| a.token.clone()).unwrap_or_default();
+    if !authorized(&headers, raw_path, &token) {
+        respond(&mut stream, 401, r#"{"ok":false,"error":"unauthorized"}"#);
         return;
     }
 
@@ -568,6 +780,27 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
     }
 }
 
+/// 槽位获取：有界排队。槽位满时最多等 `QUEUE_WAIT`，超时仍满返回 false（调用方回 503）。
+fn try_acquire_conn() -> bool {
+    let start = Instant::now();
+    loop {
+        let cur = ACTIVE_CONNS.load(Ordering::Relaxed);
+        if cur >= MAX_CONNS {
+            if start.elapsed() >= QUEUE_WAIT {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        if ACTIVE_CONNS
+            .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
+            return true;
+        }
+    }
+}
+
 /// 启动本地多线程接收服务（端口被占用时只记日志，不影响主程序）
 pub fn spawn(app: tauri::AppHandle) {
     let port = crate::config_snapshot()
@@ -575,6 +808,16 @@ pub fn spawn(app: tauri::AppHandle) {
         .filter(|&p| p >= 1024)
         .unwrap_or(PORT);
     BOUND_PORT.store(port, Ordering::Relaxed);
+
+    // 端口只以配置为准；bridge.json 只复用 token（已装 Hook 不必重配鉴权）。
+    // 旧逻辑监听配置 port 却把 BOUND_PORT/bridge.json 写成文件里的旧端口，改端口后 Hook 会全连错端口。
+    let token = read_bridge_file()
+        .map(|(_, t)| t)
+        .unwrap_or_else(gen_token);
+    if let Ok(mut auth) = auth().lock() {
+        auth.port = port;
+        auth.token = token.clone();
+    }
 
     let _ = std::thread::Builder::new()
         .name("agent-bridge".into())
@@ -590,16 +833,20 @@ pub fn spawn(app: tauri::AppHandle) {
                     return;
                 }
             };
+            // 端口确实绑定成功后再写 bridge.json，绝不把没监听的端口广告给 Hook / 外部脚本。
+            if write_bridge_file(port, &token).is_err() {
+                crate::log_line("[agent-bridge] bridge.json 写入失败：外部脚本将拿不到 token");
+            }
             LISTENING.store(true, Ordering::Relaxed);
-            crate::log_line(&format!("[agent-bridge] v2 已监听 http://{addr}（多线程）"));
+            crate::log_line(&format!("[agent-bridge] v3 已监听 http://{addr}（鉴权 + 有界排队）"));
             for stream in listener.incoming().flatten() {
-                if ACTIVE_CONNS.load(Ordering::Relaxed) >= MAX_CONNS {
+                // 有界排队：审批挂起占住连接时，新信号先排队等槽位；排队超时才 503，避免静默丢信号。
+                if !try_acquire_conn() {
                     let mut s = stream;
-                    respond(&mut s, 503, r#"{"ok":false,"error":"busy"}"#);
+                    respond(&mut s, 503, r#"{"ok":false,"error":"bridge busy"}"#);
                     continue;
                 }
                 let app_clone = app.clone();
-                ACTIVE_CONNS.fetch_add(1, Ordering::Relaxed);
                 let _ = std::thread::Builder::new()
                     .name("agent-bridge-req".into())
                     .spawn(move || {
@@ -638,10 +885,18 @@ pub fn maybe_run_cli_hook() -> Option<i32> {
         return Some(0);
     }
 
+    // 端口优先级：环境变量 ATOLL_SIGNAL_PORT > bridge.json 记录端口 > 默认 17850。
+    // token 优先级：环境变量 ATOLL_SIGNAL_TOKEN > bridge.json 记录 token；都没有则不带鉴权头。
+    let (file_port, file_token) = read_bridge_file().unwrap_or((PORT, String::new()));
     let port = std::env::var("ATOLL_SIGNAL_PORT")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(PORT);
+        .unwrap_or(file_port);
+    let token = std::env::var("ATOLL_SIGNAL_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty())
+        .unwrap_or(file_token);
+
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
 
     // 300ms 快速建连：Atoll 没开时毫秒级静默退出，绝不卡住 Agent
@@ -652,8 +907,13 @@ pub fn maybe_run_cli_hook() -> Option<i32> {
     // 审批类 Hook 可能需要等待用户在岛上点击，给 120s 读超时
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
 
+    let auth_header = if token.is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: Bearer {token}\r\n")
+    };
     let req = format!(
-        "POST {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "POST {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
     if stream.write_all(req.as_bytes()).is_err() {
@@ -694,5 +954,34 @@ mod tests {
             .iter()
             .any(|s| s.app == "BridgeTestApp" && s.session_id == "s99" && s.project.as_deref() == Some("Demo")));
         agent_store::end_session("BridgeTestApp", "s99");
+    }
+
+    #[test]
+    fn token_accepts_bearer_and_x_header_and_query() {
+        let token = gen_token();
+        assert_eq!(token.len(), 64);
+        let bearer = vec![("authorization".to_string(), format!("Bearer {token}"))];
+        assert!(authorized(&bearer, "/hook/cursor", &token));
+        let x = vec![("x-atoll-token".to_string(), token.clone())];
+        assert!(authorized(&x, "/signal", &token));
+        assert!(authorized(&[], &format!("/hook/codex?token={token}"), &token));
+    }
+
+    #[test]
+    fn token_rejects_missing_and_wrong() {
+        let token = gen_token();
+        let wrong = gen_token();
+        assert!(!authorized(&[], "/signal", &token));
+        let bad = vec![("authorization".to_string(), format!("Bearer {wrong}"))];
+        assert!(!authorized(&bad, "/signal", &token));
+        let malformed = vec![("authorization".to_string(), "Bearer ".to_string())];
+        assert!(!authorized(&malformed, "/signal", &token));
+    }
+
+    #[test]
+    fn ct_eq_is_length_sensitive_and_constant_time() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(!ct_eq(b"abc", b"ab"));
+        assert!(!ct_eq(b"abc", b"abd"));
     }
 }

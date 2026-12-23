@@ -101,12 +101,20 @@ fn toggle_window(app: &AppHandle) {
     }
     match win.is_visible() {
         Ok(true) => {
-            let _ = win.hide();
+            if let Err(e) = win.hide() {
+                crate::log_line(&format!("[tray] 隐藏窗口失败：{e}"));
+            }
         }
         _ => {
-            let _ = win.show();
-            let _ = win.set_always_on_top(true);
-            let _ = crate::reposition_atoll(app);
+            if let Err(e) = win.show() {
+                crate::log_line(&format!("[tray] 显示窗口失败：{e}"));
+            }
+            if let Err(e) = win.set_always_on_top(true) {
+                crate::log_line(&format!("[tray] 置顶失败：{e}"));
+            }
+            if let Err(e) = crate::reposition_atoll(app) {
+                crate::log_line(&format!("[tray] 落位失败：{e}"));
+            }
         }
     }
 }
@@ -130,7 +138,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         // 左键自己处理（显示/隐藏），右键才弹菜单
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "quit" => crate::shutdown(app),
+            "quit" => crate::request_shutdown(app),
             "toggle" => toggle_window(app),
             "prefs" => {
                 // 设置是独立窗口（可激活、能打字），不再往面板里跳页
@@ -176,7 +184,7 @@ pub fn spawn_theme_watcher(app: AppHandle) {
                         "[theme] 系统任务栏切到{}，托盘图标已联动",
                         if now { "深色" } else { "浅色" }
                     ));
-                    let _ = tauri::Emitter::emit(&app, "atoll://system-theme", now);
+                    crate::host::log_emit_err("system-theme", tauri::Emitter::emit(&app, "atoll://system-theme", now));
                 }
             }
         })

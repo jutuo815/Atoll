@@ -11,6 +11,7 @@ pub mod ocr;
 pub mod paths;
 pub mod pinyin;
 pub mod resample;
+pub mod secret;
 pub mod shot;
 pub mod snapshot;
 pub mod update;

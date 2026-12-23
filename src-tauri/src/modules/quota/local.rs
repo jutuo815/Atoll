@@ -277,8 +277,10 @@ struct UsageRec {
     cost: f64,
 }
 
-fn jsonl_cache() -> &'static Mutex<HashMap<PathBuf, (u64, i64, Vec<UsageRec>)>> {
-    static C: OnceLock<Mutex<HashMap<PathBuf, (u64, i64, Vec<UsageRec>)>>> = OnceLock::new();
+type JsonlCache = Mutex<HashMap<PathBuf, (u64, i64, Vec<UsageRec>)>>;
+
+fn jsonl_cache() -> &'static JsonlCache {
+    static C: OnceLock<JsonlCache> = OnceLock::new();
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

@@ -25,6 +25,22 @@ use schema::{fmt_tokens, level_of};
 
 pub type CfgHandle = Arc<Mutex<Config>>;
 
+/// 额度引擎认识的全部已知 Agent（用于「活跃为空但本机已安装」诊断，与设置页候选保持一致）。
+const KNOWN_AGENTS: &[&str] = &[
+    "OpenCode",
+    "Claude Code",
+    "Codex",
+    "Cursor",
+    "Windsurf",
+    "Kiro",
+    "Trae",
+    "Trae CN",
+    "Antigravity",
+    "Gemini",
+    "豆包",
+    "Muse",
+];
+
 struct Quota {
     cfg: CfgHandle,
 }
@@ -566,18 +582,40 @@ impl Module for Quota {
             .lock()
             .map(|c| c.agents.hidden.clone())
             .unwrap_or_default();
-        let active: Vec<String> = crate::modules::agents::active_agents()
+        let active: Vec<String> = crate::modules::bus::read_active()
             .into_iter()
             .filter(|a| !hidden.iter().any(|h| h.eq_ignore_ascii_case(a)))
             .collect();
 
         if active.is_empty() {
+            // 可观察诊断：活跃列表为空时，列出本机已安装但未上岛的已知 Agent，
+            // 便于排查「额度行整行消失」是因为没上岛还是没装。字段 additive，不动既有契约。
+            let installed: Vec<Value> = KNOWN_AGENTS
+                .iter()
+                .map(|app| {
+                    let (installed, note) = local::detect_hint(app);
+                    json!({ "app": app, "installed": installed, "note": note })
+                })
+                .filter(|v| v["installed"].as_bool().unwrap_or(false))
+                .collect();
+            if !installed.is_empty() {
+                let names: Vec<&str> = installed
+                    .iter()
+                    .filter_map(|v| v["app"].as_str())
+                    .collect();
+                crate::log_line(&format!(
+                    "[quota] 活跃列表为空，但本机检测到 {} 个已安装 Agent：{}（额度行需在 Agent 上岛后出现）",
+                    installed.len(),
+                    names.join("、")
+                ));
+            }
             return Ok(json!({
                 "rows": [],
                 "unmetered": [],
                 "active": [],
                 "summary": { "active_count": 0, "today_tokens": 0, "today_cost_usd": 0.0 },
                 "note": "暂无在岛 Agent · 启动后自动显示其额度、积分与词元",
+                "diagnostics": { "installed_not_active": installed },
             }));
         }
         let all_rows: Vec<Value> = build_rows(&active);
@@ -695,7 +733,7 @@ fn methods_for(app: &str) -> Value {
 
 /// 设置页「额度」只同步用户已添加（我的 Agent）或当前在岛上的 Agent（开箱为空，不提前堆砌）。
 pub fn providers_value(added_cfg: &[String]) -> Value {
-    let active = crate::modules::agents::active_agents();
+    let active = crate::modules::bus::read_active();
     let user_adapters = crate::modules::agent_adapters::load_all();
 
     let mut pool: Vec<String> = Vec::new();

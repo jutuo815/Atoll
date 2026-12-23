@@ -12,6 +12,7 @@ pub mod agent_probes;
 pub mod agent_store;
 pub mod agentbridge;
 pub mod agents;
+pub mod bus;
 pub mod calendar;
 pub mod clip;
 pub mod onboarding;

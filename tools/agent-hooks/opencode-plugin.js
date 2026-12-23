@@ -11,7 +11,7 @@
 //       - 否则                      → thinking（新 user 消息进来时带前 60 字）
 //   · 最新一条是 assistant 且 completed，或 idle，或 session time_idle >= time_busy → done + 用时
 // 同一状态 15s 内不重发，状态一变立刻发。只 POST http://127.0.0.1:17850/signal（app=OpenCode）；
-// Atoll 没开就静默跳过（fetch 失败吞掉），读不到库/表结构变了也不会影响 OpenCode。
+// Atoll 没开（连接被拒/不可达）就静默跳过；4xx/5xx 或其他失败打到插件日志，读不到库/表结构变了也不会影响 OpenCode。
 //
 // 注意：这是 ES module，允许顶层 await（OpenCode 插件本来就是 ESM），所以本文件没有 export default。
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,8 +19,27 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const APP = "OpenCode";
-const PORT = Number(process.env.ATOLL_SIGNAL_PORT || 17850);
-const SIGNAL = `http://127.0.0.1:${PORT}/signal`;
+
+// 桥接凭据从 %APPDATA%\atoll\bridge.json 读取；环境变量 ATOLL_SIGNAL_PORT /
+// ATOLL_SIGNAL_TOKEN 优先于文件记录值。
+function readBridge() {
+  let port = 17850;
+  let token = "";
+  const file = join(process.env.APPDATA || homedir(), "atoll", "bridge.json");
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8"));
+    if (j && typeof j === "object") {
+      port = Number(j.port) || port;
+      token = String(j.token || "");
+    }
+  } catch (_) {}
+  if (process.env.ATOLL_SIGNAL_PORT) port = Number(process.env.ATOLL_SIGNAL_PORT) || port;
+  if (process.env.ATOLL_SIGNAL_TOKEN) token = process.env.ATOLL_SIGNAL_TOKEN;
+  return { port, token };
+}
+
+const BRIDGE = readBridge();
+const SIGNAL = `http://127.0.0.1:${BRIDGE.port}/signal`;
 const DB = join(homedir(), ".local", "share", "opencode", "opencode.db");
 const STATE_DIR = join(homedir(), ".local", "share", "opencode", "atoll");
 const STATE_FILE = join(STATE_DIR, "hook-state.json");
@@ -45,17 +64,27 @@ function saveState(s) {
 }
 
 async function post(state, extra = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 900);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 900);
-    await fetch(SIGNAL, {
+    const headers = { "Content-Type": "application/json" };
+    if (BRIDGE.token) headers["Authorization"] = `Bearer ${BRIDGE.token}`;
+    const resp = await fetch(SIGNAL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ app: APP, state, ttl: 300, ...extra }),
       signal: ctrl.signal,
-    }).catch(() => {});
+    });
+    // 已连上但被拒（4xx/5xx）：打到插件日志，不静默吞掉
+    if (!resp.ok) console.error(`[atoll] 信号被拒 HTTP ${resp.status}`);
+  } catch (err) {
+    // Atoll 没在跑（连接被拒/不可达）：静默跳过；其余失败打到插件日志
+    const code = err?.cause?.errno || err?.cause?.code || "";
+    const offline = ["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ECONNRESET"].includes(code);
+    if (!offline) console.error(`[atoll] 信号上报失败：${err?.message || err}`);
+  } finally {
     clearTimeout(timer);
-  } catch (_) {}
+  }
 }
 
 let db = null;

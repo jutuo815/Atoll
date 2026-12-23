@@ -1,0 +1,312 @@
+// 文件名 / 中转站 / 截图 OCR 汇总查询，结果行的复制与打开。
+
+use serde_json::{json, Value};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, OnceLock};
+
+use crate::modules::stash;
+
+use super::apps::{noisy, query_apps};
+
+/// 在索引里按**文件名**找（只读索引文件，不碰磁盘、不读文件内容）
+///
+/// 排序：完全相等 > 前缀命中 > 中间命中；同一档里名字短的先、再按修改时间新的先。
+/// 只返回前 `limit` 条——搜索窗是个启动器，不是文件管理器。
+pub(crate) fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
+    let q = needle.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    // 纯英文字母的查询才走拼音首字母匹配（hyjy → 会议纪要）
+    let q_py = q.chars().all(|c| c.is_ascii_lowercase()) && q.chars().any(|c| c.is_ascii_alphabetic());
+
+    let mut hits: Vec<(u8, usize, usize, i64, Value)> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("idx") {
+            continue;
+        }
+        // 应用索引单独查（里面是绝对路径 + 首字母，不是 #目录 / 名字 格式）
+        if path.file_name().and_then(|s| s.to_str()) == Some("apps.idx") {
+            continue;
+        }
+        let Ok(f) = File::open(&path) else { continue };
+        let mut cur = String::new();
+        for line in BufReader::new(f).lines().map_while(Result::ok) {
+            if let Some(d) = line.strip_prefix('#') {
+                cur.clear();
+                cur.push_str(d);
+                continue;
+            }
+            let mut it = line.splitn(4, '\t');
+            let (Some(mt), Some(sz), Some(name)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let py_col = it.next();
+            let low = name.to_lowercase();
+            let mut score: Option<u8> = if low == q {
+                Some(0)
+            } else if low.starts_with(&q) {
+                Some(1)
+            } else if low.contains(&q) {
+                Some(2)
+            } else {
+                None
+            };
+            if score.is_none() && q_py {
+                let py_owned;
+                let py = match py_col {
+                    Some(p) => p,
+                    None => {
+                        // 老格式没第 4 列：现场算一次（够查就行）
+                        py_owned = crate::engine::pinyin::initials(name);
+                        &py_owned
+                    }
+                };
+                if py == q {
+                    score = Some(3);
+                } else if py.starts_with(&q) {
+                    score = Some(4);
+                } else if py.contains(&q) {
+                    score = Some(5);
+                }
+            }
+            let Some(score) = score else {
+                continue;
+            };
+            let full = if cur.is_empty() {
+                name.to_string()
+            } else {
+                format!("{cur}\\{name}")
+            };
+            if noisy(&full) {
+                continue;
+            }
+            hits.push((
+                score,
+                // 浅的先：`C:\WorkXingYao\README.md` 比 tk8.6/images/README 更可能是你要的
+                full.matches('\\').count(),
+                name.chars().count(),
+                mt.parse::<i64>().unwrap_or(0),
+                json!({
+                    "name": name,
+                    "path": full,
+                    "dir": cur,
+                    "size": sz.parse::<u64>().unwrap_or(0),
+                    "mtime": mt.parse::<i64>().unwrap_or(0),
+                    "kind": "file",
+                }),
+            ));
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+            .then(b.3.cmp(&a.3))
+    });
+    hits.truncate(limit);
+    hits.into_iter().map(|(_, _, _, _, v)| v).collect()
+}
+
+/// 结果行的「复制」：普通文件复制路径；中转站条目复制内容回剪贴板；截图复制文件名
+pub(crate) fn copy_result(path: &str) -> Result<String, String> {
+    if let Some(rest) = path.strip_prefix("atoll-clip://") {
+        let id = rest.parse::<i64>().map_err(|_| "条目编号不对".to_string())?;
+        return crate::modules::clipboard::copy_item(id);
+    }
+    if let Some(name) = path.strip_prefix("atoll-shot://") {
+        crate::modules::clipboard::set_text(name)?;
+        return Ok("截图文件名已复制".into());
+    }
+    crate::modules::clipboard::set_text(path)?;
+    Ok("路径已复制".into())
+}
+
+/// 直接查（给定索引目录；测试用）
+#[allow(dead_code)]
+pub(crate) fn query(needle: &str, limit: usize) -> Vec<Value> {
+    query_in(&super::index_dir(), needle, limit)
+}
+
+struct QJob {
+    q: String,
+    limit: usize,
+    reply: Sender<Result<Vec<Value>, String>>,
+}
+
+fn query_tx() -> &'static Mutex<Sender<QJob>> {
+    static TX: OnceLock<Mutex<Sender<QJob>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<QJob>();
+        let _ = std::thread::Builder::new()
+            .name("atoll-search-query".into())
+            .spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    // 合并：排队中的旧查询直接回"被取代"，只算最新一条
+                    while let Ok(next) = rx.try_recv() {
+                        let _ = job.reply.send(Err("superseded".into()));
+                        job = next;
+                    }
+                    let res = query_all(&super::index_dir(), &job.q, job.limit, super::APPS_TTL_SECS);
+                    let _ = job.reply.send(Ok(res));
+                }
+            });
+        Mutex::new(tx)
+    })
+}
+
+/// 搜索查询的公开入口：进单线程队列串行执行，调用方（IPC 命令）在自己的线程里等结果。
+/// 同一时刻只有一个查询在读索引文件，不会并发打同一批 .idx。
+pub(crate) fn query_async(q: &str, limit: usize) -> Result<Vec<Value>, String> {
+    let (tx, rx) = mpsc::channel();
+    query_tx()
+        .lock()
+        .map_err(|_| "搜索队列锁坏了".to_string())?
+        .send(QJob {
+            q: q.to_string(),
+            limit,
+            reply: tx,
+        })
+        .map_err(|_| "搜索线程没起来".to_string())?;
+    rx.recv().map_err(|_| "搜索线程没回话".to_string())?
+}
+
+/// 汇总搜索（方案 §3.5）：应用 + 文件（名称 / 拼音首字母）+ 剪贴板中转站 + 截图 OCR 文字
+pub(crate) fn query_all(dir: &Path, needle: &str, limit: usize, apps_ttl_secs: u64) -> Vec<Value> {
+    let q = needle.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<Value> = Vec::new();
+    // 应用排最前：搜「chrome」「wx」时快捷方式最可能是要打开的东西
+    let apps = query_apps(dir, &q, 6.min(limit), apps_ttl_secs);
+    out.extend(apps);
+
+    let files = query_in(dir, needle, limit);
+    out.extend(files);
+
+    // 剪贴板中转站历史（文字 / 文件名 / 图片 OCR 文字）
+    if let Ok(entries) = stash::with_store(|store| {
+        let kind_label = |k: &str| match k {
+            "text" => "文本",
+            "image" => "图片",
+            "files" => "文件",
+            _ => "内容",
+        };
+        let mut entries: Vec<Value> = Vec::new();
+        for it in store.find(&q, 8) {
+            let id = it["id"].as_i64().unwrap_or(0);
+            if id == 0 {
+                continue;
+            }
+            let kind = it["kind"].as_str().unwrap_or("");
+            let source = it["source"].as_str().unwrap_or("");
+            let dir_s = if source.is_empty() {
+                format!("剪贴板中转站 · {}", kind_label(kind))
+            } else {
+                format!("剪贴板中转站 · {} · 来自 {}", kind_label(kind), source)
+            };
+            entries.push(json!({
+                "name": it["preview"],
+                "path": format!("atoll-clip://{id}"),
+                "dir": dir_s,
+                "size": 0,
+                "mtime": it["at"],
+                "kind": "clip",
+                "clip_id": id,
+            }));
+        }
+        // 截图里 OCR 认出来的文字
+        for sh in store.shot_ocr_find(&q, 6) {
+            let name = sh["name"].as_str().unwrap_or("");
+            entries.push(json!({
+                "name": format!("截图文字：{}", sh["text"].as_str().unwrap_or("")),
+                "path": format!("atoll-shot://{name}"),
+                "dir": "截图 · OCR 识别出的文字",
+                "size": 0,
+                "mtime": sh["at"],
+                "kind": "shot",
+            }));
+        }
+        Ok(entries)
+    }) {
+        out.extend(entries);
+    }
+    out.truncate(limit);
+    out
+}
+
+/// 用系统默认程序打开一个文件 / 在资源管理器里定位它
+pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
+    // 搜索结果里的中转站条目 / 截图条目：不是文件系统路径
+    if let Some(rest) = path.strip_prefix("atoll-clip://") {
+        let id = rest.parse::<i64>().map_err(|_| "条目编号不对".to_string())?;
+        return crate::modules::clipboard::copy_item(id);
+    }
+    if let Some(name) = path.strip_prefix("atoll-shot://") {
+        return crate::modules::clip::open_shot(name);
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let p = std::path::Path::new(path);
+        if !p.exists() {
+            return Err("这个文件已经不在了（索引是旧的，等一轮重建）".into());
+        }
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+
+        let (file, params, verb) = if reveal {
+            (
+                "explorer.exe".to_string(),
+                format!("/select,\"{}\"", p.display()),
+                "open".to_string(),
+            )
+        } else {
+            (p.display().to_string(), String::new(), "open".to_string())
+        };
+
+        let wf = wide(&file);
+        let wp = wide(&params);
+        let wv = wide(&verb);
+        let h = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(wv.as_ptr()),
+                PCWSTR(wf.as_ptr()),
+                if params.is_empty() {
+                    PCWSTR::null()
+                } else {
+                    PCWSTR(wp.as_ptr())
+                },
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW 返回值 > 32 才算成功（历史约定）
+        if h.0 as isize <= 32 {
+            return Err(format!("系统没打开它（ShellExecute 返回 {}）", h.0 as isize));
+        }
+        Ok(if reveal {
+            format!("已在资源管理器里定位：{}", p.display())
+        } else {
+            format!("已打开：{}", p.display())
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, reveal);
+        Err("这个平台还没接打开文件".into())
+    }
+}

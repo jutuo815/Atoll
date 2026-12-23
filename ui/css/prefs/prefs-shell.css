@@ -1,0 +1,235 @@
+/* prefs.css 拆分产物 · prefs-shell.css（顺序见 prefs.html） */
+/* 设置窗（独立窗口，托盘右键 → 设置…）
+ *
+ * V2：macOS System Settings / Raycast 风格 —— 单列清晰分组卡片，
+ * 每组「label 左对齐 + 控件右对齐」的行式布局；主题/位置/隐私/翻译通道用
+ * 原生感 Segmented Control，模块开关用 Toggle Switch。
+ * 视觉沿用同一套 token，所以两个窗口看起来是同一个软件。
+ */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+body.pw {
+  /* 窗口本身是 transparent + decorations(false)，圆角、描边、投影都靠这一层画 */
+  padding: 8px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  font-family: var(
+    --app-font,
+    "Segoe UI Variable Text",
+    "HarmonyOS Sans SC",
+    "Microsoft YaHei UI",
+    sans-serif
+  );
+  font-size: var(--app-font-size, 13px);
+  line-height: 1.5;
+  color: var(--t1);
+  user-select: none;
+  cursor: default;
+}
+
+/* 外壳：与岛同一套材质（壳层底色 + 1px 描边 + 顶部高光 + 柔和投影） */
+body.pw::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 16px;
+  background: var(--shell-bg);
+  border: 1px solid var(--shell-border);
+  box-shadow: var(--shell-highlight), var(--shadow-shell);
+  z-index: -1;
+}
+
+.pw-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px 0 16px;
+  box-sizing: border-box;
+}
+
+.pw-mark {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  overflow: visible;
+}
+
+.pw-mark path {
+  fill: none;
+  stroke: var(--mk-ring);
+  stroke-width: 92;
+  stroke-linecap: round;
+}
+
+.pw-mark circle {
+  fill: var(--t2);
+}
+
+.pw-top b {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--t1);
+}
+
+.pw-hint {
+  margin-left: auto;
+  color: var(--t3);
+  font-size: 11px;
+}
+
+.pw-x {
+  width: 26px;
+  height: 26px;
+  margin-left: 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--t2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.pw-x svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pw-x:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+/* 内容区：自己滚，窗口高度拖到多小都能看全 */
+.pw-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 16px 18px;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--t3) 40%, transparent) transparent;
+}
+
+.pw-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.pw-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--t3) 35%, transparent);
+  border-radius: 4px;
+}
+
+/* ── 分组卡片 ─────────────────────────────────────────── */
+.set-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 4px;
+}
+
+.set-gh {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t3);
+  letter-spacing: 0.02em;
+  padding: 0 4px 6px;
+}
+
+.set-card {
+  background: var(--shell-elevated);
+  border-radius: 12px;
+  padding: 2px 12px;
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 44px;
+  padding: 7px 0;
+}
+
+.set-row + .set-row {
+  border-top: 1px solid var(--divider);
+}
+
+.set-l {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--t1);
+}
+
+.set-l b {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 说明文字折到第二行，保持「label 左对齐」两行式清爽排布（.badge 也是 span，要排除） */
+.set-l > span:not(.badge) {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--t3);
+  line-height: 1.45;
+}
+
+.set-l .badge {
+  width: 17px;
+  height: 17px;
+  color: var(--t2);
+}
+
+.set-l .badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+.set-fixed {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--t3);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--hover);
+}
+
+.set-val {
+  flex: 0 1 auto;
+  max-width: 62%;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--t3);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+}
+

@@ -23,6 +23,16 @@ window.Atoll = window.Atoll || {};
       "'": "&#39;",
     })[c]);
 
+  /** 进 HTML 属性的 URL 兜底：剥空白、拒掉 javascript:/vbscript: 与危险 data:（仅放行位图 data:image/…），再做属性转义。
+   *  注意：Agent 徽章 logo 由 Rust 端 icon.rs 以 `data:image/png;base64,…` 下发，必须放行。 */
+  const SAFE_DATA_IMG = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+  I.attrUrl = (u) => {
+    const raw = String(u ?? "").trim();
+    if (/^(javascript|vbscript)\s*:/i.test(raw)) return "";
+    if (/^data\s*:/i.test(raw) && !SAFE_DATA_IMG.test(raw)) return "";
+    return I.esc(raw);
+  };
+
   I.pad = (n) => String(n).padStart(2, "0");
 
   /* updated_at / at 统一是真实 UTC Unix 毫秒，直接用 Date 按本地时区取时分 */

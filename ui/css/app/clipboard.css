@@ -1,0 +1,228 @@
+/* app.css 拆分产物 · clipboard.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
+/* ── 剪贴板中转站 ─────────────────────────────────────── */
+.cl-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+}
+
+.cl-count {
+  font-size: 11px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.cl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 统一心智模型：最近 / 常驻·置顶 两栏 */
+.cl-sec {
+  margin-top: 8px;
+}
+
+.cl-sec + .cl-sec {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--t3) 18%, transparent);
+}
+
+.cl-sec-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 2px 4px;
+  font-size: 11px;
+  color: var(--t3);
+  letter-spacing: 0.02em;
+}
+
+.cl-sec-h b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t2);
+}
+
+.cl-empty {
+  padding: 9px 8px;
+  margin: 0 -8px;
+  font-size: 11.5px;
+  color: var(--t3);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--t3) 7%, transparent);
+}
+
+.cl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  margin: 0 -8px;
+  border-radius: 10px;
+  transition: background 140ms ease;
+}
+
+.cl-row[data-cl-files] {
+  cursor: grab;
+}
+
+.cl-row[data-cl-files]:active {
+  cursor: grabbing;
+}
+
+.cl-drag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--st-wait) 16%, transparent);
+  color: var(--st-wait);
+  font-size: 10px;
+}
+
+.cl-row:hover {
+  background: var(--hover);
+}
+
+.cl-row.fresh {
+  box-shadow: inset 2px 0 0 var(--st-run);
+}
+
+.cl-row.pinned {
+  background: color-mix(in srgb, var(--st-run) 7%, transparent);
+}
+
+.cl-th {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--shell-elevated);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-in;
+}
+
+.cl-th img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.cl-th img.on {
+  opacity: 1;
+}
+
+.cl-noimg {
+  font-size: 10px;
+  color: var(--t3);
+  font-style: normal;
+}
+
+.cl-kind {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  border-radius: 8px;
+  background: var(--shell-elevated);
+  color: var(--t2);
+}
+
+.cl-kind.k-image {
+  color: var(--st-run);
+}
+
+.cl-kind.k-files {
+  color: var(--st-wait);
+}
+
+.cl-main {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.cl-preview {
+  font-size: 12.5px;
+  color: var(--t1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-meta {
+  font-size: 11px;
+  color: var(--t3);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.cl-ocr {
+  font-size: 11px;
+  color: var(--t2);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-acts {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+  opacity: 0.55;
+  transition: opacity 140ms ease;
+}
+
+.cl-row:hover .cl-acts,
+.cl-row:focus-within .cl-acts {
+  opacity: 1;
+}
+
+.cl-act {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--shell-elevated);
+  color: var(--t2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.cl-act:hover {
+  color: var(--t1);
+}
+
+.cl-act.main:hover {
+  color: var(--st-run);
+}
+
+.cl-act.on {
+  color: var(--st-run);
+}
+
+.cl-act.del:hover {
+  color: var(--st-err);
+}
+

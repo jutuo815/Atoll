@@ -3,10 +3,16 @@
  * · 启动时 invoke("snapshot_all") 拉全量；
  * · 之后靠 "atoll://snapshot" 事件增量更新；
  * · 拿不到就返回 { status: "loading" }，不做任何猜测。
+ *
+ * 单调性：后端每条快照带 `seq:u64`（snapshot.rs），按模块单调递增。
+ * 前端按模块记录最近一次接受的 seq；旧（seq 更小）或重复（seq 相等）
+ * 的乱序/重复事件直接丢弃，不让晚到的旧快照盖掉新状态。
+ * 不带 seq 的旧载荷（seq 缺失/非数字）按兼容口径照常接受。
  */
 (function (I) {
   const snaps = new Map(); // id -> snapshot
   const catalog = new Map(); // id -> { id, title, enabled, threads_live, ... }
+  const seqs = new Map(); // id -> 最近一次接受快照的 seq
   let order = []; // 后端给的模块顺序
   const subs = new Set();
 
@@ -31,9 +37,27 @@
     }
   }
 
-  function ingest(snap) {
-    if (!snap || !snap.id) return;
+  const numSeq = (snap) => (typeof snap.seq === "number" && Number.isFinite(snap.seq) ? snap.seq : null);
+
+  /**
+   * 接受一条快照。返回 true 表示入库，false 表示被单调性校验丢弃。
+   * 规则：两边 seq 都是有限数字时，seq <= 最近已接受 seq 即丢弃（旧/重复）。
+   */
+  function accept(snap) {
+    if (!snap || !snap.id) return false;
+    const seq = numSeq(snap);
+    const last = seqs.get(snap.id);
+    if (seq !== null && last !== undefined && seq <= last) {
+      I.log(`snapshot ${snap.id} 丢弃旧/重复 seq=${seq}（最近 ${last}）`);
+      return false;
+    }
     snaps.set(snap.id, snap);
+    if (seq !== null) seqs.set(snap.id, seq);
+    return true;
+  }
+
+  function ingest(snap) {
+    if (!accept(snap)) return;
     // 只记异常状态，正常刷新不写日志
     if (snap.status !== "ok") I.log(`snapshot ${snap.id} → ${snap.status} ${snap.error || ""}`);
     fire(snap.id);
@@ -50,12 +74,8 @@
   }
 
   async function boot() {
-    const bundle = await I.invoke("snapshot_all");
-    if (bundle) {
-      for (const c of bundle.catalog || []) catalog.set(c.id, c);
-      order = (bundle.catalog || []).map((c) => c.id);
-      for (const s of bundle.modules || []) snaps.set(s.id, s);
-    }
+    // 先订阅事件再拉全量：await snapshot_all 期间推来的新事件直接入库；
+    // 随后到达的全量里 seq 更小的条目会被 accept 自动丢弃，不会盖掉实时状态。
     if (I.listen) {
       try {
         await I.listen("atoll://snapshot", (ev) => ingest(ev.payload));
@@ -65,6 +85,12 @@
       }
     } else {
       I.log("没有 __TAURI__.event：不是 Tauri 环境？");
+    }
+    const bundle = await I.invoke("snapshot_all");
+    if (bundle) {
+      for (const c of bundle.catalog || []) catalog.set(c.id, c);
+      order = (bundle.catalog || []).map((c) => c.id);
+      for (const s of bundle.modules || []) accept(s); // 全量基线：记录 seq，不覆盖已到的更新事件
     }
     I.log(`store ready: ${snaps.size} 快照 / ${catalog.size} 模块`);
     fire(null);
@@ -107,5 +133,7 @@
     refresh,
     setEnabled,
     reloadCatalog,
+    // 测试/调试口径：最近接受的 seq（未接受过为 undefined）
+    lastSeq: (id) => seqs.get(id),
   };
 })(window.Atoll);

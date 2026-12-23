@@ -8,6 +8,7 @@
   const api = window.__TAURI__ && window.__TAURI__.core;
   const invoke = api ? api.invoke : async () => {};
   const event = window.__TAURI__ && window.__TAURI__.event;
+  const esc = (s) => window.AtollUtil.esc(s);
 
   const veil = document.getElementById("veil");
   const sel = document.getElementById("sel");
@@ -102,7 +103,7 @@
     } catch (err) {
       // 失败提示后自动关掉覆盖层（P2-3），别把用户卡在一层灰幕里
       closing = true;
-      hint.innerHTML = `截失败：<b>${String(err).slice(0, 60)}</b>`;
+      hint.innerHTML = `截失败：<b>${esc(String(err).slice(0, 60))}</b>`;
       hint.style.opacity = "1";
       setTimeout(() => {
         invoke("clip_cancel").catch(() => {});
@@ -133,7 +134,7 @@
 
   // 主进程复用这个窗口时会发 reset，把上一次的框清掉
   if (event && event.listen) {
-    event.listen("clip://reset", () => reset());
+    event.listen("atoll://clip-reset", () => reset());
   }
   window.addEventListener("focus", () => (hint.style.opacity = ""));
   reset();

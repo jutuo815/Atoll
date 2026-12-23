@@ -18,7 +18,7 @@
 | 1. Tauri 骨架 + NOACTIVATE 透明置顶窗口 | 已实现，实机验过 |
 | 2. token 层：两套主题 + `data-theme` 切换 | 已实现 |
 | 3. UI 壳：长条三档 + 单模块面板 | 已实现 |
-| 4. 模块框架（trait / 快照缓存 / 降级 / 资源登记） | **已实现**，6 个单测通过，含插模块与降级实测 |
+| 4. 模块框架（trait / 快照缓存 / 降级 / 资源登记） | **已实现**，模块线程、降级、资源登记均有单测覆盖（全套后端单测见「跑起来」一节） |
 | 5. 时钟 + 天气（含两个活徽章） | **已实现**：时钟走秒、天气接 Open-Meteo 真数据（15 分钟一刷，失败停上一图标） |
 | 6. Agent 徽章图标抽取 | **已实现**：四个 Agent 全部抽到应用自身 logo（4/4 命中），按进程定位 exe + 商店包 Assets 兜底，PNG 缓存到 `%APPDATA%\atoll\icons` |
 | 7. headline 仲裁 + 命中区 | **已实现**：§3.3 四条规则（优先级 / 60s 去重 / 3s 最短展示 / 5min 过期）带 6 个单测；点 headline 跳应用窗口、Alt+点钉住、行「⋯」上移/下移/隐藏、卡片标题区防误触 |
@@ -34,7 +34,7 @@
 | `quota` 额度 | **已接真数据（独立额度引擎，零 Magpie 依赖）** | 不再读取 `~/.config/magpie/quotas.json`。**只显示当前上岛（运行中）的 Agent**，每个至多一行：Layer 1 零登录直读本机原生数据（OpenCode 只读 `opencode.db` 的 `session_v2` 聚合今日/本月 Token 与费用、Antigravity 会话文件按本地日/周统计今日对话数 / 活跃轮次 / 本周会话数、Claude Code / Codex 解析本地 jsonl usage 或现有 OAuth 凭证、Cursor 读本地会话），有官方百分比余额时画剩余百分比进度条 + 重置时间，只有本地用量时展示今日 Token / 费用 / 轮次（不硬画假进度条），豆包 / Muse 等无额度概念的标「不计额」不造假。Layer 2 在「设置 → 额度」按需接入：填 API Key（OpenRouter / DeepSeek / SiliconFlow）查官方余额（30 分钟缓存）；Claude Code / Codex / Cursor 可打开受控官方登录窗连接账号（只存额度接口所需的只读会话，可一键断开）。30s 一读；长条上只放钱包徽章（取最紧那一档，红环＝有额度快见底） |
 | `weather` 天气 | **已接真数据（v3）** | Open-Meteo 一次拿 current + hourly(24h) + daily(7 天)，15 分钟一刷。给出：未来 6 小时（彩色图标 + 温度 + 降水概率）、**几小时后开始下雨/下雪 + 约下多久 + 峰值强度**、**未来 7 天**（日期/星期/彩色图标/最高最低/降水概率，`forecast_days=7`，日雨量按 ÷6 折成小时强度定档，所以雨滴数=档位）、雨量四档（<2.5 小 / <8 中 / <16 大 / ≥16 暴，**档位＝图标里雨滴的个数**）、气温 ≤0.5℃ 或雪码自动切「小雪/中雪…」、预警（**道路结冰 · 蓝**：气温 ≤0.5° 或未来 12h 最低 ≤0° 且有降水；另有降雨 2.5/8/16/32 蓝黄橙红、大风 10.8/17.2、高温 35/37）。预警标 `alert_kind:"推算"`——Open-Meteo 没有中国官方预警。**和风天气的官方预警已决定不接**（`/v7/warning/now` 2026-09-01 停服，只剩收费的 `/weatheralert/v1/`，用户明确不做），所以预警永远是这套本机推算，页面上也据此标注 |
 | `search` 本地搜索 | **已接真数据** | 广度优先遍历所有固定磁盘，只存名称+路径（不读内容）：目录写一行 `#路径`、文件写 `mtime/大小/名字/拼音首字母`；每次只扫 300ms 不挡面板，大目录到点**记下第几条下轮接着扫**（不重复计数）；本机实测 34 万文件 / 5 万目录 / 40 秒建完 / 索引 17.8 MB；页面上报进度、每盘条数、最近改动的 8 条（缓存与系统目录不进榜）。**搜索本身在独立的可激活小窗里**（岛是 NOACTIVATE 窗口收不到键盘）：默认 `Alt+Space` 随时开窗（被别的程序占用时自动临时回退 `Alt+S`），或面板里「开搜索窗 / 搜剪贴板」；剪贴板有文字就**直接拿它当关键词**搜。能搜：开始菜单/桌面的**应用**、全盘文件名、**拼音首字母**（`hyjy` → 会议纪要）、剪贴板中转站历史、截图 OCR 认出的文字。结果按「相等 > 前缀 > 中间」排，再按路径深浅、名字长短、新旧收尾，并滤掉浏览器缓存/`node_modules`/`Program Files`/`AppData` 这类成片同名的噪音 |
-| `tray` 剪贴板中转站 | **已接真数据** | 2s 看一次剪贴板序号，变了才读；文字 / 图片 / 文件都收，**持久化**到 `%APPDATA%\atoll\stash\stash.db`（SQLite）+ `stash\files\` 文件副本（原文件删了还在），带来源应用、时间、字数/尺寸；默认保留 200 条 / 30 天，可调；**钉住的不清理**；密码管理器等**应用黑名单**与 Windows「别记我」标记整条跳过；`Alt+V` 叫出**浮层**（数字键 1–9 直接取前 9 条、打字可搜、右边预览、钉住 / 删除），也可以把文件**拖到长条上**投放 |
+| `clipboard` 剪贴板中转站 | **已接真数据** | 2s 看一次剪贴板序号，变了才读；文字 / 图片 / 文件都收，**持久化**到 `%APPDATA%\atoll\stash\stash.db`（SQLite）+ `stash\files\` 文件副本（原文件删了还在），带来源应用、时间、字数/尺寸；默认保留 200 条 / 30 天，可调；**钉住的不清理**；密码管理器等**应用黑名单**与 Windows「别记我」标记整条跳过；`Alt+V` 叫出**浮层**（数字键 1–9 直接取前 9 条、打字可搜、右边预览、钉住 / 删除），也可以把文件**拖到长条上**投放 |
 | `clip` 截图 | **已接真功能** | 全局热键 `Alt+Shift+S`（`RegisterHotKey`，专用线程 + 消息循环，可在 `clip.hotkey` 改）→ 全屏透明覆盖层（压暗 + 框选 + 尺寸标签，Esc / 右键取消）→ 松手 BitBlt 抓那块 → 存 PNG（`%APPDATA%\atoll\shots`，留最近 60 张）→ 图直接进剪贴板（CF_DIB，别处能粘）。面板里每张有缩略图、尺寸、大小、多久前，能「复制」再来一次、「提取文字」（Windows 自带 OCR，后台自动跑并存进索引）、「存中转」；「译」默认走**本机 Magpie 网关**（`http://127.0.0.1:3425/v1`，免 key，路由组在设置里点一下就能换），也可以切回 OpenCode Zen（要 key；没填就直说没填，不假装能翻）；**译文直接进剪贴板**、并在行里标「已进剪贴板」，点译文可再复制一遍 |
 | `prefs` 设置 | **已实现（独立窗口）** | 不再占面板一页：托盘右键「设置…」→ 弹一个**可激活的普通窗口**（`prefs.html`，无边框 + 自绘标题栏可拖，`prefs_open` / `prefs_close` 只 show/hide 不重建）。改完写 `save_config`，后端广播 `atoll://cfg-changed`，岛收到后重读配置 → 换主题 / 重排长条 / 重量高度，所以两边永远一致。之所以搬出去：岛是 `WS_EX_NOACTIVATE`，面板里放输入框也收不到键盘 |
 
@@ -48,7 +48,7 @@ cargo run
 前端是纯静态文件且**编译期嵌入二进制**：改 `ui/` 后必须重新 `cargo build`，不需要 node。
 
 ```powershell
-cargo test        # 99 个单测（模块框架 + 仲裁 + 图标 + 激活 + Agent + 日历 + 中转站 + 搜索 + 拼音 + OCR + 路径 + 天气 + 截图 + 热键 + 额度 + 健康表）
+cargo test        # 后端单测：168 passed / 0 failed / 2 ignored（模块框架 + 仲裁 + 图标 + 激活 + Agent + 日历 + 中转站 + 搜索 + 拼音 + OCR + 路径 + 天气 + 截图 + 热键 + 额度 + 健康表 + 桥接鉴权 + 凭据密封 + 清单验签）
 ```
 
 ## 模块框架一句话
@@ -81,7 +81,7 @@ cargo test        # 99 个单测（模块框架 + 仲裁 + 图标 + 激活 + Age
 - Agent 行：整行可点（跳窗口），右侧「⋯」上移 / 下移 / 隐藏，全部写进配置，重启还在。
 - **「去处理」**：某条 Agent 有待处理的事时，那一行行尾出现「去处理」按钮。点它 = 先标记已处理（长条上那条立刻从琥珀常驻退回普通词条）**再把那个应用的窗口提到前台**；行里留一句「已处理」，同一件事不会再喊你，文案变了才算新事件。
 - 徽章：统一 20×20 **圆形**（`.badge` / `.badge.agent` / `.agb` 全是 `border-radius:50%`），灰底（`--badge-bg`），色只放图标上；图标取自**应用自己的 logo**（不打包素材），抽不到才退字母。外圈**不再是一条状态色环**，而是 Atoll 环标本体（`ui/js/icons.js` 的 `MARK`：`viewBox="140 140 744 744"` 正好铺满 20px，环 `stroke-width:104`，豆 `r=66`）——**一颗豆表达状态**，`--st` 由 `.wait/.run/.err/.off` 类名喂进去，`.run` 时豆沿 `atoll-orbit` 顺时针转、其余状态走 `atoll-blink`。环里图标 11px、字母 10px；`我自己`那一格是**豆包官方女头像 12px 居中**，同样套这圈环。截图是唯一虚线取景框（也是圆的）。长条上的额度入口是**钱包**（额度页里仍是电池）。
-- **「在跑」靠事实，不靠猜**：`engine/activate.rs` 只采进程/窗口两类事实（不采 CPU），且排除 crashpad / connector / launcher / helper / `opencode-cli`（`serve --service`）等纯后台辅助进程；桌面型 Agent（OpenCode / Antigravity / 豆包 / Cursor / Gemini / Muse）必须主进程在跑或有可见窗口才算上岛。是否「正在干活」由 `modules/agents.rs` 的 `is_busy` 判定：信号 `run`（且进程在跑）或本地会话 8 秒内真实写入（`WriteWatch` 对比 mtime/size 是否递增），停写 8 秒立刻回落待命；退出的进程只有未过期的 `wait` / `err` 信号才短暂留岛，`done` / `idle` 绝不留岛。
+- **「在跑」靠事实，不靠猜**：`engine/activate.rs` 只采进程/窗口两类事实（不采 CPU），且排除 crashpad / connector / launcher / helper / `opencode-cli`（`serve --service`）等纯后台辅助进程；桌面型 Agent（OpenCode / Antigravity / 豆包 / Cursor / Gemini / Muse）必须主进程在跑或有可见窗口才算上岛。是否「正在干活」由 `modules/agents/` 的 `is_busy` 判定：信号 `run`（且进程在跑）或本地会话 8 秒内真实写入（`WriteWatch` 对比 mtime/size 是否递增），停写 8 秒立刻回落待命；退出的进程只有未过期的 `wait` / `err` 信号才短暂留岛，`done` / `idle` 绝不留岛。
 - 图标：桌面 / 开始菜单 / 托盘 / 窗口图标全部来自 `C:\Users\Admin\Downloads\Atoll_Icons_Pack\atoll_assets`，已经复制成 `src-tauri/icons/` 下的 `32x32.png`、`128x128.png`、`128x128@2x.png`、`icon-256.png`、`icon.ico`（桌面版：深色圆角方块 + 白环 + 薄荷豆）和 `tray.ico`、`tray-white.png`、`tray-dark.png`（细环无方块版，按任务栏深浅选）。
 - 主题：`ink`（耀黑）/ `porcelain`（瓷白），默认跟系统深浅色；设置窗里能改，右键长条能快速切。
 - 设置窗：托盘右键「设置…」弹出（`prefs.html`），无边框、自绘标题栏、可拖可缩，改主题 / 勾长条左右条目 / 选天气地点 / 开关模块 / 回中贴顶 / 切翻译路由组 / 退出。它**不在面板里**了——岛是 `NOACTIVATE` 窗口，面板里放输入框也收不到键盘。
@@ -96,7 +96,7 @@ cargo test        # 99 个单测（模块框架 + 仲裁 + 图标 + 激活 + Age
 ```json
 {
   "theme": "ink",
-  "bar": { "left": [], "right": ["calendar", "weather", "quota", "tray"] },
+  "bar": { "left": [], "right": ["calendar", "weather", "quota", "clipboard"] },
   "window": { "cx": 1280, "cy": 0 },
   "weather": { "lat": 46.75, "lon": 82.98, "place": "塔城" },
   "agents": { "hidden": [], "order": [] },
@@ -126,7 +126,7 @@ cargo test        # 99 个单测（模块框架 + 仲裁 + 图标 + 激活 + Age
 额度**不需要你手写**，也不再看 Magpie：`quota` 模块是一套独立的额度引擎，只列当前上岛的 Agent。
 
 - **Layer 1（免登，默认）**：直读本机原生数据——OpenCode 只读 `%USERPROFILE%\.local\share\opencode\opencode.db`（`session_v2` 聚合今日/本月 Token 与费用）；Antigravity/Gemini 统计 `%USERPROFILE%\.gemini\antigravity` 下会话库与 transcript 的今日对话数 / 活跃轮次 / 本周会话数；Claude Code 优先用 `~/.claude/.credentials.json` 的现有 OAuth 凭证查官方 5h/7d 用量，兜底解析 `~/.claude/projects/**/*.jsonl` 的 usage；Codex 优先用 `~/.codex/auth.json` 查官方用量，兜底解析 `~/.codex/sessions/**/*.jsonl`；Cursor 只读本地会话/配置统计；豆包 / Muse 无额度概念，显示「不计额」。
-- **Layer 2（按需）**：「设置 → 额度」只列本机检测到的已安装 / 已上岛 Agent。填 API Key（`openrouter` / `deepseek` / `siliconflow`）走官方余额接口（成功结果缓存 30 分钟）；Claude Code / Codex / Cursor 可点「连接账号」打开受控官方登录窗，只收割该平台额度接口所需的只读会话并存入 `%APPDATA%\atoll\quota-accounts.json`（随时「断开连接」一键清除，不用 Windows DPAPI、绝不弹系统密钥框）。
+- **Layer 2（按需）**：「设置 → 额度」只列本机检测到的已安装 / 已上岛 Agent。填 API Key（`openrouter` / `deepseek` / `siliconflow` / `moonshot` / `zhipu` / `minimax`）走官方余额接口（成功结果缓存 30 分钟）；账号登录走 `claude` / `chatgpt`（Codex 同账号）/ `cursor` / `trae` / `trae_cn`，点「连接账号」打开受控官方登录窗，只收割该平台额度接口所需的只读会话，存入 `%APPDATA%\atoll\quota-accounts.json`；凭据用 Windows DPAPI 密封（当前用户可解密、不弹系统密钥框，旧明文凭据读取时兼容），随时「断开连接」一键清除。
 
 有官网百分比余额的显示剩余百分比进度条 + 重置时间；只有本地用量或余额金额的显示今日 Token / 费用 / 轮次 / 余额（不硬画假进度条）。
 
@@ -152,7 +152,7 @@ cargo test        # 99 个单测（模块框架 + 仲裁 + 图标 + 激活 + Age
 | headline 每隔 15 秒莫名降级成「Gemini · 空闲」 | 去重把**正在显示的那条**也摘了，第二优先就顶上来 | 去重跳过当前 key；同 key 再来算「事件还在发生」，只刷新不清空（有回归单测） |
 | CDP 截图里文字重影、多出一条横线 | `-ShotW/-ShotH` 走 `Emulation.setDeviceMetricsOverride`，缩放时偶发合成伪影 | 判真伪用**原生尺寸**截图（不带 `-ShotW/-ShotH`）；DOM 尺寸用 `Runtime.evaluate` 量 |
 | 关了岛就找不回来 | 窗口是 `WS_EX_TOOLWINDOW`，任务栏里没有它 | 托盘：左键显示/隐藏，右键菜单「设置…」「退出」；设置页底部也留了退出 |
-| 天气偶发「超过 800ms 没返回，已放弃等待」 | 默认预算是给本地读取用的，网络请求天然会超 | 硬超时改成模块自己声明 `budget()`：天气 7s（ureq 自己 6s 断），其余保持 800ms |
+| 天气偶发「超过 800ms 没返回，已放弃等待」 | 默认预算是给本地读取用的，网络请求天然会超 | 硬超时改成模块自己声明 `budget()`：天气 9s（和风多接口串行 + 兜底），其余保持 800ms |
 | 展开一下、收起一下，岛就一长一短地闪 | 展开态固定 480、安静态按内容算，两个数不一样；收起键还是 `display:none`，两种状态内容宽度也不同 | 全岛只留**一个宽度**：展开只加高；收起键改 `visibility:hidden` 仍占位；变宽立刻、变窄延时 1.2s 且要窄过 16px |
 | 长条上的词条一边滚一边把岛撑宽/缩窄 | 词条按文字长度自适应 + 滚动动画 | 词条槽宽**按条数固定**（96/112/136/150），文字在槽里滚，滚动不参与宽度计算 |
 | 刚启动先闪一下 320 的窄条 | 快照还没到就先画了空长条 | 第一帧 `visibility:hidden`，等 `document.fonts.ready` 量完宽度再露脸 |
@@ -170,7 +170,7 @@ cargo test        # 99 个单测（模块框架 + 仲裁 + 图标 + 激活 + Age
 | 模板块挂了，点「豆包」行的「去处理」却把它标成已处理、从此不再提醒 | 用普通 ack 语义（`app:need_id` 拉黑） | 「我自己」这条的 `need_id` 用 `mod:<模块id>`：前端见到前缀只**跳页不 ack**，模块哪天取到数据了它自己消失——状态别说谎 |
 | 长条最右边那个图标被切掉一半 | `measureBar()` 只数"宽度 > 0"的子元素，可 `spring` 和空的 `seg.left` 宽度是 0、**仍各占一个 gap**，于是少算 20px | 间距按全部子元素个数算（`all.length - 1`），只把 `spring` 的宽度当 0；判据是 `bar.scrollWidth === innerWidth` |
 | 面板页脚那行字被翻页箭头压住 | `.edge` 是全高（`top:0;bottom:0`）热区 | 箭头收到中段（`top:46px;bottom:40px`），页脚右侧留 26px |
-| 额度页电池看着像"满的" | 填充用了 `--t1`（正文近白） | 填充改 `--green`，黄/红仍按 ≤20% / ≤10% 换，长度照 pct || 改名之后长条变成一个空黑胶囊、`Atoll.shell` 未定义、`listen` 报权限被拒 | Tauri v2 的 core 权限按**窗口 label** 白名单发放，`capabilities/default.json` 里还写着旧 label `island` | 窗口 label 改成 `atoll` 后，`"windows"` 必须跟着写成 `["atoll","search"]`——**以后每加一个窗口，都要把它的 label 写进这里**，否则那个窗口的 `listen`/`set_size`/`show` 全废 |
+| 额度页电池看着像"满的" | 填充用了 `--t1`（正文近白） | 填充改 `--green`，黄/红仍按 ≤20% / ≤10% 换，长度照 pct || 改名之后长条变成一个空黑胶囊、`Atoll.shell` 未定义、`listen` 报权限被拒 | Tauri v2 的 core 权限按**窗口 label** 白名单发放，`capabilities/default.json` 里还写着旧 label `island` | 窗口 label 改成 `atoll` 后，`"windows"` 必须跟着写成白名单（当前 8 个 label：`atoll / search / prefs / clip / stash / clipbar / clippin / onboarding`）——**以后每加一个窗口，都要把它的 label 写进这里**，否则那个窗口的 `listen`/`set_size`/`show` 全废 |
 | 前端整片 JS 挂了但控制台只报一句 `Atoll.style is undefined` | 批量改名把**DOM 引用**也替换了：`island.style` / `island.dataset` 被换成 `Atoll.style` / `Atoll.dataset`（`Atoll` 是命名空间对象，不是元素） | 只有 `window.Island` → `window.Atoll` 该改；`const island = I.el("atoll")` 这类变量名保持 `island`，`island.style/island.dataset` 一律不动 |
 | 搜 `README` 前 80 条全是缓存里的小文件 | 索引是全盘的，WebView2 / Chromium 的 profile 目录里成片放着同名 `README`、`LICENSE`，且它们的 mtime 比你的文档新 | 搜索时按 `HIT_NOISE` 硬过滤（`ebwebview`、`webcache`、`node_modules`、`.git`、`Program Files`、`AppData`、`WinSxS`、回收站…），过滤后按路径深浅优先——`C:\WorkXingYao\Atoll\README.md` 立刻排第一 |
 | 搜索窗在、但打不开第二次 / 每次开都闪一下 | 关窗用 `close()` 会把 webview 销毁，重建要重新加载页面 | `close` 只 `hide()`，下次 `show()+set_focus()`；要换词就发 `atoll://search-fill` 事件，不重建窗口 |
@@ -250,19 +250,19 @@ cd C:\WorkXingYao\Atoll
 一次拍完 8 页 × 2 主题（先量高度再按主题各来一遍）：
 
 ```powershell
-pwsh -File C:\WorkXingYao\Atoll\tools\shots-all.ps1
+pwsh -File .\tools\shots-all.ps1
 ```
 
 ### 纯界面预览（不启动 Tauri）
 
-`ui/preview.html?theme=ink&page=prefs`：用一份假桥喂固定快照，跑的是同一套 css/js。
+`dev/preview/preview.html?theme=ink&page=prefs`：用一份假桥喂固定快照，跑的是同一套 css/js（预览假数据在 `dev/preview/`，不随 `frontendDist=../ui` 打包）。
 无头 Edge 出图：
 
 ```powershell
 & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --disable-gpu `
   --user-data-dir=C:\WorkXingYao\Atoll\_edgeprofile --force-device-scale-factor=1 --window-size=480,470 `
   --virtual-time-budget=4000 --screenshot=C:\WorkXingYao\Atoll\shot.png `
-  "file:///C:/WorkXingYao/Atoll/ui/preview.html?theme=porcelain&page=prefs"
+  "file:///C:/WorkXingYao/Atoll/dev/preview/preview.html?theme=porcelain&page=prefs"
 ```
 
 故障注入（验降级用）：
@@ -277,7 +277,7 @@ $env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片
 1. ~~`icon_source`：抽应用自身 logo~~ —— 已完成（进程定位 + 商店包兜底 + 按源文件 mtime 缓存）。
 2. ~~headline 点开跳到对应应用窗口~~ —— 已完成（`focus_app`，面板 Agent 行同样生效）。
 3. ~~托盘图标 + 退出入口~~ —— 已完成（托盘左键显示/隐藏、右键菜单「设置…」「退出」；设置页底部也有退出）。
-4. ~~`fetch` 的 800ms 硬超时~~ —— 已完成（`Module::budget()`，默认 800ms，天气 7s；超时立刻降级，不等它）。
+4. ~~`fetch` 的 800ms 硬超时~~ —— 已完成（`Module::budget()`，默认 800ms，天气 9s；超时立刻降级，不等它）。
 5. ~~天气坐标的界面入口~~ —— 已完成（设置页「天气地点」8 个候选，点了立刻换坐标并刷新；精确坐标仍可改 `config.json`）。
 6. Agent 的**任务级**信号还没接：现在只有进程/窗口（真的），「等你确认 / 正在跑任务」要各家 CLI 自己的钩子。仲裁器已经就位，喂候选即可。
 7. 命中区还差一条：面板内 Agent 行的「跳到窗口」在应用没开窗口时只写日志（比如 Gemini 只跑了启动器），要不要顺带拉起应用还没定。
@@ -312,7 +312,7 @@ $env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片
 - **Release 部署**：`#![cfg_attr(not(any(debug_assertions, feature="console")), windows_subsystem="windows")]`，双击 exe 不弹 CMD 黑窗；调试日志只在 `ATOLL_DEBUG=1` 时写。
 - **任务栏零图标**：`skipTaskbar: true` + `WS_EX_TOOLWINDOW`；设置窗打开时才在任务栏出现，关闭 hide 后立刻恢复无图标。
 - **单实例**：`Global\AtollSingleInstance` 互斥锁（无权限回退 `Local\`），重复启动立刻退出。
-- **一键部署**：`pwsh -File tools\deploy-local.ps1`（编译 Release → 停旧进程 → 开始菜单快捷方式指向 `target\release\atoll.exe` → 启动）。
+- **一键部署**：`pwsh -File tools\deploy-local.ps1`（备份旧产物 → 停旧进程 → 编译 Release → 开始菜单快捷方式指向 `target\release\atoll.exe` → 启动；编译失败自动回滚旧 exe 并重启旧版本）。
 
 ### 4. 设置页重做（独立窗口）
 
@@ -328,7 +328,7 @@ $env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片
 - 翻译与热键：截图/搜索热键（保存即重新注册）、翻译通道（Magpie 网关 / OpenCode Zen）、网关地址与路由组、Zen key/模型、译文语言。
 
 > 和风凭据里 `kid` 已带默认值 `TCWHB4R3N5`；`sub`（项目 ID）与 `API Host` 文档里标了「待确认」，设置页留空让用户填，不编造。
-> 设置页开发预览：`ui/preview-prefs.html?theme=ink&page=weather`（`page=` 7 组任意切，`lang=en` 看英文）。
+> 设置页开发预览：`dev/preview/preview-prefs.html?theme=ink&page=weather`（`page=` 7 组任意切，`lang=en` 看英文）。
 
 ### 5. 和风天气（Ed25519 JWT）+ Open-Meteo 兜底
 
@@ -354,24 +354,33 @@ $env:ATOLL_FAULT='weather-hard'   # 一次都不成功      → 验"降级卡片
 ### 8. 构建与验收
 
 ```powershell
-cargo test --manifest-path src-tauri\Cargo.toml          # 单测（含窗口吸附/配置/和风 JWT/信号/重采样）
-pwsh -File tools\deploy-local.ps1                        # Release 编译 + 部署 + 启动
+# 后端（src-tauri/）
+cargo test --manifest-path src-tauri\Cargo.toml          # 单测（含窗口吸附/配置/和风 JWT/信号/重采样/桥接鉴权/验签）
+cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings
+
+# 前端（仓库根，零外部依赖，Node 18+）
+npm test                                                 # node --test "ui/tests/**/*.test.js"
+npm run lint                                             # node ui/tests/static-check.mjs
+
+pwsh -File tools\deploy-local.ps1                        # Release 编译 + 部署 + 启动（编译失败自动回滚旧版本）
 pwsh -File tools\deploy-local.ps1 -DebugPort             # 带 9222 调试口启动，配合 tools\shots-all.ps1
 ```
 
-- 前端预览（不启动 Tauri）：`ui/preview.html?theme=ink&page=weather&edge=left|right`、`ui/preview-prefs.html?theme=ink&page=appearance`。
+CI（`.github/workflows/ci.yml`，windows-latest）依次跑：clippy `-D warnings` → cargo test → 前端 node:test → 静态检查。
+
+- 前端预览（不启动 Tauri）：`dev/preview/preview.html?theme=ink&page=weather&edge=left|right`、`dev/preview/preview-prefs.html?theme=ink&page=appearance`。
 - 实机验证清单：任务栏 0 图标、无 CMD 黑窗、重复启动被单实例拦下、日志正常、设置窗可开可关、三边停靠与悬停展开/离开自动合上。
 
 ## V3.1 整改（2026-12-22）
 
-本轮按《Atoll-V3.1整改任务书-给执行端.md》完成阶段一/二/三代码，`cargo test --offline` 110 passed / 0 failed / 2 ignored，`cargo clippy --offline --all-targets -- -D warnings` 通过。
+本轮按《Atoll-V3.1整改任务书-给执行端.md》完成阶段一/二/三代码；当前本机验收：`cargo test --offline` 168 passed / 0 failed / 2 ignored，`cargo clippy --offline --all-targets -- -D warnings` 零告警，前端 21 用例全过、静态检查通过（1 个行数软警告）。
 
 - **贴边拖拽与统一高度**：`drag_atoll` / `snap_atoll` / `set_atoll_size` 支持临时边/锚点，拖过屏边可换边吸附；展开面板高度取所有启用模块的自然高度最大值，切页不再跳高度。
-- **Agent 与桥接**：新增本地桥接 `POST http://127.0.0.1:17850/signal`（`/hook` 等价）与 `GET /health`，支持 `thinking/think/planning→run`、`wait_approval/ask→wait`、`done/finish→idle`、`started_at` / `duration_ms` 耗时展示；协议与 Claude Code / OpenCode / Cursor / Codex / Antigravity 接入示例见 `docs/AGENT_BRIDGE.md`，命令行工具 `tools/atoll-signal.ps1`。Agent 列表补充 Claude Code / Cursor / Codex，图标使用应用自身高清 logo（JUMBO + Lanczos3 缓存）。
+- **Agent 与桥接**：本地桥接 `POST http://127.0.0.1:17850/signal`（`/hook` 等价）与匿名 `GET /health`。**v3 起强制 token 鉴权**：启动生成 256bit token 落 `%APPDATA%\atoll\bridge.json`，写路由须带 `Authorization: Bearer <token>` / `X-Atoll-Token: <token>` / `?token=<token>`；除 health 外鉴权失败回 401，不下发任何 CORS 头。状态归一到 `thinking / run / wait_input / wait_approval / err / done / idle / compacting`（兼容 think/planning、running/busy/tool、waiting/need/ask、failed/fail、finish/finished 等别名），支持 `started_at` / `duration_ms` 耗时展示。协议与 Claude Code / OpenCode / Cursor / Codex / Antigravity 接入示例见 `docs/AGENT_BRIDGE.md`，文件通道协议见 `docs/SIGNAL_PROTOCOL.md`，命令行工具 `tools/atoll-signal.ps1`。Agent 列表补充 Claude Code / Cursor / Codex，图标使用应用自身高清 logo（JUMBO + Lanczos3 缓存）。
 - **额度**：同名多账号折叠（主行取最紧 pct，`accounts[]` + `accounts_count`），`quota-history.json` 采样，面板显示每日消耗速度与预计剩余天数；≤30 天时进度条呼吸提醒。
 - **中转站**：面板分「最近 / 常驻」两栏；条目支持纯文本粘贴（只写文本，不带富文本）；文件条目带拖出把手，可通过 Tauri asset 协议拖到资源管理器（拖出行为待在真机 Explorer 目测复核）。
 - **截图**：选区松手后，选区下方（放不下则上方）浮出工具条：复制 / 本地 OCR 提字 / 翻译 / 置顶贴图 / 保存到 `图片\Atoll` / 关闭；贴图窗口可拖动、双击或 ✕ 关闭。
 - **时钟与天气**：新增离线农历与二十四节气（Meeus 太阳黄经算法，不依赖网络），面板显示农历 / 生肖 / 节气倒计时；新增倒计时与 25/5 番茄钟，收起态长条显示剩余时间与细进度条。天气新增和风 `/v7/minutely/5m` 分钟级降水解析（`nowcast`）与顶栏最高级预警提示。**和风 401 已定位并打通**：JWT payload 缺少官方必填的 `iss`（开发者 ID，Q 开头）；已在 `QWeatherCfg.developer_id`、设置页与 JWT 签发逻辑中补齐，真机请求返回 `HTTP 200` + `"code":"200"`，App 实时数据源切回和风（官方预警 / AQI / 分钟级降水均生效）。
-- **产品化**：首次启动引导窗（扫描 Coding Agent、22 个城市、停靠边、开机自启）；设置→关于新增更新源 manifest URL、检查更新 / 一键更新；`tools/build-installer.ps1` 用 Tauri CLI 产出 NSIS/MSI 与 sha256 更新清单；`tools/perf-patrol.ps1` 采样常驻内存/空闲 CPU/句柄/线程并写 `perf-baseline.jsonl` 与汇总。
+- **产品化**：首次启动引导窗（扫描 Coding Agent、22 个城市、停靠边、开机自启）；设置→关于新增更新源 manifest URL、检查更新 / 一键更新；更新清单带 Ed25519 签名（五字段字母序规范化载荷，签发与验签共用同一规范化逻辑，公钥经编译期 `ATOLL_RELEASE_PUBLIC_KEY` 注入，`examples/sign_manifest.rs` 生成密钥/签名，签名时强制要求 `ATOLL_SIGNING_KEY`），下载包再校验 SHA-256；`tools/build-installer.ps1` 用 Tauri CLI 产出 NSIS/MSI 并自动生成签名更新清单（正式打包须传 `-DownloadBaseUrl` 并设好 `ATOLL_RELEASE_PUBLIC_KEY` / `ATOLL_SIGNING_KEY`，或加 `-AllowUnsignedLocal` 只打本地测试包）；`tools/perf-patrol.ps1` 采样常驻内存/空闲 CPU/句柄/线程并写 `perf-baseline.jsonl` 与汇总。
 
 已知限制（诚实记录）：24h 连续性能巡检需用 `perf-patrol.ps1 -Hours 24` 跑满一天；安装包需本机具备 Tauri CLI 与 NSIS/WiX 工具链后运行 `build-installer.ps1` 生成；更新下载/安装仅做了单测，未用真实下载地址端到端执行。

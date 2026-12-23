@@ -42,6 +42,17 @@ fn store() -> &'static Mutex<Accounts> {
     S.get_or_init(|| Mutex::new(load()))
 }
 
+/// 读回一条凭据：DPAPI 密文解密；旧明文兼容返回；解密失败返回 None（丢弃该条，不 panic）。
+fn open_secret(stored: &str, provider: &str, kind: &str) -> Option<String> {
+    match crate::engine::secret::open(stored) {
+        Ok(plain) => Some(plain),
+        Err(e) => {
+            eprintln!("[atoll] {provider} {kind} 凭据解密失败，已跳过：{e}");
+            None
+        }
+    }
+}
+
 fn load() -> Accounts {
     let path = crate::engine::paths::quota_accounts_file();
     let mut acc = Accounts::default();
@@ -50,7 +61,9 @@ fn load() -> Accounts {
             if let Some(keys) = v.get("keys").and_then(|x| x.as_object()) {
                 for (p, val) in keys {
                     if let Some(s) = val.as_str() {
-                        acc.keys.insert(p.clone(), s.to_string());
+                        if let Some(plain) = open_secret(s, p, "API Key") {
+                            acc.keys.insert(p.clone(), plain);
+                        }
                     }
                 }
             }
@@ -61,13 +74,20 @@ fn load() -> Accounts {
                         .and_then(|x| x.as_str())
                         .unwrap_or_default();
                     if !cookies.is_empty() {
-                        acc.login.insert(p.clone(), cookies.to_string());
+                        if let Some(plain) = open_secret(cookies, p, "登录 cookie") {
+                            acc.login.insert(p.clone(), plain);
+                        }
                     }
                 }
             }
         }
     }
     acc
+}
+
+/// 封一条凭据：DPAPI 加密；加密失败则回退明文（避免凭据丢失，下次保存再试）。
+fn seal_secret(plain: &str) -> String {
+    crate::engine::secret::seal(plain).unwrap_or_else(|_| plain.to_string())
 }
 
 fn persist(acc: &Accounts) {
@@ -78,11 +98,11 @@ fn persist(acc: &Accounts) {
     let login: Value = Value::Object(
         acc.login
             .iter()
-            .map(|(p, c)| (p.clone(), json!({ "cookies": c })))
+            .map(|(p, c)| (p.clone(), json!({ "cookies": seal_secret(c) })))
             .collect::<Map<String, Value>>(),
     );
     let out = json!({ "keys": Value::Object(
-        acc.keys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect::<Map<String, Value>>()
+        acc.keys.iter().map(|(k, v)| (k.clone(), Value::String(seal_secret(v)))).collect::<Map<String, Value>>()
     ), "login": login });
     let _ = std::fs::write(&path, out.to_string());
 }

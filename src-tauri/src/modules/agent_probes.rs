@@ -126,6 +126,7 @@ fn read_tail(p: &Path, max_bytes: u64) -> Option<String> {
 // ── 1. OpenCode（多会话 + 工具态）─────────────────────────────────────────────
 
 type OcKey = (FileSig, FileSig, FileSig);
+type OcCache = Mutex<Option<(OcKey, Vec<OcSessionRow>)>>;
 
 #[derive(Clone, Debug)]
 struct OcSessionRow {
@@ -157,7 +158,7 @@ pub fn opencode_sessions() -> Vec<ProbeSession> {
         file_sig(&db.with_file_name("opencode.db-wal")),
         file_sig(&db.with_file_name("opencode.db-shm")),
     );
-    static CACHE: OnceLock<Mutex<Option<(OcKey, Vec<OcSessionRow>)>>> = OnceLock::new();
+    static CACHE: OnceLock<OcCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     let mut rows_opt = None;
     if let Ok(g) = cache.lock() {
@@ -622,7 +623,7 @@ pub fn claude_code_sessions_in(root: &Path, now_ms: i64) -> Vec<ProbeSession> {
             }
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|(_, mtime)| std::cmp::Reverse(*mtime));
     let mut out = Vec::new();
     for (idx, (fp, _)) in files.into_iter().take(3).enumerate() {
         let key = format!("claude:{}", fp.display());
@@ -707,7 +708,7 @@ pub fn codex_sessions_in(root: &Path, now_ms: i64) -> Vec<ProbeSession> {
     }
     let mut files = Vec::new();
     collect_recent_jsonl(&dir, 4, &mut files);
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|(_, mtime)| std::cmp::Reverse(*mtime));
 
     let mut out = Vec::new();
     for (idx, (fp, _)) in files.into_iter().take(2).enumerate() {
@@ -789,7 +790,7 @@ pub fn gemini_cli_sessions() -> Vec<ProbeSession> {
             }
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|(_, mtime)| std::cmp::Reverse(*mtime));
     let Some((fp, _)) = files.into_iter().next() else {
         return Vec::new();
     };

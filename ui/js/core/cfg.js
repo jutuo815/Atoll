@@ -12,7 +12,7 @@
 (function (I) {
   const DEFAULTS = {
     theme: null,
-    bar: { left: [], right: ["calendar", "weather", "quota", "tray"] },
+    bar: { left: [], right: ["calendar", "weather", "quota", "clipboard"] },
     window: { edge: "top", anchor: 0.5, monitor: null, cx: null, cy: null },
     weather: {
       lat: 46.75,
@@ -82,19 +82,30 @@
     return cfg || (cfg = clone(DEFAULTS));
   }
 
-  /** 深合并 patch 后落盘；apply=true 时后端同时应用模块开关。
+  /** 深合并 patch 后落盘（后端 save_config 会同时应用模块开关/热键等）。
+   *  串行排队，且基于上一份成功提交的 cfg 合并：快速连续改多处时既不互相丢字段，也不乱序覆盖后端。
+   *  保存失败不改本地 cfg 并向上抛错，由设置页统一提示「没改成」，绝不静默假报成功。
    *  日志只记改了哪些键名：patch 里可能带 zen_key，不能把整份值写进调试日志。 */
-  async function save(patch, apply) {
-    cfg = merge(get(), patch || {});
-    try {
-      await I.invoke("save_config", { next: cfg });
-      const keys = Object.keys(patch || {}).join(",") || "(无)";
-      I.log(`配置已保存 keys=${keys}${apply === false ? "（不动模块开关）" : ""}`);
-    } catch (e) {
-      I.log(`保存配置失败：${e}`);
-    }
-    fire();
-    return cfg;
+  let saveQueue = Promise.resolve();
+  function save(patch, apply) {
+    void apply; // 后端统一按 cfg.modules 应用开关，此处保留形参兼容旧调用
+    const keys = Object.keys(patch || {}).join(",") || "(无)";
+    const run = saveQueue.then(async () => {
+      const next = merge(get(), patch || {});
+      try {
+        await I.invoke("save_config", { next });
+      } catch (e) {
+        I.log(`保存配置失败：${e}`);
+        throw e;
+      }
+      cfg = next;
+      I.log(`配置已保存 keys=${keys}`);
+      fire();
+      return cfg;
+    });
+    // 链本身吞掉 rejection 继续跑后续排队任务；返回给调用方的 promise 仍保留失败 rejection
+    saveQueue = run.catch(() => {});
+    return run;
   }
 
   I.cfg = {

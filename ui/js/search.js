@@ -24,14 +24,8 @@
   let loading = false;
   let flashTimer = 0;
 
-  const esc = (s) =>
-    String(s ?? "").replace(/[&<>"']/g, (c) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    })[c]);
+  /* 共享小工具：转义口径统一走 shared/util.js */
+  const esc = (s) => window.AtollUtil.esc(s);
 
   /** 命中段加粗：只标第一处，标多了反而花 */
   function mark(name, q) {
@@ -50,14 +44,7 @@
   }
 
   function ago(ms) {
-    if (!ms) return "";
-    const d = Date.now() - ms;
-    if (d < 60e3) return "刚刚";
-    if (d < 3600e3) return `${Math.floor(d / 60e3)} 分钟前`;
-    if (d < 86400e3) return `${Math.floor(d / 3600e3)} 小时前`;
-    if (d < 30 * 86400e3) return `${Math.floor(d / 86400e3)} 天前`;
-    const t = new Date(ms);
-    return `${t.getFullYear()}/${t.getMonth() + 1}/${t.getDate()}`;
+    return window.AtollUtil.relTime(ms);
   }
 
   /** 徽章里放扩展名；没有扩展名的（README、Makefile 这类）放一个小文件图形 */

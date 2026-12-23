@@ -6,7 +6,14 @@
   --ob-t2: #a7b0bd;
   --ob-t3: #7c8694;
   --ob-accent: #5aa0ff;
+  --ob-accent-hover: #74b0ff;
   --ob-ok: #4fd18b;
+  --ob-num: #9dc8ff;
+  --ob-num2: #bfdcff;
+  --ob-ok-soft: #9af0c2;
+  --ob-err: #ff9d9d;
+  --ob-on-accent: #07121f;
+  --ob-option-bg: #1c1f25;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
@@ -23,7 +30,7 @@ body { font: 13.5px/1.5 "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFan
 #obLater:hover { color: var(--ob-t1); background: rgba(255, 255, 255, 0.07); }
 .ob-body { flex: 1 1 auto; overflow-y: auto; padding: 4px 20px 8px; display: flex; flex-direction: column; gap: 11px; }
 .ob-step { display: flex; gap: 12px; padding: 14px; border-radius: 14px; background: var(--ob-card); border: 1px solid var(--ob-line); }
-.ob-no { flex: none; width: 24px; height: 24px; border-radius: 50%; background: rgba(90, 160, 255, 0.18); color: #9dc8ff;
+.ob-no { flex: none; width: 24px; height: 24px; border-radius: 50%; background: rgba(90, 160, 255, 0.18); color: var(--ob-num);
          font-size: 12px; font-weight: 650; display: flex; align-items: center; justify-content: center; }
 .ob-main { flex: 1 1 auto; min-width: 0; }
 .ob-main h3 { margin: 1px 0 3px; font-size: 14px; font-weight: 600; }
@@ -33,16 +40,16 @@ body { font: 13.5px/1.5 "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFan
 .ob-ag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 5px; border-radius: 99px;
          background: rgba(255, 255, 255, 0.06); border: 1px solid transparent; font-size: 12px; }
 .ob-ag i { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
-           font-style: normal; font-size: 10px; font-weight: 650; background: rgba(90, 160, 255, 0.25); color: #bfdcff; }
+           font-style: normal; font-size: 10px; font-weight: 650; background: rgba(90, 160, 255, 0.25); color: var(--ob-num2); }
 .ob-ag.found { border-color: rgba(79, 209, 139, 0.35); }
-.ob-ag.found i { background: rgba(79, 209, 139, 0.22); color: #9af0c2; }
+.ob-ag.found i { background: rgba(79, 209, 139, 0.22); color: var(--ob-ok-soft); }
 .ob-ag em { font-style: normal; font-size: 10.5px; color: var(--ob-t3); }
 .ob-ag.miss { opacity: 0.45; }
 .ob-row { display: flex; align-items: center; gap: 10px; }
 select { appearance: none; height: 34px; padding: 0 30px 0 11px; border-radius: 10px; border: 1px solid var(--ob-line);
          background: rgba(255, 255, 255, 0.06) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a7b0bd' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 11px center;
          color: var(--ob-t1); font: inherit; font-size: 13px; outline: 0; min-width: 200px; }
-select option { background: #1c1f25; color: #f2f5f9; }
+select option { background: var(--ob-option-bg); color: var(--ob-t1); }
 .ob-msg { font-size: 11.5px; color: var(--ob-t3); }
 .ob-edges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .ob-edge { appearance: none; border: 1px solid var(--ob-line); background: rgba(255, 255, 255, 0.03); color: var(--ob-t1);
@@ -59,8 +66,8 @@ select option { background: #1c1f25; color: #f2f5f9; }
 .ob-check { display: inline-flex; align-items: center; gap: 7px; margin-top: 10px; font-size: 12.5px; color: var(--ob-t2); cursor: pointer; }
 .ob-check input { width: 15px; height: 15px; accent-color: var(--ob-accent); }
 .ob-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 12px 20px 16px; }
-.ob-err { flex: 1 1 auto; color: #ff9d9d; font-size: 12px; }
-.ob-primary { appearance: none; border: 0; border-radius: 10px; padding: 9px 20px; background: var(--ob-accent); color: #07121f;
+.ob-err { flex: 1 1 auto; color: var(--ob-err); font-size: 12px; }
+.ob-primary { appearance: none; border: 0; border-radius: 10px; padding: 9px 20px; background: var(--ob-accent); color: var(--ob-on-accent);
               font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
-.ob-primary:hover { background: #74b0ff; }
+.ob-primary:hover { background: var(--ob-accent-hover); }
 .ob-primary:disabled { opacity: 0.55; cursor: default; }

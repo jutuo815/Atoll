@@ -199,7 +199,7 @@
           try {
             const msg = await I.invoke("clip_to_stash", { name: t.dataset.shotStash });
             toast(`${msg} · 按 Alt+V 查看`);
-            I.store.refresh("tray");
+            I.store.refresh("clipboard");
           } catch (e) {
             toast(`没存进去：${e}`);
           } finally {

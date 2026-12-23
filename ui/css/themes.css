@@ -49,6 +49,18 @@
   --wx-blue: #5aa9f8;
   --wx-blue-deep: #2f8cf0;
   --wx-snow: #7fd3f7;
+  --wx-orange: #ea7317;
+
+  /* 深底（深蓝/深雪/橙色徽章）上的文字，两主题都用白 */
+  --on-deep: #ffffff;
+  /* color-mix 压暗用的中性黑（不是文字色，不参与灰阶） */
+  --mix-dark: #000000;
+
+  /* 预警等级色（映射到语义 token） */
+  --lv-blue: var(--wx-blue);
+  --lv-yellow: var(--st-wait);
+  --lv-orange: var(--wx-orange);
+  --lv-red: var(--st-err);
 
   /* 兼容别名（映射到 V2，不再新增使用） */
   --ink: var(--shell-bg);
@@ -106,6 +118,15 @@
   --wx-blue: #1f7ae0;
   --wx-blue-deep: #1460bd;
   --wx-snow: #2b9fd4;
+  --wx-orange: #c2570d;
+
+  --on-deep: #ffffff;
+  --mix-dark: #000000;
+
+  --lv-blue: var(--wx-blue);
+  --lv-yellow: var(--st-wait);
+  --lv-orange: var(--wx-orange);
+  --lv-red: var(--st-err);
 
   /* 兼容别名 */
   --ink: var(--shell-bg);

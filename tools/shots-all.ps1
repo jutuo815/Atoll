@@ -1,4 +1,4 @@
-# 双主题全量截图：先把 7 个面板模块逐个展开量出高度，再按 ink / porcelain 各拍一遍。
+﻿# 双主题全量截图：先把 7 个面板模块逐个展开量出高度，再按 ink / porcelain 各拍一遍。
 #
 # 两处和以前不一样：
 #   · 设置页已经从面板里搬走（托盘右键 → 独立窗口），所以 $pages 里没有 prefs 了；
@@ -6,9 +6,10 @@
 #     不是内部函数——这样才能顺便验证「设置窗改完岛跟着变」这条链路。
 #
 # 用法：pwsh -File tools\shots-all.ps1   （要求 atoll.exe 已带 --remote-debugging-port=9222 启动）
-$root = "C:\WorkXingYao\Atoll"
+# 路径按脚本所在位置相对解析，仓库挪目录后不用改脚本。
+$root = Split-Path -Parent $PSScriptRoot
 $cdp = Join-Path $root "tools\cdp.ps1"
-$pages = @("calendar", "agents", "quota", "weather", "search", "tray", "clip")
+$pages = @("calendar", "agents", "quota", "weather", "search", "clipboard", "clip")
 
 function Cdp($expr) { & $cdp -Page main -Expr $expr 2>&1 | Select-Object -Last 1 }
 function CdpAwait($expr) { & $cdp -Page main -Await -Expr $expr 2>&1 | Select-Object -Last 1 }

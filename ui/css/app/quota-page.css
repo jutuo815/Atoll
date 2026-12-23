@@ -1,0 +1,193 @@
+/* app.css 拆分产物 · quota-page.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
+/* ── 额度页：Linear 风格纤细圆角进度条 ─────────────────── */
+.q-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+}
+
+.q-name {
+  flex: none;
+  width: 86px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--t1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qbar {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 56px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t3) 24%, transparent);
+  overflow: hidden;
+}
+
+.qbar i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t1) 82%, transparent);
+  transition: width 420ms var(--ease);
+}
+
+.qbar.warn i {
+  background: var(--st-wait);
+}
+
+.qbar.bad i {
+  background: var(--st-err);
+  animation: batpulse 1.4s ease-in-out infinite;
+}
+
+.qbar.off i {
+  background: var(--t3);
+  opacity: 0.55;
+}
+
+.pct {
+  flex: none;
+  width: 38px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--t1);
+}
+
+.pct.warn {
+  color: var(--st-wait);
+}
+
+.pct.bad {
+  color: var(--st-err);
+}
+
+.pct.off {
+  color: var(--t3);
+}
+
+.q-note {
+  flex: 0 1 auto;
+  max-width: 46%;
+  font-size: 11.5px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 多账号折叠展开 */
+.q-fold > summary {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  cursor: pointer;
+}
+
+.q-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.q-fold > summary .q-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.q-count {
+  flex: none;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--t3);
+  background: color-mix(in srgb, var(--t3) 16%, transparent);
+}
+
+.q-fold[open] .q-count {
+  color: var(--t2);
+}
+
+.q-trend {
+  padding: 0 0 4px 96px;
+  font-size: 10.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.q-trend.urgent {
+  color: var(--st-wait);
+}
+
+.q-subs {
+  margin: 2px 0 6px 6px;
+  padding-left: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--t3) 22%, transparent);
+}
+
+.q-acc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+}
+
+.q-acc-id {
+  flex: none;
+  width: 76px;
+  font-size: 11px;
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-acc .qbar {
+  height: 4px;
+}
+
+.q-acc .pct {
+  width: 34px;
+  font-size: 11px;
+}
+
+.q-acc .q-note {
+  max-width: 40%;
+  font-size: 10.5px;
+}
+
+/* 临近阈值：顶栏钱包图标轻脉冲 */
+.bi-ico.pulse svg {
+  animation: wallet-pulse 1.7s ease-in-out infinite;
+}
+
+@keyframes wallet-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 0.68;
+  }
+}
+
+@keyframes batpulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+

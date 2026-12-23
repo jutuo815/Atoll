@@ -7,15 +7,18 @@
 //   · 向下兼容未传 session_id 的旧协议（自动落入 "default"）。
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Mutex, OnceLock, RwLock};
+
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TTL_SECS: u64 = 300;
 pub const MAX_HISTORY: usize = 10;
 
 /// 单条会话的实时状态快照
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub app: String,
     pub session_id: String,
@@ -61,7 +64,7 @@ impl SessionRecord {
 }
 
 /// 最近完成 / 报错历史记录
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub app: String,
     pub project: Option<String>,
@@ -93,15 +96,89 @@ struct InnerStore {
     seq: u64,
 }
 
+/// 落盘 DTO：会话 + 完成历史 + 序号。审批通道（SyncSender）不可序列化，仅留内存。
+#[derive(Default, Serialize, Deserialize)]
+struct Persisted {
+    sessions: Vec<SessionRecord>,
+    history: Vec<HistoryItem>,
+    seq: u64,
+}
+
+fn override_lock() -> &'static Mutex<Option<PathBuf>> {
+    static O: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    O.get_or_init(|| Mutex::new(None))
+}
+
+/// 持久化文件路径：`%APPDATA%\atoll\agent_store.json`。测试可经 `set_store_path` 注入临时目录。
+fn store_path() -> PathBuf {
+    if let Ok(g) = override_lock().lock() {
+        if let Some(p) = g.as_ref() {
+            return p.clone();
+        }
+    }
+    crate::engine::paths::data_dir().join("agent_store.json")
+}
+
+#[cfg(test)]
+fn set_store_path(path: Option<&Path>) {
+    if let Ok(mut g) = override_lock().lock() {
+        *g = path.map(|p| p.to_path_buf());
+    }
+}
+
+fn load_from(path: &Path) -> Persisted {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Persisted::default();
+    };
+    match serde_json::from_str::<Persisted>(&text) {
+        Ok(p) => p,
+        Err(_) => {
+            // 损坏的快照不阻塞启动：挪到 .broken 留痕，按空库重启。
+            let broken = path.with_extension("json.broken");
+            let _ = fs::rename(path, &broken);
+            Persisted::default()
+        }
+    }
+}
+
+fn persist_to(path: &Path, g: &InnerStore) -> Result<(), String> {
+    let persisted = Persisted {
+        sessions: g.sessions.values().cloned().collect(),
+        history: g.history.iter().cloned().collect(),
+        seq: g.seq,
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let text = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(|e| format!("写入快照失败：{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("落盘快照失败：{e}"))?;
+    Ok(())
+}
+
 fn store_lock() -> &'static RwLock<InnerStore> {
     static STORE: OnceLock<RwLock<InnerStore>> = OnceLock::new();
-    STORE.get_or_init(|| RwLock::new(InnerStore::default()))
+    STORE.get_or_init(|| {
+        let p = load_from(&store_path());
+        let sessions = p
+            .sessions
+            .into_iter()
+            .map(|r| ((r.app.clone(), r.session_id.clone()), r))
+            .collect();
+        RwLock::new(InnerStore {
+            sessions,
+            history: VecDeque::from(p.history),
+            seq: p.seq,
+        })
+    })
 }
 
 fn approvals_lock() -> &'static Mutex<HashMap<String, PendingApproval>> {
     static MAP: OnceLock<Mutex<HashMap<String, PendingApproval>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
+
 
 /// 从工作目录提取简短项目名（末级目录名）
 pub fn project_from_cwd(cwd: &str) -> Option<String> {
@@ -321,6 +398,7 @@ pub fn upsert_session(mut rec: SessionRecord) {
     }
 
     g.sessions.insert(key, rec);
+    let _ = persist_to(&store_path(), &g);
 }
 
 /// 结束并移除某条会话（SessionEnd）
@@ -335,6 +413,7 @@ pub fn end_session(app: &str, session_id: &str) {
         Err(e) => e.into_inner(),
     };
     g.sessions.remove(&(app.to_string(), sid.to_string()));
+    let _ = persist_to(&store_path(), &g);
 }
 
 /// 调整某会话的子 Agent 并发数（SubagentStart +1 / SubagentStop -1）
@@ -354,6 +433,7 @@ pub fn bump_subagent(app: &str, session_id: &str, delta: i32) {
         rec.subagent_count = next;
         rec.updated_at = crate::engine::clock::unix_ms();
     }
+    let _ = persist_to(&store_path(), &g);
 }
 
 /// 登记一个挂起的岛内审批请求，返回 `(approval_id, Receiver<ApprovalDecision>)`
@@ -382,11 +462,7 @@ pub fn register_approval(
     };
 
     let danger = is_dangerous_command(tool_name, tool_preview);
-    let text = if tool_preview.is_empty() {
-        format!("等你审批 · {tool_name}")
-    } else {
-        format!("等你审批 · {tool_name}")
-    };
+    let text = format!("等你审批 · {tool_name}");
 
     let (tx, rx) = mpsc::sync_channel(1);
     {
@@ -483,6 +559,7 @@ pub fn resolve_approval(approval_id: &str, decision: ApprovalDecision) -> Result
             rec.updated_at = crate::engine::clock::unix_ms();
         }
     }
+    let _ = persist_to(&store_path(), &g);
 
     let label = match decision {
         ApprovalDecision::Allow => "已允许",
@@ -513,6 +590,7 @@ pub fn cancel_approval(approval_id: &str) {
                 rec.text = "已交还终端确认".into();
             }
         }
+        let _ = persist_to(&store_path(), &g);
     }
 }
 
@@ -524,7 +602,7 @@ pub fn snapshot_sessions(now_ms: i64) -> Vec<SessionRecord> {
     };
     g.sessions.retain(|_, v| !v.is_expired(now_ms));
     let mut out: Vec<SessionRecord> = g.sessions.values().cloned().collect();
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
     out
 }
 
@@ -629,5 +707,93 @@ mod tests {
         assert!(msg.contains("已允许"));
         assert_eq!(rx.recv().unwrap(), ApprovalDecision::Allow);
         end_session("TestApproveApp", "sess-a");
+    }
+
+    #[test]
+    fn persisted_sessions_history_round_trip() {
+        let dir = std::env::temp_dir().join(format!("atoll-agent-store-rt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_store.json");
+        set_store_path(Some(&path));
+
+        let now = crate::engine::clock::unix_ms();
+        upsert_session(SessionRecord {
+            app: "RtApp".into(),
+            session_id: "s1".into(),
+            state: "run".into(),
+            text: "正在改登录页".into(),
+            tool_name: Some("Bash".into()),
+            tool_preview: Some("cargo test".into()),
+            cwd: Some("C:\\repo\\rt".into()),
+            project: None,
+            branch: None,
+            subagent_count: 2,
+            started_at: Some(now - 5000),
+            duration_ms: None,
+            pid: Some(2001),
+            need_id: "rt1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: now,
+            ttl_secs: 60,
+        });
+        // 终态进历史
+        upsert_session(SessionRecord {
+            app: "RtApp".into(),
+            session_id: "s1".into(),
+            state: "done".into(),
+            text: "改完了".into(),
+            tool_name: None,
+            tool_preview: None,
+            cwd: Some("C:\\repo\\rt".into()),
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: Some(now - 12000),
+            duration_ms: None,
+            pid: Some(2001),
+            need_id: "rt1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: now,
+            ttl_secs: 60,
+        });
+
+        let loaded = load_from(&path);
+        let rt = loaded
+            .sessions
+            .iter()
+            .find(|r| r.app == "RtApp")
+            .expect("RtApp 会话必须落盘");
+        assert_eq!(rt.subagent_count, 0);
+        assert!(
+            loaded.history.iter().any(|h| h.app == "RtApp" && h.state == "done"),
+            "终态必须进历史并落盘"
+        );
+        assert!(loaded.seq > 0);
+
+        set_store_path(None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_snapshot_falls_back_to_broken() {
+        let dir = std::env::temp_dir().join(format!("atoll-agent-store-broken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_store.json");
+        fs::write(&path, "{not valid json").unwrap();
+
+        let loaded = load_from(&path);
+        assert!(loaded.sessions.is_empty());
+        assert!(loaded.history.is_empty());
+        assert!(
+            path.with_extension("json.broken").is_file(),
+            "损坏快照应挪到 .broken 留痕"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

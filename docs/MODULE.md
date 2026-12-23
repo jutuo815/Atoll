@@ -6,25 +6,34 @@
 
 ```
 src-tauri/src/
-├─ engine/
+├─ engine/          框架层（不依赖任何模块）
 │  ├─ module.rs      Module trait + Registry（起停线程、资源登记、手动刷新）
 │  ├─ snapshot.rs    Snapshot / Store（快照缓存，失败保留上次好数据）
-│  ├─ config.rs      配置（%APPDATA%\atoll\config.json）
-│  └─ clock.rs       本地时间（不引 chrono，走 GetLocalTime + civil 算法）
-└─ modules/
+│  ├─ config.rs     配置（%APPDATA%\atoll\config.json）
+│  ├─ secret.rs     凭据密封（DPAPI；旧明文兼容）
+│  ├─ update.rs     版本检查 + 清单 Ed25519 验签
+│  └─ clock.rs      本地时间（不引 chrono，走 GetLocalTime + civil 算法）
+│     另有 almanac / health / hotkey / icon / ocr / pinyin / resample / shot /
+│     paths / window_pos / activate / headline 等引擎内聚模块
+├─ host/            Tauri 命令与窗口装配（main.rs 已瘦身为装配入口，按域拆分）
+│  ├─ mod.rs / win.rs / prefs.rs / agents.rs / clip.rs / quota.rs /
+│  ├─ search.rs / stash.rs / weather.rs / update.rs / system.rs /
+│  ├─ hotkeys.rs / onboarding.rs
+└─ modules/         轮询模块（每个目录/文件是一个模块）
    ├─ mod.rs         总装：加模块只改这里一行
    ├─ calendar.rs    万年历（真数据）
-   ├─ agents.rs      Agent 状态（形状定死、数据是桩）
-   ├─ quota/         额度引擎（local 本机采集 / remote 官方接口 / accounts 账号存储）
-   ├─ weather.rs     天气（Open-Meteo 真数据 + 故障注入开关）
-   ├─ search.rs      全盘文件名索引 + 搜索窗（open / close / query / hit）
-   ├─ clipboard.rs   剪贴板底层（中转站和「搜剪贴板」共用）
-   ├─ prefs.rs       设置页的数据源（把 config.json 当模块数据吐出去）
-   ├─ todo.rs        还没接的模块统一用这个类型（零线程）
+   ├─ agents/       Agent 状态：状态解析 / 会话快照 / 信号文件通道
+   ├─ quota/        额度引擎（local 本机采集 / remote 官方接口 / accounts 账号存储）
+   ├─ weather/       天气：和风 JWT + Open-Meteo 兜底 + 解析
+   ├─ search/       全盘文件名索引 + 搜索窗（open / close / query / hit）
+   ├─ clipboard.rs  剪贴板中转站（条目 + 持久化 + 黑名单）
+   ├─ clip.rs       剪贴板常驻条（钉住条目）
+   ├─ todo.rs        占位模块（status=Todo，零线程，框架不起线程）
    └─ demo.rs        模板：抄它写新模块
 
 ui/
 ├─ index.html       岛本体（长条 + 面板）
+├─ prefs.html       设置窗（独立可激活窗口，复用同一套 descriptor）
 ├─ search.html      搜索窗（独立可激活窗口，自带 js/css，不加载 core/ns.js）
 ├─ js/
 ├─ core/
@@ -34,7 +43,11 @@ ui/
 │  ├─ store.js      快照仓（snapshot_all + atoll://snapshot 事件）
 │  ├─ frame.js      统一卡片外壳 + 四种标准状态
 │  ├─ clockbus.js   全局 1s 时钟（窗口不可见自动停）
-│  └─ theme.js      双主题
+│  ├─ theme.js      双主题
+│  ├─ i18n.js       中英双语绑定与残留检查
+│  └─ appearance.js 全局字体 / 字号 / 圆角 / 缩放外观
+├─ shell/           岛窗外壳：bridge / bar / panel / menus / drag 等
+├─ prefs/           设置窗外壳：bridge / pages-a / pages-b / control
 └─ modules/         每个模块一份 descriptor
 ```
 
@@ -55,7 +68,7 @@ impl Module for Disk {
     fn id(&self) -> &'static str { "disk" }        // 必须和前端 id 一字不差
     fn title(&self) -> &'static str { "磁盘" }
     fn interval(&self) -> Duration { Duration::from_secs(60) }
-    fn cost(&self) -> Cost { Cost::THREAD }        // 声明占一个线程
+    fn cost(&self) -> Cost { Cost::THREAD }        // 声明占资源：调度 + 取数两条常驻线程
 
     fn fetch(&self) -> Result<Value, String> {
         // 这里可以阻塞、可以慢，但绝不能碰界面
@@ -107,7 +120,7 @@ Arc::from(disk::module()),
 |---|---|---|
 | `id()` / `title()` | 身份；id 要和前端 descriptor 一致 | 必填 |
 | `interval()` | 后台刷新周期 | 60s |
-| `cost()` | 声明要占的资源（线程/句柄/监听） | `THREAD` |
+| `cost()` | 声明要占的资源；`THREAD` 为调度 + 取数两条常驻线程，`NONE` 不起线程 | `THREAD` |
 | `status()` | 返回 `Todo` 表示"还没接" | `Ok` |
 | `fetch()` | 取数；失败就 `Err(原因)` | 必填 |
 | `budget()` | 单次取数的**硬预算**：超了立刻降级、不再等它 | 800ms |
@@ -117,7 +130,7 @@ Arc::from(disk::module()),
 
 - `Ok(json)` → `status: Ok`
 - `Err("原因")` → `status: Error`，**上一次的成功数据被保留**，界面画旧数据 + 底部"数据源异常"。从没成功过 → 画降级卡片。
-- 超过 `budget()`（默认 800ms）没返回 → 同样走 `Error`，错误文案写明"已放弃等待"；被放弃的那次取数在后台自然结束、结果丢弃。所以**模块里可以放心写阻塞代码，但要把自己的预算声明成真实量级**（天气 7s）。
+- 超过 `budget()`（默认 800ms）没返回 → 同样走 `Error`，错误文案写明"已放弃等待"；被放弃的那次取数在后台自然结束、结果丢弃。所以**模块里可以放心写阻塞代码，但要把自己的预算声明成真实量级**（天气 9s）。
 
 ### 3.2 快照 `Snapshot`
 
@@ -136,7 +149,7 @@ Arc::from(disk::module()),
 |---|---|
 | `id` / `title` / `icon` | 必填 |
 | `render(ctx)` | 必填，返回 HTML 字符串；`ctx = { data, snap, esc, hhmm }` |
-| `tint` | 徽章图标色 token：`clock / wx / quota / search / feed / tray / clip` |
+| `tint` | 徽章图标色 token：`clock / wx / quota / search / feed / tray / clip`（`tray` 是图标键/色令牌，不是模块 id；中转站模块 id 为 `clipboard`） |
 | `barItem(ctx)` | **放在长条上时画什么**，返回 HTML 字符串（没有这个字段的模块上不了长条） |
 | `tickBar(el, now)` | 长条条目的秒级更新，只碰 `el` 里面那点 DOM（时钟用，避免整条重画） |
 | `footer(data)` | 面板底部那行说明 |
@@ -198,11 +211,11 @@ barItem: ({ data }) => `<span class="wx">${icon}<b>${data.temp_c}°</b></span>`,
 
 | 环节 | 在哪 | 说明 |
 |---|---|---|
-| 信号 | `agents.rs::needs_now()` | 现在只有 `ATOLL_DEMO_NEED="App:文案\|App:文案"` 注入（验收用）。真钩子接进来就往同一个地方塞 |
+| 信号 | `agents/signal.rs::needs_now()` | 现在只有 `ATOLL_DEMO_NEED="App:文案\|App:文案"` 注入（验收用）。真钩子接进来就往同一个地方塞 |
 | 行数据 | `rows[].needs_action / need_id / need_text / acked` | `need_id = "应用:文案"`，**文案变了就是新事件**，标记过旧的不会把新的吞掉 |
 | 长条 | `.agb` × N + `.agn` | 一排 20×20 的**圆徽章**挨着排（`border-radius:50%`，gap 2px，里面只有应用图标，外圈=状态色；**第一格是「我自己」，不套外圈，改用 Atoll 环标，环上那颗豆的颜色就是状态**），后面跟一条消息槽：每 3.2s 上下翻一次，**文字颜色跟着这条的状态走**（琥珀=等 / 红=错 / 绿=在跑 / 灰=没开）；有待处理时**不翻页、常驻琥珀** |
 | 按钮 | 行尾 `[data-go]` | 有待处理才出现。点击 → `ack_agent(app, need_id)` |
-| 命令 | `main.rs::ack_agent` | 先在 `agents::acked` 里标记，再 `refresh("agents")`，最后 `focus_app(app)` 把窗口提到前台；提不起来只写进返回文案，不回滚标记 |
+| 命令 | `host/agents.rs::ack_agent` | 先在 `agents::acked` 里标记，再 `refresh("agents")`，最后 `focus_app(app)` 把窗口提到前台；提不起来只写进返回文案，不回滚标记 |
 | 之后 | 行里 `已处理` | 长条那条退回普通词条；同一件事不再喊你 |
 
 没有信号时：所有行 `needs_action=false`，长条上一条琥珀都没有，按钮一个都不出现——**不猜**。
@@ -231,7 +244,7 @@ pub struct Clipboard { state: Mutex<State> }   // State { last_seq, items: Vec<I
 
 搜索小窗（`search`）是**第三个窗口**，它多教了两件事：
 
-- **一加窗口，就要同步 `capabilities/default.json` 的 `"windows"`**。Tauri v2 的 core 权限是按窗口 label 发的白名单，没写进去的 label 会被拒：`listen`、`set_size`、`set_position`、`show` 全不生效。现在的值是 `["atoll","search","prefs"]`（`clip` 的框选窗只做覆盖层、不需要这些权限，所以没列）。漏写时的现象是窗口能出现、但里面的事件全哑、`window.Atoll` 都不一定有。
+- **一加窗口，就要同步 `capabilities/default.json` 的 `"windows"`**。Tauri v2 的 core 权限是按窗口 label 发的白名单，没写进去的 label 会被拒：`listen`、`set_size`、`set_position`、`show` 全不生效。现在共 8 个 label：`["atoll","search","prefs","clip","stash","clipbar","clippin","onboarding"]`（`clip` 的框选窗只做覆盖层、不需要这些权限，所以没列）。漏写时的现象是窗口能出现、但里面的事件全哑、`window.Atoll` 都不一定有。
 - **关窗用 `hide()`，不用 `close()`**。搜索窗要被反复开关，`close()` 会销毁 webview、下次重建又要重新加载页面（还闪一下）。`hide()` 留着实例，重开只 `show() + set_focus()`；换了关键词就发 `atoll://search-fill` 事件让它自己换词，而不是重建。命令侧用 `app.get_webview_window("search")` 判存在。
 - **通用「可激活小窗」配方**（以后地名输入、任何要打字的功能照抄）：`decorations(false) + transparent + shadow + always_on_top + skip_taskbar + visible(false)` → 摆到主屏上方居中（`primary_monitor()` 取逻辑尺寸算 x）→ `show() + set_focus()`；页面自带自己的 `invoke`（**不加载 `core/ns.js`**，它不是岛的一部分）；主题跟 `get_config().theme` 走。
 - **开关状态要能被岛知道**：热键线程 → `search::open(&handle, "")`；面板入口 → 前端 `search_open({q})`，剪贴板入口先 `clip_text()` 取文字再开，取不到就把按钮文案临时改成「剪贴板里没文字」，别弹空窗。
@@ -240,12 +253,12 @@ pub struct Clipboard { state: Mutex<State> }   // State { last_seq, items: Vec<I
 
 设置以前是面板里的一页（模块 `prefs`，`noMeasure:true`）。搬出去的理由很硬：岛的窗口是 `WS_EX_NOACTIVATE`，永远不会是前台窗口，面板里放输入框也收不到键盘。现在它是**可激活的普通窗口**：
 
-- 后端 `open_prefs(&AppHandle)`（`main.rs`）：已存在就 `show()+set_focus()`，不存在才 `WebviewWindowBuilder` 建；命令 `prefs_open` 是 `async fn`（同 §3.8），`prefs_close` 只 `hide()`。
-- 页面 `ui/prefs.html`：**复用同一份渲染代码**——加载 `ns / icons / cfg / registry / theme` + 全部 `modules/*.js` + `js/prefs.js`，然后直接把 `registry.get("prefs")` 的 `render/onMount` 接到窗口里。设置页只有一份，不会和岛里跑偏。
-- 它没有 `store`，`js/prefs.js` 里给了一个最小 shim（`get/isEnabled/order/refresh/reloadCatalog`），数据来自一次 `snapshot_all` + `config_path`。
+- 后端 `open_prefs(&AppHandle)`（`host/prefs.rs`）：已存在就 `show()+set_focus()`，不存在才 `WebviewWindowBuilder` 建；命令 `prefs_open` 是 `async fn`（同 §3.8），`prefs_close` 只 `hide()`。
+- 页面 `ui/prefs.html`：**复用同一份渲染代码**——加载 `ns / icons / cfg / registry / theme / i18n / appearance` + 全部 `modules/*.js`（设置内容定义在 `modules/settings.js`，descriptor id 仍为 `prefs`）+ `js/prefs/{bridge,pages-a,pages-b,control}.js`，然后直接把 `registry.get("prefs")` 的 `render/onMount` 接到窗口里。设置页只有一份，不会和岛里跑偏。
+- 它没有 `store`，`js/prefs/bridge.js` 里给了一个最小 shim（`get/isEnabled/order/refresh/reloadCatalog`），数据来自一次 `snapshot_all` + `config_path`。
 - 芯片点击后的 `apply()` 只做「改配置」（`cfg.save`），不碰任何布局；布局在岛那边。
 - **两边一致性靠后端广播**：`save_config` 落盘后 `emit_to("atoll", "atoll://cfg-changed")`，岛收到就 `cfg.load() → theme.apply() → renderBar() → measurePanel() →（展开态）syncSize()`。少了这一步的典型现象：设置窗里换了主题，岛纹丝不动（它手里的配置副本没变）。
-- 面板因此**少一页**：`app.js::activeModules()` 把 `prefs` 过滤掉（模块定义还留着，给设置窗用）；`tools/shots-all.ps1` 的 `$pages` 同步去掉 prefs，切主题改成「开设置窗 → 点真芯片」。
+- 面板因此**少一页**：`shell/bridge.js::activeModules()` 把 `prefs` 过滤掉（模块定义还留着，给设置窗用）；`tools/shots-all.ps1` 的 `$pages` 同步去掉 prefs，切主题改成「开设置窗 → 点真芯片」。
 
 ## 4. 四种标准状态（框架统一画）
 | 状态 | 触发 | 画法 |
@@ -255,27 +268,27 @@ pub struct Clipboard { state: Mutex<State> }   // State { last_seq, items: Vec<I
 | error（有旧数据） | `Err` 且以前成功过 | 正常内容 + 底部：`显示 HH:MM 的快照 · 数据源异常：原因` + 重试 |
 | error（无数据） | 从没成功过 | 降级卡片：警示徽章 + `取不到数据` + 原因 + 重试 |
 
-重试按钮统一 `data-act="retry"`，由壳（`app.js`）代理到 `refresh_module`。
+重试按钮统一 `data-act="retry"`，由壳（`shell/panel-actions.js`）代理到 `store.refresh` / `refresh_module`。
 
 ## 5. 资源登记：怎么核对"禁用后归零"
 
-`Registry` 启一个模块就建一个线程、停一个就 `join` 等它真退出（睡眠分片 100ms，最多等 100ms）。`module_catalog` 返回的是**实时存活线程数**，不是声明值：
+`Registry` 启一个 `Cost::THREAD` 模块就建**两条常驻线程**（调度线程 + 取数线程），停一个就 `join` 等它真退出（睡眠分片 100ms，最多等 100ms）；refresh 临时线程上限 8。`module_catalog` 返回的是**实时存活线程数**，不是声明值：
 
 ```bash
 # 在 Rust 里
 cargo test disable_stops_thread_and_reports_zero
 ```
 
-测试做了三件事：刷新几轮 → 断言 `threads_live == 1` → `disable()` 后断言 `== 0` → 再等两轮周期，断言 `fetch` 调用次数**不再增长**（线程真的停了，不是只是标记了）。
+测试做了三件事：刷新几轮 → 断言 `threads_live == 2` → `disable()` 后断言 `== 0` → 再等两轮周期，断言 `fetch` 调用次数**不再增长**（线程真的停了，不是只是标记了）。
 
-`Todo` 模块 `cost = NONE`、`interval = 0`，框架**根本不起线程**，所以四个没接的模块是零开销。
+`Todo` 类型模块 `cost = NONE`、`interval = 0`，框架**根本不起线程**，是零开销。当前总装列表为 `calendar / agents / quota / weather / search / clipboard / clip / demo`；`todo.rs` 是占位类型，未进总装。
 
 ## 6. 故障注入（手动验降级用）
 
 ```powershell
 $env:ATOLL_FAULT='weather'       # 第一次成功，之后一直失败 → 验"保留上次快照"
 $env:ATOLL_FAULT='weather-hard'  # 一次都不成功         → 验"降级卡片"
-C:\WorkXingYao\Atoll\src-tauri\target\debug\atoll.exe
+src-tauri\target\debug\atoll.exe
 ```
 
 故障模式下天气的刷新周期缩到 4 秒（正常是 15 分钟），不用干等。`atoll-debug.log` 里会同时有 Rust 侧（`[module]`）和前端侧（`[ui]`）的记录，时间线能对上。
@@ -283,9 +296,9 @@ C:\WorkXingYao\Atoll\src-tauri\target\debug\atoll.exe
 ## 7. 当前边界（还没做的）
 
 - 托盘菜单、图标抽取（`icon_source`）、headline 跳窗口（`focus_app`）、`fetch` 硬超时都已完成。
-- Agent 行数据还是示例：`STUB` 四条。接真信号（等你确认 / 正在跑 / 完成）时替换 `agents.rs` 的取数，**仲裁和 UI 不用动**。
+- Agent 行数据来自会话快照与桥接信号；接真信号（等你确认 / 正在跑 / 完成）时在 `agents/` 取数侧替换，**仲裁和 UI 不用动**。
 - 设置里能开关模块、能选天气地点（8 个固定候选）。想要手打地名/坐标得另开一个**可激活**的小窗——岛是 NOACTIVATE，输入框收不到键盘。
-- `panic = abort` 只在 release profile 里；debug 用 `catch_unwind` 兜住模块 panic，release 下会直接崩——所以**模块里不要写会 panic 的代码**，错误一律用 `Err` 表达。
+- Release profile 为 `panic = "unwind"`；debug 用 `catch_unwind` 兜住模块 panic，模块线程被隔离退出、不拖垮主程序——即便如此**模块里不要写会 panic 的代码**，错误一律用 `Err` 表达。
 
 ## 3.9 「我自己」那一格与健康表
 
@@ -296,7 +309,7 @@ Agent 区第一行固定是岛上这个助手自己（`self:true`），它只报
 - **`mod:` 前缀只跳页、不 ack**：前端把岛翻到那一页就算办完，不写「已处理」——模块恢复后这条要自己消失。用普通 ack 会把一个还在坏着的模块永久静音。
 
 - `clip_set_text(text)`：把文字放回剪贴板（截图「译」完直接能粘）；和 `clip_copy_shot` 一样会记下自己写的序号，不当中转站里的新一条。
-- 模块可以各自覆盖 `budget()`：`agents` 枚举进程+窗口要 2.5s，天气 7s，其余默认 800ms；**预算要给够**，否则自检条会把「慢」报成「取不到数据」。
+- 模块可以各自覆盖 `budget()`：`agents` 枚举进程+窗口要 2.5s，天气 9s，其余默认 800ms；**预算要给够**，否则自检条会把「慢」报成「取不到数据」。
 
 ## 8. quota 模块数据契约（V3.4 独立额度引擎）
 
@@ -326,14 +339,14 @@ Agent 区第一行固定是岛上这个助手自己（`self:true`），它只报
 - `kind=percent`：只有拿到官方剩余百分比才用（OpenRouter 余额、Claude 5h/7d、Codex、Cursor 官方接口）；`pct` 0..100 整数，`level`：≤10 `bad`、≤25 `warn`，否则 `""`。
 - `kind=stats`：本地真实用量或只有余额金额没有上限的场景，不画假进度条；`items` 为展示项。
 - `kind=none`：无额度概念（豆包 / Muse 标「不计额」）或本机暂无数据，`note` 写明原因，不造假。
-- 账号存 `%APPDATA%\atoll\quota-accounts.json`（不走 config.json）：`keys`（openrouter / deepseek / siliconflow）与 `login`（claude / chatgpt / cursor 的 cookie 串）；余额结果内存缓存 30 分钟，改 Key / 断开立即失效。
+- 账号存 `%APPDATA%\atoll\quota-accounts.json`（不走 config.json）：`keys`（openrouter / deepseek / siliconflow / moonshot / zhipu / minimax）与 `login`（claude / chatgpt / cursor / trae / trae_cn 的 cookie 串）；凭据经 DPAPI 密封（旧明文读取兼容）；余额结果内存缓存 30 分钟，改 Key / 断开立即失效。
 
 ### 命令
 
 | 命令 | 参数 | 说明 |
 |---|---|---|
 | `quota_providers` | `State` | 列出本机已装 / 上岛 Agent 及其可接入方式（Key / 登录） |
-| `quota_set_key` | `provider, key` | 保存 / 空串删除 API Key；provider 仅 openrouter / deepseek / siliconflow |
-| `quota_connect` | `app` | 打开官方登录窗（Claude Code / Codex / Cursor） |
+| `quota_set_key` | `provider, key` | 保存 / 空串删除 API Key；provider 仅 openrouter / deepseek / siliconflow / moonshot / zhipu / minimax |
+| `quota_connect` | `app` | 打开官方登录窗（claude / chatgpt / cursor / trae / trae_cn；Codex 走 chatgpt 账号） |
 | `quota_finish_connect` | `app` | 收割登录窗 cookie 落盘、关窗、刷新额度 |
 | `quota_disconnect` | `provider` | 清除该 provider 的 Key 或登录会话 |

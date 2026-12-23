@@ -386,11 +386,11 @@
 }
 
 .q-tok-bar .tk-in {
-  background: #4d8dff;
+  background: var(--wx-blue);
 }
 
 .q-tok-bar .tk-out {
-  background: #a86bff;
+  background: var(--q-purple, #a86bff);
 }
 
 .q-tok-bar .tk-cache {

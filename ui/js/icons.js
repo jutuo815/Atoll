@@ -97,7 +97,7 @@
       (row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?"
     );
     const core = icon
-      ? `<img class="agb-ico" src="${icon}" alt="" draggable="false">`
+      ? `<img class="agb-ico" src="${I.attrUrl(icon)}" alt="" draggable="false">`
       : `<span class="agb-ch">${letter}</span>`;
     let tone = (row && row.state) || "";
     if (row && row.needs_action) tone = "wait";

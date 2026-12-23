@@ -18,7 +18,7 @@
 //   }
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -221,11 +221,23 @@ pub fn template_for(id_or_app: &str) -> Option<AgentAdapterSpec> {
     })
 }
 
-/// 读取 `%APPDATA%\atoll\adapters\*.json`（只认真实落盘的适配器文件，能加就能删）
+/// 读取 `%APPDATA%\atoll\adapters\*.json`（只认真实落盘的适配器文件，能加就能删）。
+/// 内置标准模板先并入运行时列表；用户同名（忽略大小写）落盘的文件覆盖对应内置。
 pub fn load_all() -> Vec<AdapterView> {
-    let dir = crate::engine::paths::adapters_dir();
-    let mut out: Vec<AdapterView> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
+    load_from_dir(&crate::engine::paths::adapters_dir())
+}
+
+fn load_from_dir(dir: &Path) -> Vec<AdapterView> {
+    let mut out: Vec<AdapterView> = builtin_adapters()
+        .into_iter()
+        .map(|spec| AdapterView {
+            spec,
+            builtin: true,
+            file_path: String::new(),
+        })
+        .collect();
+
+    if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -235,12 +247,22 @@ pub fn load_all() -> Vec<AdapterView> {
                 if let Ok(mut spec) = serde_json::from_str::<AgentAdapterSpec>(&raw) {
                     spec.app = spec.app.trim().to_string();
                     spec.process = spec.process.trim().trim_end_matches(".exe").to_string();
-                    if !spec.app.is_empty() {
-                        out.push(AdapterView {
-                            spec,
-                            builtin: false,
-                            file_path: p.display().to_string(),
-                        });
+                    if spec.app.is_empty() {
+                        continue;
+                    }
+                    let view = AdapterView {
+                        spec,
+                        builtin: false,
+                        file_path: p.display().to_string(),
+                    };
+                    // 用户同名覆盖内置；否则作为新自定义 Agent 追加
+                    if let Some(pos) = out
+                        .iter()
+                        .position(|v| v.spec.app.eq_ignore_ascii_case(&view.spec.app))
+                    {
+                        out[pos] = view;
+                    } else {
+                        out.push(view);
                     }
                 }
             }
@@ -760,5 +782,43 @@ mod tests {
         assert!(p.contains("/signal"));
         assert!(p.contains("busy_buttons"));
         assert!(p.contains("adapters"));
+    }
+
+    #[test]
+    fn builtin_adapters_are_merged_into_runtime_list() {
+        let views = load_from_dir(&std::env::temp_dir().join("atoll-adapter-no-such-dir"));
+        let doubao = views
+            .iter()
+            .find(|v| v.spec.app == "豆包")
+            .expect("内置豆包必须并入运行时列表");
+        assert!(doubao.builtin);
+        assert!(doubao.file_path.is_empty());
+        let muse = views
+            .iter()
+            .find(|v| v.spec.app == "Muse")
+            .expect("内置 Muse 必须并入运行时列表");
+        assert!(muse.builtin);
+    }
+
+    #[test]
+    fn user_file_overrides_builtin_same_app() {
+        let dir = std::env::temp_dir().join(format!("atoll-adapter-override-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = serde_json::json!({
+            "app": "豆包",
+            "letter": "豆",
+            "process": "doubao-custom",
+            "desktop": true,
+            "enabled": true,
+        })
+        .to_string();
+        std::fs::write(dir.join("doubao.json"), raw).unwrap();
+
+        let views = load_from_dir(&dir);
+        let doubao = views.iter().find(|v| v.spec.app == "豆包").unwrap();
+        assert!(!doubao.builtin, "用户文件覆盖后不能再标内置");
+        assert_eq!(doubao.spec.process, "doubao-custom");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

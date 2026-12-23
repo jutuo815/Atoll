@@ -411,9 +411,17 @@ pub fn install_hook(id: &str) -> Result<String, String> {
         "claude" => {
             let p = home.join(".claude").join("settings.json");
             let mut cfg = read_json_or_empty(&p)?;
+            // Claude Code HTTP Hook 无法自定义请求头，token 走查询参数（仅本机回环）。
+            // token 来自进程内 bridge 凭据；为空时回退无参 URL（服务端会 401）。
+            let token = agentbridge::current_token().unwrap_or_default();
+            let url = if token.is_empty() {
+                format!("http://127.0.0.1:{port}/hook/claude")
+            } else {
+                format!("http://127.0.0.1:{port}/hook/claude?token={token}")
+            };
             let item = json!({
                 "type": "http",
-                "url": format!("http://127.0.0.1:{port}/hook/claude"),
+                "url": url,
                 "timeout": 120
             });
             patch_grouped_hooks(

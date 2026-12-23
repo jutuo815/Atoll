@@ -1,0 +1,199 @@
+/* 设置窗 · 共享桥（prefs 拆分产物）
+ *
+ * prefs.js 原单闭包；拆成 bridge / pages-a / pages-b / control 后，跨文件共享的
+ * DOM 引用、可变状态、配置访问器、小控件生成器都挂在 I.__prefs 上。
+ * window.Atoll 对外契约不变。
+ */
+(function (I) {
+  const B = (I.__prefs = I.__prefs || {});
+
+  B.refs = {
+    root: I.el("pwRoot"),
+    nav: I.el("pwNav"),
+  };
+
+  B.PAGES = [
+    { id: "general", key: "g.general" },
+    { id: "appearance", key: "g.appearance" },
+    { id: "dock", key: "g.dock" },
+    { id: "modules", key: "g.modules" },
+    { id: "weather", key: "g.weather" },
+    { id: "agents", key: "g.agents" },
+    { id: "quota", key: "g.quota" },
+    { id: "hotkeys", key: "g.hotkeys" },
+    { id: "about", key: "g.about" },
+  ];
+
+  /* 可变状态（原闭包内的 let） */
+  B.state = {
+    page: "general",
+    catalog: [],
+    cfgPath: "",
+    keyStatus: { exists: false, path: "" },
+    trRoutes: { items: [], current: "" },
+    searchState: { q: "", items: [], busy: false, err: "" },
+    testState: { busy: false, ok: null, text: "" },
+    wxQuota: { date: "", count: 0, limit: 1000, soft_limit: 850, hard_limit: 980, mode: "normal" },
+    quotaProviders: { loading: false, error: "", agents: [] },
+    agentHooks: { loading: false, error: "", port: 17850, listening: false, added: [], discovered: [] },
+    agentAdapters: {
+      running: [],
+      formOpen: false,
+      advOpen: false,
+      testMsg: "",
+      form: {
+        app: "",
+        process: "",
+        busy: "停止,停止生成,停止回答,Stop,取消生成",
+        wait: "继续生成,确认,允许",
+        watch: "",
+      },
+    },
+    updateState: { busy: false, text: "", ok: null, res: null },
+    lastSaveAt: 0,
+  };
+
+  B.DEF_STASH = {
+    hotkey: "Alt+V",
+    auto_capture: true,
+    max_items: 200,
+    max_days: 30,
+    blacklist: [],
+  };
+
+  const f = (B.f = B.f || {});
+
+  /* 语言 / 转义 / 文案 */
+  f.t = (k) => I.t(k);
+  f.esc = I.esc;
+  f.isEn = () => (I.i18n && I.i18n.lang() === "en") || document.documentElement.lang === "en";
+  f.toast = (m) => (I.toast ? I.toast(m) : I.log(m));
+  f.savedMsg = () => (f.isEn() ? "Saved" : "已保存");
+
+  /* 配置访问器 */
+  f.cfg = () => I.cfg.get();
+  f.ui = () => f.cfg().ui || {};
+  f.ap = () => f.cfg().appearance || {};
+  f.wx = () => f.cfg().weather || {};
+  f.qw = () => (f.cfg().weather && f.cfg().weather.qweather) || {};
+  f.clips = () => f.cfg().clip || {};
+  f.searchs = () => f.cfg().search || {};
+  f.stashc = () => f.cfg().stash || {};
+  f.barCfg = () => f.cfg().bar || { left: [], right: [] };
+  f.agentsCfg = () => f.cfg().agents || {};
+
+  f.isEnabled = (id) => {
+    const m = (f.cfg().modules || {})[id];
+    if (m !== undefined) return !!m;
+    const c = B.state.catalog.find((x) => x.id === id);
+    return !!(c && c.enabled);
+  };
+
+  f.readVal = (id) => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+
+  /** 和后端 hotkey::parse 同一套口径：至少一个修饰键 + 恰好一个主键 */
+  f.validHotkey = (s) => {
+    const parts = String(s || "")
+      .toLowerCase()
+      .split("+")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (parts.length < 2) return false;
+    const mods = ["alt", "ctrl", "control", "shift", "win", "super", "meta"];
+    let keys = 0;
+    for (const p of parts) {
+      if (mods.includes(p)) continue;
+      const ok =
+        /^[a-z0-9]$/.test(p) ||
+        /^f([1-9]|1[0-2])$/.test(p) ||
+        ["`", "·", "backquote", "oem_3", ".", "period", ",", "comma", "space", "spacebar", "tab", "enter", "return"].includes(p);
+      if (!ok) return false;
+      keys++;
+    }
+    return keys === 1 && parts.filter((p) => mods.includes(p)).length >= 1;
+  };
+
+  /* 小控件生成器 */
+  f.seg = (act, cur, opts) =>
+    `<div class="seg-ctl">${opts
+      .map(
+        (o) =>
+          `<button class="seg-btn${String(o.v) === String(cur) ? " on" : ""}" data-act="${act}" data-val="${f.esc(
+            String(o.v)
+          )}">${f.esc(o.label)}</button>`
+      )
+      .join("")}</div>`;
+
+  f.sw = (act, on, extra) =>
+    `<button class="sw${on ? " on" : ""}" data-act="${act}" ${extra || ""} aria-pressed="${on ? "true" : "false"}"><i></i></button>`;
+
+  f.row = (label, _desc, control) =>
+    `<div class="set-row"><div class="set-l"><b>${f.esc(label)}</b></div>${control || ""}</div>`;
+
+  f.chip = (label, attrs, on) =>
+    `<button class="chip${on ? " on" : ""}" ${attrs || ""}>${f.esc(label)}</button>`;
+
+  f.PRESET_FONTS = ["system", "harmony", "sourcehan", "yahei", "mono"];
+
+  f.savePatch = async (patch) => {
+    B.state.lastSaveAt = Date.now();
+    await I.cfg.save(patch);
+    B.state.lastSaveAt = Date.now();
+  };
+
+  /* 数据加载 */
+  f.loadWxQuota = async () => {
+    try {
+      B.state.wxQuota = (await I.invoke("weather_quota")) || B.state.wxQuota;
+    } catch (e) {
+      I.log(`读取天气调用计数失败：${e}`);
+    }
+  };
+
+  f.loadQuotaProviders = async () => {
+    B.state.quotaProviders.loading = true;
+    B.state.quotaProviders.error = "";
+    try {
+      const r = await I.invoke("quota_providers");
+      B.state.quotaProviders.agents = Array.isArray(r && r.agents) ? r.agents : [];
+    } catch (e) {
+      B.state.quotaProviders.agents = [];
+      B.state.quotaProviders.error = String(e && e.message ? e.message : e);
+    }
+    B.state.quotaProviders.loading = false;
+  };
+
+  f.loadAgentHooks = async () => {
+    B.state.agentHooks.loading = true;
+    B.state.agentHooks.error = "";
+    try {
+      const r = await I.invoke("agent_manage_state");
+      B.state.agentHooks.port = (r && r.port) || 17850;
+      B.state.agentHooks.listening = !!(r && r.listening);
+      B.state.agentHooks.added = Array.isArray(r && r.added) ? r.added : [];
+      B.state.agentHooks.discovered = Array.isArray(r && r.discovered) ? r.discovered : [];
+    } catch (e) {
+      B.state.agentHooks.error = String(e && e.message ? e.message : e);
+    }
+    try {
+      B.state.agentAdapters.running = (await I.invoke("agent_running_apps")) || [];
+    } catch (_) {}
+    B.state.agentHooks.loading = false;
+  };
+
+  /* settings.js 可能要用到的极小 store 垫片（兼容保留） */
+  I.store = I.store || {
+    get: () => ({ id: "prefs", data: null, status: "ok" }),
+    isEnabled: f.isEnabled,
+    order: () => B.state.catalog.filter((c) => f.isEnabled(c.id)).map((c) => c.id),
+    refresh: (id) => I.invoke("refresh_module", { id }).catch(() => {}),
+    reloadCatalog: async () => {
+      B.state.catalog = (await I.invoke("module_catalog")) || [];
+      return B.state.catalog;
+    },
+    all: () => [],
+  };
+})(window.Atoll);

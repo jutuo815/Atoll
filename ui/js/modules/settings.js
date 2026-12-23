@@ -5,7 +5,7 @@
  * 主题 / 左右位置 / 隐私 / 翻译通道用原生感 Segmented Control，
  * 模块开关用 Toggle Switch。
  *
- * 数据来自 config.json（prefs.js 直接拿 I.cfg.get() 喂进来）。
+ * 数据来自 config.json（设置窗 prefs/bridge.js 直接拿 I.cfg.get() 喂进来）。
  * 点控件 / 填输入框 → I.cfg.save() → 后端落盘并广播 atoll://cfg-changed → 各窗同步。
  */
 (function (I) {
@@ -88,7 +88,7 @@
     order: 90,
     noMeasure: true,
 
-    /** 手动刷新路由组清单（prefs.js 的 data-set=tr-refresh 调这个） */
+    /** 手动刷新路由组清单（设置窗 prefs 的 data-set=tr-refresh 调这个） */
     refreshRoutes: () => loadRoutes(true),
 
     render: ({ data }) => {
