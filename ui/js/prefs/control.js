@@ -15,12 +15,12 @@
   const DEF_STASH = B.DEF_STASH;
 
   function renderNav() {
-    R.nav.innerHTML = B.PAGES.map(
-      (p) =>
-        `<button data-nav="${p.id}" class="${p.id === S.page ? "on" : ""}"><span class="n-dot"></span><span>${esc(
-          t(p.key)
-        )}</span></button>`
-    ).join("");
+    R.nav.innerHTML = B.PAGES.map((p) => {
+      const ico = (I.icons && I.icons[p.icon]) || "";
+      return `<button data-nav="${p.id}" class="${p.id === S.page ? "on" : ""}"><span class="n-ico">${ico}</span><span>${esc(
+        t(p.key)
+      )}</span></button>`;
+    }).join("");
   }
 
   function renderPage() {

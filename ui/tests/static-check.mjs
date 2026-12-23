@@ -23,8 +23,8 @@ const UI = path.join(ROOT, "ui");
 
 const LINE_LIMIT = 700;
 const LINE_WARN = 760;
-// themes.css 是 token 定义层；onboarding.css 自带一套隔离的 --ob-* 令牌调色板，hex 只出现在其 :root 定义位
-const HEX_EXEMPT = new Set(["themes.css", "onboarding.css"]);
+// themes.css 是唯一的 token 定义层；其余所有 CSS（含 onboarding.css）必须零颜色字面量
+const HEX_EXEMPT = new Set(["themes.css"]);
 
 function walk(dir, predicate, out = []) {
   if (!fs.existsSync(dir)) return out;

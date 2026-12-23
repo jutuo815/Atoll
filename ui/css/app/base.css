@@ -18,13 +18,7 @@ body {
 }
 
 body {
-  font-family: var(
-    --app-font,
-    "Segoe UI Variable Text",
-    "HarmonyOS Sans SC",
-    "Microsoft YaHei UI",
-    sans-serif
-  );
+  font-family: var(--app-font, var(--font-sans));
   color: var(--t1);
   font-size: var(--app-font-size, 14px);
   -webkit-font-smoothing: antialiased;
@@ -49,17 +43,17 @@ body {
 .shell {
   position: relative;
   width: 100%;
-  background: var(--shell-bg);
+  background: var(--shell-surface);
   border: 1px solid var(--shell-border);
-  border-radius: 20px;
+  border-radius: var(--r-shell);
   box-shadow: var(--shell-highlight), var(--shadow-shell);
   overflow: hidden;
-  transition: border-radius 200ms var(--ease), box-shadow 180ms ease;
+  transition: border-radius var(--dur-base) var(--ease-out), box-shadow 180ms ease;
 }
 
 /* 展开态：胶囊更饱满一点（20 → 22） */
 .atoll[data-mode="busy"] .shell {
-  border-radius: 22px;
+  border-radius: calc(var(--r-shell) + 2px);
 }
 
 /* 贴顶态：顶边两角收平，像从屏幕顶边自然垂落生长的一体化硬件灵动岛 */
@@ -69,8 +63,8 @@ body {
 }
 
 .atoll[data-docked="1"][data-mode="busy"] .shell {
-  border-bottom-left-radius: 22px;
-  border-bottom-right-radius: 22px;
+  border-bottom-left-radius: calc(var(--r-shell) + 2px);
+  border-bottom-right-radius: calc(var(--r-shell) + 2px);
 }
 
 
@@ -142,7 +136,7 @@ body {
   position: absolute;
   left: 50%;
   bottom: 1px;
-  width: 12px;
+  width: 14px;
   height: 2px;
   border-radius: 2px;
   background: var(--t1);
@@ -154,7 +148,7 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 210px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 
 /* 只放一个图标的条目：26×26 透明热区 + 15px 中性单色线条图标 */
@@ -184,7 +178,7 @@ body {
   display: block;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.7;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -259,7 +253,7 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   line-height: 20px;
   color: var(--t2);
@@ -271,9 +265,10 @@ body {
 }
 
 .clock {
+  font-family: var(--font-display);
   font-size: 14px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--t1);
 }
@@ -284,7 +279,7 @@ body {
   align-items: center;
   gap: 4px;
   color: var(--t1);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -300,37 +295,42 @@ body {
   font-weight: 500;
 }
 
+/* 降雨提示：柔和冷灰蓝微字 + 极小色点，不再彩底彩框胶囊 */
 .wx .wx-drop {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  gap: 4px;
   font-style: normal;
-  font-size: 10px;
-  font-weight: 600;
+  font-size: var(--fs-2xs);
+  font-weight: 500;
   line-height: 1.2;
-  padding: 2px 6px;
-  min-width: 18px;
-  border-radius: 999px;
-  color: var(--wx-blue);
-  background: color-mix(in srgb, var(--wx-blue) 16%, transparent);
+  padding: 0;
+  border-radius: 0;
+  color: color-mix(in srgb, var(--wx-blue) 70%, var(--t2));
+  background: transparent;
   font-variant-numeric: tabular-nums;
+}
+
+.wx .wx-drop::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .wx .wx-drop.l3,
 .wx .wx-drop.l4 {
-  color: var(--on-deep);
-  background: var(--wx-blue-deep);
+  color: var(--wx-blue-deep);
 }
 
 .wx .wx-drop.snow {
-  color: var(--wx-snow);
-  background: color-mix(in srgb, var(--wx-snow) 18%, transparent);
+  color: color-mix(in srgb, var(--wx-snow) 70%, var(--t2));
 }
 
 .wx .wx-drop.snow.l3,
 .wx .wx-drop.snow.l4 {
-  color: var(--on-deep);
-  background: color-mix(in srgb, var(--wx-snow) 85%, var(--mix-dark));
+  color: var(--wx-snow);
 }
 
 /* 收起键：只在展开态淡入（收起态 visibility 隐藏但仍占位，岛宽不跳） */
@@ -485,7 +485,7 @@ body {
 
 .agent-empty {
   padding: 14px 4px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--t3);
   text-align: center;
 }
@@ -499,7 +499,6 @@ body {
   margin-left: 5px;
   background: var(--st-err);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-err) 24%, transparent);
-  animation: atoll-blink 1.4s ease-in-out infinite;
   cursor: pointer;
 }
 

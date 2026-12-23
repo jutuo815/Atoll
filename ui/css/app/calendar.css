@@ -12,6 +12,7 @@
 }
 
 .cal-title {
+  font-family: var(--font-display);
   font-size: 28px;
   font-weight: 600;
   letter-spacing: -0.03em;
@@ -22,39 +23,40 @@
 }
 
 .cal-sub {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
 }
 
+/* 紧凑分段条：--surface-2 底座 + --r-row 同心圆角 */
 .cal-nav {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 9px;
-  background: var(--shell-elevated);
+  border-radius: var(--r-row);
+  background: var(--surface-2);
 }
 
 .cal-arrow,
 .cal-today {
   height: 24px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .cal-arrow {
   width: 24px;
-  font-size: 15px;
+  font-size: var(--fs-lg);
 }
 
 .cal-today {
@@ -64,8 +66,9 @@
 
 .cal-arrow:hover,
 .cal-today:hover {
-  background: var(--hover);
+  background: var(--surface-3);
   color: var(--t1);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--t1) 8%, transparent);
 }
 
 .cal-grid {
@@ -76,7 +79,7 @@
 }
 
 .cal-wd {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-weight: 500;
   color: var(--t3);
   text-align: center;
@@ -101,6 +104,11 @@
   color: var(--t1);
 }
 
+.cal-cell:hover {
+  background: var(--hover);
+  border-radius: var(--r-ctrl);
+}
+
 .cal-cell.out {
   color: var(--t3);
   opacity: 0.45;
@@ -114,16 +122,19 @@
   color: var(--t3);
 }
 
-/* 「休 / 班」微标：绝对定位在数字下方，不顶动同行数字的基线 */
+/* 「休 / 班」微标：右上角 4px 极简语义色点，不再贴底挤压数字基线 */
 .cal-cell .cmark {
   position: absolute;
-  left: 50%;
-  bottom: 2px;
-  transform: translateX(-50%);
+  top: 3px;
+  right: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
   font-style: normal;
-  font-size: 8px;
+  font-size: 0;
   line-height: 1;
   color: var(--st-err);
+  background: currentColor;
   opacity: 0.92;
   pointer-events: none;
 }
@@ -157,7 +168,8 @@
 }
 
 .cal-cell.today .cmark {
-  bottom: 5px;
+  top: 3px;
+  right: 5px;
   color: var(--shell-bg);
   opacity: 0.8;
 }
@@ -223,8 +235,9 @@
   gap: 8px;
 }
 .tmr-big {
+  font-family: var(--font-mono);
   font-size: 20px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--t1);
@@ -232,7 +245,7 @@
 }
 .tmr-lab {
   flex: none;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t2);
   white-space: nowrap;
 }
@@ -249,7 +262,7 @@
   height: 100%;
   width: 0%;
   border-radius: 99px;
-  background: var(--st-ok, #5aa0ff);
+  background: var(--st-idle);
   transition: width 0.4s linear;
 }
 .tmr-ctl {
@@ -272,18 +285,18 @@
   padding: 0 3px;
 }
 .tmr-u {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t2);
   margin-right: 2px;
 }
 .tmr-btn {
   appearance: none;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   padding: 5px 9px;
   font: inherit;
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: var(--fs-xs);
+  font-weight: 500;
   cursor: pointer;
   color: var(--t1);
   background: color-mix(in srgb, var(--t1) 10%, transparent);
@@ -332,7 +345,7 @@
   display: block;
   height: 100%;
   width: 0%;
-  background: var(--st-ok, #5aa0ff);
+  background: var(--st-idle);
   transition: width 0.4s linear;
 }
 .atoll[data-edge="left"] .bar .tmr-pill,

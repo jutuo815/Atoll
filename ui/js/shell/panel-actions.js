@@ -109,6 +109,37 @@
     if (appr) {
       e.stopPropagation();
       const decision = appr.dataset.apprAct || "fallback";
+      if (appr.dataset.apprArmed !== "1") {
+        // 二次确认：首次点击只进入待确认态，3 秒内再点一次才真正裁决
+        const card0 = appr.closest(".agent-appr-card");
+        if (card0) {
+          card0.querySelectorAll("[data-appr-act]").forEach((b) => {
+            delete b.dataset.apprArmed;
+            b.classList.remove("armed");
+            if (b.dataset.apprOld) {
+              b.textContent = b.dataset.apprOld;
+              delete b.dataset.apprOld;
+            }
+          });
+        }
+        appr.dataset.apprArmed = "1";
+        appr.dataset.apprOld = appr.textContent;
+        appr.classList.add("armed");
+        appr.textContent =
+          decision === "allow" ? "再点一次确认允许" : decision === "deny" ? "再点一次确认拒绝" : "再点一次确认交还";
+        appr.title = "二次确认：3 秒内再点一次才生效";
+        setTimeout(() => {
+          if (appr.isConnected && appr.dataset.apprArmed === "1") {
+            delete appr.dataset.apprArmed;
+            appr.classList.remove("armed");
+            if (appr.dataset.apprOld) {
+              appr.textContent = appr.dataset.apprOld;
+              delete appr.dataset.apprOld;
+            }
+          }
+        }, 3000);
+        return;
+      }
       const approvalId = appr.dataset.apprId || "";
       const app = appr.dataset.app || "";
       const pid = appr.dataset.pid ? Number(appr.dataset.pid) : null;
@@ -143,6 +174,44 @@
     if (openQuotaPrefs) {
       e.stopPropagation();
       I.invoke("prefs_open", { page: "quota" }).catch((err) => I.log(`打开额度设置失败：${err}`));
+      return;
+    }
+
+    const qExport = e.target.closest("[data-quota-export]");
+    if (qExport) {
+      e.stopPropagation();
+      qExport.disabled = true;
+      try {
+        const r = await I.invoke("quota_export_diagnostics");
+        const msg = `诊断已导出（已脱敏）：${(r && r.path) || "本地 diagnostics 目录"}`;
+        if (I.toast) I.toast(msg);
+        I.log(msg);
+      } catch (err) {
+        const msg = `导出诊断失败：${err}`;
+        if (I.toast) I.toast(msg);
+        I.log(msg);
+      } finally {
+        qExport.disabled = false;
+      }
+      return;
+    }
+
+    const fpBtn = e.target.closest("[data-fp-app]");
+    if (fpBtn) {
+      e.stopPropagation();
+      const app = fpBtn.dataset.fpApp || "";
+      const st = fpBtn.dataset.fpState || "";
+      const text = fpBtn.dataset.fpText || "";
+      fpBtn.disabled = true;
+      try {
+        await I.invoke("quota_mark_false_positive", { app, state: st, text });
+        const msg = `已记录误报：${app}${st ? " · " + st : ""}`;
+        if (I.toast) I.toast(msg);
+        I.log(msg);
+      } catch (err) {
+        I.log(`记录误报失败：${err}`);
+        fpBtn.disabled = false;
+      }
       return;
     }
 

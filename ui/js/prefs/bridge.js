@@ -13,15 +13,15 @@
   };
 
   B.PAGES = [
-    { id: "general", key: "g.general" },
-    { id: "appearance", key: "g.appearance" },
-    { id: "dock", key: "g.dock" },
-    { id: "modules", key: "g.modules" },
-    { id: "weather", key: "g.weather" },
-    { id: "agents", key: "g.agents" },
-    { id: "quota", key: "g.quota" },
-    { id: "hotkeys", key: "g.hotkeys" },
-    { id: "about", key: "g.about" },
+    { id: "general", key: "g.general", icon: "sliders" },
+    { id: "appearance", key: "g.appearance", icon: "palette" },
+    { id: "dock", key: "g.dock", icon: "layout" },
+    { id: "modules", key: "g.modules", icon: "grid" },
+    { id: "weather", key: "g.weather", icon: "weather" },
+    { id: "agents", key: "g.agents", icon: "cpu" },
+    { id: "quota", key: "g.quota", icon: "wallet" },
+    { id: "hotkeys", key: "g.hotkeys", icon: "keyboard" },
+    { id: "about", key: "g.about", icon: "info" },
   ];
 
   /* 可变状态（原闭包内的 let） */

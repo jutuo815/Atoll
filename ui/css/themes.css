@@ -1,25 +1,68 @@
 /* ─────────────────────────────────────────────────────────────
-   双主题 token · Design System V2（方案 §2.2）
+   双主题 token · Design System V4「精密光学仪表」
 
-   规则：
-     · 90% 中性灰阶 / 8% 材质微光 / 2% 语义状态色；
+   铁律：
+     · 94% 精密中性灰阶 / 5% 光学材质 / 1% 语义微光；
      · 组件里不许出现颜色字面量，一律走变量；
      · 切主题只换 <html data-theme>，不重建窗口、不重载页面。
 
-   兼容别名（--ink / --card / --line / --amber …）保留给独立窗与
-   少量内联样式使用，值全部映射到 V2 语义 token。
+   表面阶梯：--surface-0 外壳底 → --surface-1 抬升卡片 → --surface-2 交互控件
+            → --surface-3 激活/悬停面 → --surface-hover 列表悬停。
+   兼容别名（--shell-bg / --card / --line / --amber …）全部映射到 V4 语义 token。
    ───────────────────────────────────────────────────────────── */
 
+:root {
+  /* ── 字体栈：西文数字优先现代几何无衬线，中文清晰无毛边 ── */
+  --font-sans: "Segoe UI Variable Text", "Inter", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Inter", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+
+  /* ── 6 级严格字号阶梯（消灭 10.5 / 11.5 / 12.5 / 13.5 碎片）── */
+  --fs-2xs: 10px;   /* 极微角标、键帽 */
+  --fs-xs: 11px;    /* 辅助元信息、时间戳、分组小标 */
+  --fs-sm: 12px;    /* 次级正文、按钮、标签 */
+  --fs-md: 13px;    /* 标准列表项、表单标签 */
+  --fs-lg: 15px;    /* 窗口大标题、搜索输入 */
+  --fs-hero: 30px;  /* 天气温度 / 日历大日期 */
+
+  /* ── 同心圆角体系：R_inner = max(4, R_outer - padding) ── */
+  --r-shell: 20px;  /* 顶栏外壳 */
+  --r-panel: 14px;  /* 独立窗外壳（Search / Stash / Prefs / Onboarding） */
+  --r-card: 12px;   /* 内部大卡片（20 - 8 = 12） */
+  --r-row: 8px;     /* 列表行、输入框、分段底座 */
+  --r-ctrl: 6px;    /* 小按钮、键帽、内层高亮块 */
+  --r-pill: 999px;  /* 仅限状态点、进度条、主操作胶囊 */
+
+  /* ── 物理阻尼动效 ── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 280ms;
+}
+
 [data-theme="ink"] {
-  /* ── 壳层材质（曜黑：对标 Dynamic Island 硬件漆黑）── */
-  --shell-bg: #0e0f12;
-  --shell-elevated: #16181d;
-  --shell-border: rgba(255, 255, 255, 0.1);
-  --shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  /* ── 5 级 Surface Elevation（黑曜石 · 极微蓝灰基底 Hue 225°）── */
+  --surface-0: #111215;
+  --surface-1: #181a1f;
+  --surface-2: #20232a;
+  --surface-3: rgba(255, 255, 255, 0.09);
+  --surface-hover: rgba(255, 255, 255, 0.05);
+
+  /* ── 光学材质：顶光渐变 + 双层边界 + 接触/漫射双层投影 ── */
+  --shell-surface: linear-gradient(180deg, #17191e 0%, #111215 28%, #0f1013 100%);
+  --shell-bg: var(--surface-0);
+  --shell-elevated: var(--surface-1);
+  --shell-border: rgba(255, 255, 255, 0.11);
+  --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shell-highlight: var(--shell-rim);
+  --shadow-shell:
+    0 0 0 1px rgba(0, 0, 0, 0.65),
+    0 4px 12px -2px rgba(0, 0, 0, 0.48),
+    0 20px 44px -8px rgba(0, 0, 0, 0.62);
   --divider: rgba(255, 255, 255, 0.06);
-  --hover: rgba(255, 255, 255, 0.06);
-  --active-pill: rgba(255, 255, 255, 0.11);
-  --shadow-shell: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --hover: var(--surface-hover);
+  --active-pill: var(--surface-3);
 
   /* ── 三级文字灰阶 ── */
   --t1: #f5f6f8;
@@ -29,21 +72,33 @@
   /* ── 环礁本体线色 ── */
   --mk-ring: rgba(240, 244, 250, 0.78);
 
-  /* ── Agent 五态（豆豆色）── */
-  --st-run: #34d399; /* 工作中：翡翠绿 */
-  --st-wait: #fbbf24; /* 等你处理：琥珀金 */
-  --st-err: #f87171; /* 异常报错：朱砂红 */
-  --st-idle: #5eead4; /* 在线待命：品牌薄荷 */
+  /* ── Agent 五态（低噪仪器色 · 收紧饱和度）── */
+  --st-run: #30c48d; /* 工作中：低噪翡翠绿 */
+  --st-wait: #e8a838; /* 等你处理：温润琥珀金 */
+  --st-err: #e5534b; /* 异常报错：高级朱砂红 */
+  --st-idle: #4fd1c5; /* 在线待命：品牌环礁青 */
   --st-off: #525866; /* 未运行：冷灰 */
 
-  /* 语义色 / 交互色（少量） */
+  /* 语义别名：历史悬空变量补齐（--st-ok / --st-warn） */
+  --st-ok: var(--st-run);
+  --st-warn: var(--st-wait);
+
+  /* ── 品牌交互主色（引导页 / 主 CTA / 焦点环统一）── */
+  --accent: #5e8bff;
   --on-accent: #14110a;
+
+  /* ── 词元构成三色（替代硬编码紫字面量）── */
+  --tok-in: var(--wx-blue);
+  --tok-out: #8b7cf6;
+  --tok-cache: var(--st-idle);
+
+  /* 语义色 / 交互色（少量） */
   --amber: var(--st-wait);
   --red: var(--st-err);
   --green: var(--st-run);
   --mint: var(--st-idle);
-  --wait-bg: rgba(251, 191, 36, 0.1);
-  --amber-dim: rgba(251, 191, 36, 0.42);
+  --wait-bg: rgba(232, 168, 56, 0.1);
+  --amber-dim: rgba(232, 168, 56, 0.42);
 
   /* 天气专用（2% 语义色豁免：雨雪/预警需要人眼瞬间捕捉） */
   --wx-blue: #5aa9f8;
@@ -62,10 +117,11 @@
   --lv-orange: var(--wx-orange);
   --lv-red: var(--st-err);
 
-  /* 兼容别名（映射到 V2，不再新增使用） */
-  --ink: var(--shell-bg);
-  --card: var(--shell-elevated);
-  --surface: rgba(255, 255, 255, 0.05);
+  /* 兼容别名（映射到 V4，不再新增使用） */
+  --bg: var(--surface-0);
+  --ink: var(--surface-0);
+  --card: var(--surface-1);
+  --surface: var(--surface-hover);
   --line: var(--shell-border);
   --shadow-panel: var(--shadow-shell);
   --ring-pin: rgba(255, 255, 255, 0.42);
@@ -75,20 +131,34 @@
   /* 开关旋钮（两个主题都是白瓷感） */
   --knob: #ffffff;
 
-  /* 动效曲线 */
+  /* 动效曲线（兼容旧 --ease + V4 物理阻尼） */
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
 }
 
 [data-theme="porcelain"] {
-  /* ── 壳层材质（瓷白：温润釉面陶瓷）── */
-  --shell-bg: #fafbfd;
-  --shell-elevated: #f1f3f7;
-  --shell-border: rgba(15, 23, 42, 0.1);
-  --shell-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  /* ── 5 级 Surface Elevation（温润瓷 · 极微暖石基底，白卡上浮）── */
+  --surface-0: #f5f6f8;
+  --surface-1: #ffffff;
+  --surface-2: #eef0f4;
+  --surface-3: rgba(15, 23, 42, 0.065);
+  --surface-hover: rgba(15, 23, 42, 0.04);
+
+  /* ── 光学材质：温润顶光 + 白卡发丝边 + 双层接触/漫射投影 ── */
+  --shell-surface: linear-gradient(180deg, #fafbfc 0%, #f4f5f8 100%);
+  --shell-bg: var(--surface-0);
+  --shell-elevated: var(--surface-1);
+  --shell-border: rgba(15, 23, 42, 0.09);
+  --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shell-highlight: var(--shell-rim);
+  --shadow-shell:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 2px 6px -1px rgba(15, 23, 42, 0.08),
+    0 18px 38px -8px rgba(15, 23, 42, 0.14);
   --divider: rgba(15, 23, 42, 0.06);
-  --hover: rgba(15, 23, 42, 0.045);
-  --active-pill: rgba(15, 23, 42, 0.08);
-  --shadow-shell: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.07);
+  --hover: var(--surface-hover);
+  --active-pill: var(--surface-3);
 
   /* ── 三级文字灰阶 ── */
   --t1: #111318;
@@ -105,8 +175,20 @@
   --st-idle: #0d9488;
   --st-off: #9ca3af;
 
-  /* 语义色 / 交互色 */
+  /* 语义别名：历史悬空变量补齐 */
+  --st-ok: var(--st-run);
+  --st-warn: var(--st-wait);
+
+  /* ── 品牌交互主色 ── */
+  --accent: #2563eb;
   --on-accent: #ffffff;
+
+  /* ── 词元构成三色 ── */
+  --tok-in: var(--wx-blue);
+  --tok-out: #6d5ce7;
+  --tok-cache: var(--st-idle);
+
+  /* 语义色 / 交互色 */
   --amber: var(--st-wait);
   --red: var(--st-err);
   --green: var(--st-run);
@@ -129,9 +211,10 @@
   --lv-red: var(--st-err);
 
   /* 兼容别名 */
-  --ink: var(--shell-bg);
-  --card: var(--shell-elevated);
-  --surface: rgba(15, 23, 42, 0.04);
+  --bg: var(--surface-0);
+  --ink: var(--surface-0);
+  --card: var(--surface-1);
+  --surface: var(--surface-hover);
   --line: var(--shell-border);
   --shadow-panel: var(--shadow-shell);
   --ring-pin: rgba(15, 23, 42, 0.42);
@@ -140,4 +223,6 @@
 
   --knob: #ffffff;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
 }

@@ -22,27 +22,21 @@ body.pw {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  font-family: var(
-    --app-font,
-    "Segoe UI Variable Text",
-    "HarmonyOS Sans SC",
-    "Microsoft YaHei UI",
-    sans-serif
-  );
-  font-size: var(--app-font-size, 13px);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
   line-height: 1.5;
   color: var(--t1);
   user-select: none;
   cursor: default;
 }
 
-/* 外壳：与岛同一套材质（壳层底色 + 1px 描边 + 顶部高光 + 柔和投影） */
+/* 外壳：与岛同一套材质（顶光渐变 + 1px 描边 + 顶部高光 + 双层投影） */
 body.pw::before {
   content: "";
   position: absolute;
   inset: 8px;
-  border-radius: 16px;
-  background: var(--shell-bg);
+  border-radius: var(--r-panel);
+  background: var(--shell-surface);
   border: 1px solid var(--shell-border);
   box-shadow: var(--shell-highlight), var(--shadow-shell);
   z-index: -1;
@@ -77,7 +71,7 @@ body.pw::before {
 }
 
 .pw-top b {
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: -0.005em;
   color: var(--t1);
@@ -86,7 +80,7 @@ body.pw::before {
 .pw-hint {
   margin-left: auto;
   color: var(--t3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .pw-x {
@@ -94,7 +88,7 @@ body.pw::before {
   height: 26px;
   margin-left: 4px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t2);
   display: inline-flex;
@@ -110,7 +104,7 @@ body.pw::before {
   display: block;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: round;
 }
 
@@ -149,16 +143,19 @@ body.pw::before {
 }
 
 .set-gh {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--t3);
   letter-spacing: 0.02em;
   padding: 0 4px 6px;
 }
 
+/* 分组卡片：浅色下纯白上浮、深色下略高于外壳面，发丝边 + 微弱接触影 */
 .set-card {
   background: var(--shell-elevated);
-  border-radius: 12px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--r-card);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--mix-dark) 6%, transparent);
   padding: 2px 12px;
 }
 
@@ -182,7 +179,7 @@ body.pw::before {
   gap: 4px 8px;
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--t1);
 }
 
@@ -194,7 +191,7 @@ body.pw::before {
 /* 说明文字折到第二行，保持「label 左对齐」两行式清爽排布（.badge 也是 span，要排除） */
 .set-l > span:not(.badge) {
   flex-basis: 100%;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 400;
   color: var(--t3);
   line-height: 1.45;
@@ -213,10 +210,10 @@ body.pw::before {
 
 .set-fixed {
   flex: none;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   padding: 2px 9px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--hover);
 }
 
@@ -224,7 +221,7 @@ body.pw::before {
   flex: 0 1 auto;
   max-width: 62%;
   text-align: right;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   line-height: 1.45;
   overflow-wrap: anywhere;

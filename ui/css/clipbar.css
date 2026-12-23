@@ -1,0 +1,65 @@
+/* 截图工具条 / 结果面板 · Design System V4
+ * 颜色全部走 themes.css token，不写独立 hex 字面量。 */
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+body { font: var(--fs-md)/1.4 var(--font-sans); color: var(--t1); }
+
+#wrap { padding: 6px 4px; display: flex; flex-direction: column; gap: 6px; }
+
+/* ── 工具条 ─────────────────────────────────────────────────── */
+#tb {
+  display: flex; align-items: center; gap: 3px; padding: 5px 6px;
+  border-radius: var(--r-panel);
+  background: var(--shell-surface);
+  border: 1px solid var(--shell-border);
+  box-shadow: var(--shell-rim), var(--shadow-shell);
+  backdrop-filter: blur(16px);
+}
+#tb button {
+  appearance: none; border: 0; background: transparent; color: var(--t1);
+  font: inherit; padding: 6px 9px; border-radius: var(--r-row); cursor: pointer;
+  white-space: nowrap; display: inline-flex; align-items: center; gap: 5px;
+}
+#tb button svg { width: 15px; height: 15px; flex: none; }
+#tb button:hover { background: var(--hover); }
+#tb button:active { background: var(--surface-3); }
+#tb button:disabled { opacity: 0.45; cursor: default; }
+#tb .sep { width: 1px; height: 16px; background: var(--shell-border); margin: 0 2px; }
+#tb .grow { flex: 1; }
+#tb .x { color: var(--t3); padding: 6px 8px; }
+
+/* 尺寸读数：等宽数字置灰对齐 */
+#tb .sv {
+  font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--t3);
+  margin-left: 2px; font-variant-numeric: tabular-nums;
+}
+
+/* ── 结果面板 ───────────────────────────────────────────────── */
+#res {
+  display: none; margin: 0 2px; padding: 8px 10px; border-radius: var(--r-card);
+  background: var(--shell-surface);
+  border: 1px solid var(--shell-border);
+  box-shadow: var(--shell-rim), var(--shadow-shell);
+}
+#res.show { display: block; }
+#res .h { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font: var(--fs-sm)/1.4 var(--font-sans); color: var(--t3); }
+#res .h .t { flex: 1; }
+#res .h button {
+  appearance: none; border: 0; border-radius: var(--r-ctrl); padding: 3px 8px;
+  font: inherit; font-size: var(--fs-sm); cursor: pointer;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent);
+}
+#res .h button:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+#res textarea {
+  width: 100%; height: 72px; resize: none; border: 0; outline: 0; background: transparent;
+  color: var(--t1); font: var(--fs-sm)/1.5 var(--font-sans);
+}
+
+/* ── 轻提示 ─────────────────────────────────────────────────── */
+#toast {
+  position: absolute; left: 14px; top: 46px;
+  font: var(--fs-sm)/1.4 var(--font-sans); display: none;
+}
+#toast.ok { color: var(--st-run); }
+#toast.bad { color: var(--st-err); }

@@ -26,16 +26,16 @@
 .pw-nav button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
   height: 32px;
   padding: 0 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease;
@@ -53,18 +53,31 @@
   font-weight: 600;
 }
 
-.pw-nav button .n-dot {
-  width: 6px;
-  height: 6px;
+/* 导航线性图标：16px，未选中 t2，选中 t1，140ms 缓动 */
+.pw-nav button .n-ico {
   flex: none;
-  border-radius: 50%;
-  background: var(--t3);
-  opacity: 0.55;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--t2);
+  transition: color 140ms var(--ease-out);
 }
 
-.pw-nav button.on .n-dot {
-  background: var(--t1);
-  opacity: 0.9;
+.pw-nav button .n-ico svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pw-nav button.on .n-ico {
+  color: var(--t1);
 }
 
 .pw-content {
@@ -95,7 +108,7 @@
 }
 
 .pw-title {
-  font-size: 15px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   letter-spacing: -0.005em;
   color: var(--t1);
@@ -105,7 +118,7 @@
 .pw-title small {
   display: block;
   margin-top: 3px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 400;
   color: var(--t3);
   line-height: 1.45;
@@ -127,7 +140,7 @@
 
 .set-hint {
   flex-basis: 100%;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   line-height: 1.45;
 }
@@ -135,12 +148,12 @@
 .set-sel {
   height: 30px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   border: 1px solid var(--shell-border);
-  background: var(--shell-bg);
+  background: var(--surface-2);
   color: var(--t1);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   outline: none;
   max-width: 100%;
 }
@@ -177,14 +190,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--t1);
 }
 
 .set-item .nm small {
   margin-left: 6px;
   color: var(--t3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .set-item .mv {
@@ -193,11 +206,11 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1;
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease;
@@ -220,7 +233,7 @@
 
 .set-empty {
   padding: 10px 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
@@ -237,10 +250,10 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: var(--r-row);
   background: var(--shell-bg);
   border: 1px solid var(--shell-border);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   color: var(--t2);
   user-select: text;
@@ -309,11 +322,11 @@
   gap: 8px;
   padding: 7px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   background: color-mix(in srgb, var(--t1) 5%, transparent);
   color: var(--t1);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -324,7 +337,7 @@
 
 .set-loc button small {
   color: var(--t3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -332,7 +345,7 @@
 /* 外观页的小标题（在卡片内部） */
 .set-card .set-sub-h {
   padding: 10px 0 2px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--t3);
   letter-spacing: 0.02em;
@@ -365,11 +378,11 @@
 }
 
 .pw-about b {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 600;
 }
 
 .pw-about span {
   color: var(--t3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }

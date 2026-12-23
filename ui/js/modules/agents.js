@@ -163,6 +163,10 @@
     const diagBtn = r.diag
       ? `<button class="row-diag" data-row-act="diag" data-agent-diag="${I.esc(r.app)}" title="查看探针诊断">诊断</button>`
       : "";
+    // 一键「标为误报」：状态不准时记录到本地指标（不上报），供误报率统计
+    const fpBtn = r.state
+      ? `<button class="row-fp" data-row-act="fp" data-fp-app="${I.esc(r.app)}" data-fp-state="${I.esc(r.state || "")}" data-fp-text="${I.esc(r.text || "")}" title="这条状态不准？标为误报并记录（本地）">误报</button>`
+      : "";
     return `
       <div class="agent-group${diagOpen}" data-app="${I.esc(r.app)}">
         <div class="row agent-row${isOff(r) ? " off" : ""}${r.needs_action ? " wait" : ""}" data-app="${I.esc(
@@ -176,6 +180,7 @@
           <span class="grow"></span>
           ${when}
           ${tailHtml(r)}
+          ${fpBtn}
           ${diagBtn}
           <button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>
         </div>

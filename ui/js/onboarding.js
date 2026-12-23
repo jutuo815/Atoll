@@ -1,8 +1,43 @@
 // 首次启动引导：扫描 Agent（可勾选）→ 搜索选城市 → 选停靠边 / 开机自启 → 热键自检 → 完成
 (() => {
-  const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+  const I = window.Atoll || {};
+  const invoke = (cmd, args) =>
+    I.invoke ? I.invoke(cmd, args || {}) : Promise.resolve(undefined);
   const $ = (s) => document.querySelector(s);
   const esc = (s) => window.AtollUtil.esc(s);
+
+  // ── 主题：配置优先，theme=null 跟随系统；无 Tauri 环境静默兜底 ──
+  const media =
+    typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let cfgTheme = null;
+  function applyTheme(theme) {
+    cfgTheme = theme || null;
+    const root = document.documentElement;
+    if (root) root.dataset.theme = cfgTheme || (media && media.matches ? "ink" : "porcelain");
+  }
+  (async () => {
+    try {
+      if (I.cfg && I.cfg.load) await I.cfg.load();
+      applyTheme(I.cfg && I.cfg.get ? I.cfg.get().theme : null);
+    } catch (_) {
+      applyTheme(null);
+    }
+    if (I.listen) {
+      I.listen("atoll://cfg-changed", async () => {
+        try {
+          if (I.cfg && I.cfg.load) await I.cfg.load();
+          applyTheme(I.cfg.get().theme);
+        } catch (_) {
+          applyTheme(null);
+        }
+      });
+    }
+    if (media) {
+      media.addEventListener("change", () => {
+        if (!cfgTheme) applyTheme(null);
+      });
+    }
+  })();
 
   // 默认城市改为中性城市（北京）；其余城市通过顶部搜索框实时检索
   const DEFAULTS = [

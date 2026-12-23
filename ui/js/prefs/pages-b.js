@@ -17,9 +17,9 @@
     const hkBadge = (id) => {
       const h = hkItems.find((x) => x.id === id);
       if (!h) return "";
-      if (!h.ok) return `<div class="set-sub" style="color:var(--st-err,#e0433a)">未注册：${esc(h.error || "热键被占用")}，请换一个组合键后重新应用</div>`;
+      if (!h.ok) return `<div class="set-sub" style="color:var(--st-err)">未注册：${esc(h.error || "热键被占用")}，请换一个组合键后重新应用</div>`;
       if (h.fallback_from)
-        return `<div class="set-sub" style="color:#d29922">配置的 ${esc(h.fallback_from)} 被占用，当前临时使用 ${esc(h.key)}</div>`;
+        return `<div class="set-sub" style="color:var(--st-warn)">配置的 ${esc(h.fallback_from)} 被占用，当前临时使用 ${esc(h.key)}</div>`;
       return `<div class="set-sub">已注册 ✓</div>`;
     };
     const to = String(c.to || "中文").toLowerCase() === "english" || c.to === "en" ? "en" : "zh";
@@ -154,7 +154,7 @@
     const ups = cfg().updates || {};
     const ur = S.updateState.res;
     const updMsg = S.updateState.text
-      ? `<div class="set-hint" style="color:${S.updateState.ok === false ? "var(--st-err, #e0433a)" : "var(--t2)"}">${esc(
+      ? `<div class="set-hint" style="color:${S.updateState.ok === false ? "var(--st-err)" : "var(--t2)"}">${esc(
           S.updateState.text
         )}</div>`
       : "";

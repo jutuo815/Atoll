@@ -1,10 +1,11 @@
 // 截图选区下方工具条：复制 / 本地 OCR 提字 / 翻译 / 贴图置顶 / 保存
 (() => {
+  const I = window.Atoll || {};
   const q = new URLSearchParams(location.search);
   const name = q.get("name") || "";
   const w = q.get("w") || "";
   const h = q.get("h") || "";
-  const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+  const invoke = (cmd, args) => (I.invoke ? I.invoke(cmd, args || {}) : Promise.resolve(undefined));
   const $ = (s) => document.querySelector(s);
   const out = $("#out");
   const res = $("#res");
@@ -12,11 +13,45 @@
   let toastTimer = 0;
   let lastText = "";
 
+  // ── 主题：配置优先，theme=null 跟随系统；无 Tauri 环境静默兜底 ──
+  const media =
+    typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let cfgTheme = null;
+  function applyTheme(theme) {
+    cfgTheme = theme || null;
+    const root = document.documentElement;
+    if (root) root.dataset.theme = cfgTheme || (media && media.matches ? "ink" : "porcelain");
+  }
+  (async () => {
+    try {
+      const cfg = await invoke("get_config");
+      applyTheme(cfg && cfg.theme);
+    } catch (_) {
+      applyTheme(null);
+    }
+    if (I.listen) {
+      I.listen("atoll://cfg-changed", async () => {
+        try {
+          const cfg = await invoke("get_config");
+          applyTheme(cfg && cfg.theme);
+        } catch (_) {
+          applyTheme(null);
+        }
+      });
+    }
+    if (media) {
+      media.addEventListener("change", () => {
+        if (!cfgTheme) applyTheme(null);
+      });
+    }
+  })();
+
   $("#sz").textContent = w && h ? `${w}×${h}` : "";
 
   function toast(msg, ok) {
     toastEl.textContent = msg;
-    toastEl.style.color = ok === false ? "#ffb4b4" : "#b8f0c8";
+    toastEl.classList.toggle("ok", ok !== false);
+    toastEl.classList.toggle("bad", ok === false);
     toastEl.style.display = "block";
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -48,7 +83,8 @@
       return;
     }
     if (!name) return;
-    const old = btn.textContent;
+    const label = btn.querySelector("span");
+    const old = label ? label.textContent : "";
     if (a === "copy") {
       btn.disabled = true;
       try {
@@ -87,7 +123,7 @@
     }
     if (a === "ocr") {
       btn.disabled = true;
-      btn.textContent = "识别中…";
+      if (label) label.textContent = "识别中…";
       try {
         const text = await invoke("clip_ocr", { name });
         showText("本地 OCR 结果", text);
@@ -96,13 +132,13 @@
         toast(`OCR 失败：${e}`, false);
       } finally {
         btn.disabled = false;
-        btn.textContent = old;
+        if (label) label.textContent = old;
       }
       return;
     }
     if (a === "trans") {
       btn.disabled = true;
-      btn.textContent = "翻译中…";
+      if (label) label.textContent = "翻译中…";
       try {
         const r = await invoke("clip_translate", { name });
         const text = (r && r.text) || "";
@@ -121,7 +157,7 @@
         toast(`翻译失败：${e}`, false);
       } finally {
         btn.disabled = false;
-        btn.textContent = old;
+        if (label) label.textContent = old;
       }
     }
   }

@@ -32,6 +32,25 @@
     return Number.isInteger(n) ? String(n) : n.toFixed(1);
   }
 
+  /* 时间戳兜底：仅保留有限正数；0 / 非法 / 未来值返回 null，避免出现 NaN */
+  function validMs(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n;
+  }
+
+  /* 相对时间：返回 { minutes, label }；无法解析（非法 / 0 / 未来）返回 null */
+  function timeAgo(ms) {
+    const n = validMs(ms);
+    if (n === null) return null;
+    const d = Date.now() - n;
+    if (!Number.isFinite(d) || d < 0) return null;
+    if (d < 60_000) return { minutes: 0, label: "刚刚" };
+    if (d < 3_600_000) return { minutes: Math.floor(d / 60_000), label: `${Math.floor(d / 60_000)} 分钟前` };
+    if (d < 86_400_000) return { minutes: Math.floor(d / 3_600_000) * 60, label: `${Math.floor(d / 3_600_000)} 小时前` };
+    return { minutes: Math.floor(d / 86_400_000) * 1440, label: `${Math.floor(d / 86_400_000)} 天前` };
+  }
+
   function renderWinBar(w) {
     const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
     const lvl = levelOf(pct, w.level);
@@ -163,11 +182,54 @@
     return `<div class="q-drawer">${blocks.join("")}</div>`;
   }
 
-  function cardHead(r, paceTag, expandable, isOpen) {
+  /* 阅读可信度徽标：exact 不标记；estimated/inferred/stale 灰徽并降级；reading 缺失走旧契约 */
+  function readingMeta(r) {
+    const reading = r && r.reading;
+    const conf = reading && typeof reading.confidence === "string" ? reading.confidence : "";
+    const at = validMs(reading && reading.fetched_at) || validMs(r.last_success_at);
+    const ago = at ? timeAgo(at) : null;
+    const sampleAt = ago ? ` · 采样于 ${ago.label}` : "";
+
+    if (conf === "estimated") {
+      return { badge: `<span class="q-conf" title="估算值${sampleAt}">估算</span>`, lowConf: true };
+    }
+    if (conf === "inferred") {
+      return { badge: `<span class="q-conf" title="推断值${sampleAt}">推断</span>`, lowConf: true };
+    }
+    if (conf === "stale") {
+      const agoText = ago && ago.minutes > 0 ? ` · ${ago.minutes} 分钟前` : "";
+      return { badge: `<span class="q-stale" title="缓存快照${sampleAt}">缓存${agoText}</span>`, lowConf: true };
+    }
+    // 向后兼容：旧快照 / 旧后端无 reading，沿用原「缓存」徽标口径
+    if (r && r.freshness === "stale") {
+      const title = r.error_hint ? `接口失败，显示缓存快照：${r.error_hint}` : "接口限流或离线，显示缓存快照";
+      return { badge: `<span class="q-stale" title="${I.esc(title)}">缓存</span>`, lowConf: false };
+    }
+    return { badge: "", lowConf: false };
+  }
+
+  /* 数值异常徽标：后端已保留上次可信值，卡片不隐藏，仅醒目标注 reasons */
+  function sanityMeta(r) {
+    const s = r && r.sanity;
+    if (!s || s.ok !== false) return { badge: "", abnormal: false };
+    const reasons = Array.isArray(s.reasons) ? s.reasons.filter(Boolean).map(String) : [];
+    const title = reasons.length ? reasons.join("；") : "数值异常";
+    return { badge: `<span class="q-abn" title="${I.esc(title)}">数值异常</span>`, abnormal: true };
+  }
+
+  /* 汇总单卡元信息：低置信 / 数值异常 class + 两类徽标，供三种卡片头复用 */
+  function rowMeta(r) {
+    const read = readingMeta(r);
+    const sane = sanityMeta(r);
+    const cls = [read.lowConf ? "is-lowconf" : "", sane.abnormal ? "is-abnormal" : ""]
+      .filter(Boolean)
+      .join(" ");
+    return { cls, confBadge: read.badge, abnBadge: sane.badge };
+  }
+
+  function cardHead(r, paceTag, expandable, isOpen, meta) {
     const plan = r.plan ? `<span class="q-plan">${I.esc(r.plan)}</span>` : "";
     const run = r.running ? `<span class="q-run" title="正在运行">运行中</span>` : "";
-    const staleTitle = r.error_hint ? `接口失败，显示缓存快照：${r.error_hint}` : "接口限流或离线，显示缓存快照";
-    const stale = r.freshness === "stale" ? `<span class="q-stale" title="${I.esc(staleTitle)}">缓存</span>` : "";
     const errBadge = r.error_kind && r.freshness !== "stale"
       ? `<span class="q-err" title="${I.esc(r.error || "")}">取数失败</span>`
       : "";
@@ -180,20 +242,24 @@
       : "";
     return `<div class="q-stats-head">
       <span class="q-name">${I.esc(r.name || "")}</span>
-      ${plan}${run}${paceTag || ""}${stale}${errBadge}${conn}${src}${chev}
+      ${plan}${run}${paceTag || ""}${meta.confBadge}${errBadge}${meta.abnBadge}${conn}${src}${chev}
     </div>`;
   }
 
   function errorLine(r) {
     if (!r || !r.error_hint) return "";
     const raw = r.error ? ` · ${r.error}` : "";
-    return `<div class="q-err-line" title="${I.esc((r.error || "") + raw)}">⚠ ${I.esc(r.error_hint)}</div>`;
+    const ago = timeAgo(validMs(r.last_success_at));
+    const lastOk = ago ? ` · 上次成功 ${ago.label}` : "";
+    const titleText = (r.error || "") + raw + lastOk;
+    return `<div class="q-err-line" title="${I.esc(titleText)}">${I.esc(r.error_hint)}${I.esc(lastOk)}</div>`;
   }
 
   function percentRow(r) {
     const key = r.app || r.name || "";
     const expandable = hasDetailDrawer(r);
     const isOpen = expandable && expanded.has(key);
+    const meta = rowMeta(r);
     const groups = Array.isArray(r.groups) && r.groups.length ? r.groups : null;
     const wins = Array.isArray(r.windows) && r.windows.length ? r.windows : null;
     const credText = creditSummaryText(r.credits);
@@ -215,8 +281,8 @@
           </div>`;
         })
         .join("");
-      return `<div class="q-row q-dual${isOpen ? " is-open" : ""}">
-        ${cardHead(r, "", expandable, isOpen)}
+      return `<div class="q-row q-dual ${meta.cls}${isOpen ? " is-open" : ""}">
+        ${cardHead(r, "", expandable, isOpen, meta)}
         <div class="q-grp-list">${blocks}</div>
         ${subLine}${errorLine(r)}${drawer}
       </div>`;
@@ -228,8 +294,8 @@
         ? `<span class="q-pace-tag" title="当前消耗快于时间进度">${I.esc(fastWin.eta || "消耗偏快")}</span>`
         : "";
       const bars = wins.map(renderWinBar).join("");
-      return `<div class="q-row q-dual${isOpen ? " is-open" : ""}">
-        ${cardHead(r, paceTag, expandable, isOpen)}
+      return `<div class="q-row q-dual ${meta.cls}${isOpen ? " is-open" : ""}">
+        ${cardHead(r, paceTag, expandable, isOpen, meta)}
         <div class="q-win-list">${bars}</div>
         ${subLine}${errorLine(r)}${drawer}
       </div>`;
@@ -242,8 +308,8 @@
       r.note || briefParts.length
         ? `<div class="q-local-line">${I.esc([r.note, ...briefParts].filter(Boolean).join(" · "))}</div>`
         : "";
-    return `<div class="q-row q-dual${isOpen ? " is-open" : ""}">
-      ${cardHead(r, "", expandable, isOpen)}
+    return `<div class="q-row q-dual ${meta.cls}${isOpen ? " is-open" : ""}">
+      ${cardHead(r, "", expandable, isOpen, meta)}
       <div class="q-win-row">
         <span class="q-win-lbl">余</span>
         <span class="qbar ${lvl}"><i style="width:${pct}%"></i></span>
@@ -258,6 +324,7 @@
     const key = r.app || r.name || "";
     const expandable = hasDetailDrawer(r);
     const isOpen = expandable && expanded.has(key);
+    const meta = rowMeta(r);
     const items = Array.isArray(r.items) ? r.items : [];
     const cards = items
       .map(
@@ -268,18 +335,20 @@
       )
       .join("");
     const drawer = isOpen ? renderDetailDrawer(r) : "";
-    return `<div class="q-row q-stats${isOpen ? " is-open" : ""}">
-      ${cardHead(r, "", expandable, isOpen)}
+    return `<div class="q-row q-stats ${meta.cls}${isOpen ? " is-open" : ""}">
+      ${cardHead(r, "", expandable, isOpen, meta)}
       ${cards ? `<div class="q-stats-grid">${cards}</div>` : ""}
       ${errorLine(r)}${drawer}
     </div>`;
   }
 
   function noneRow(r) {
-    return `<div class="q-row q-none">
+    const meta = rowMeta(r);
+    const errBadge = r.error_hint ? `<span class="q-err" title="${I.esc(r.error || "")}">取数失败</span>` : "";
+    return `<div class="q-row q-none ${meta.cls}">
       <span class="q-name">${I.esc(r.name || "")}</span>
       <span class="q-note" title="${I.esc(r.note || "")}">${I.esc(r.note || "")}</span>
-      ${r.error_hint ? `<span class="q-err" title="${I.esc(r.error || "")}">取数失败</span>` : ""}
+      ${meta.confBadge}${meta.abnBadge}${errBadge}
     </div>`;
   }
 
@@ -316,6 +385,7 @@
       }
       const head = `<div class="q-top-bar">
         <span class="q-top-cnt">${I.esc(headParts.join(" · "))}</span>
+        <button class="q-top-btn" data-quota-export="1" title="导出脱敏诊断文件（仅本地保存）">导出诊断</button>
         <button class="q-top-btn" data-quota-refresh="1" title="清除缓存并立即刷新额度">刷新</button>
       </div>`;
 
@@ -331,7 +401,15 @@
         ? `<div class="q-unmetered">不计额：${I.esc(unmetered.join(" · "))}</div>`
         : "";
 
-      return `${head}${body}${foot}`;
+      // 凭据续期只读 / 停用提醒（写回保命降级后明确告知用户去原工具刷新）
+      const rn = data && data.oauth_renewal && Array.isArray(data.oauth_renewal.reminders)
+        ? data.oauth_renewal.reminders.filter(Boolean)
+        : [];
+      const remind = rn.length
+        ? `<div class="q-oauth-warn" role="status">${rn.map((m) => `<div>${I.esc(m)}</div>`).join("")}</div>`
+        : "";
+
+      return `${head}${remind}${body}${foot}`;
     },
 
     onMount: (root) => {
@@ -376,7 +454,7 @@
       const label =
         (tipParts.length ? tipParts.join(" · ") : `额度最低 ${worst}%`) +
         (near ? " · 接近阈值" : "");
-      return `<span class="bi-ico ${lvl}${near ? " pulse" : ""}" title="${I.esc(label)}">${
+      return `<span class="bi-ico ${lvl}" title="${I.esc(label)}">${
         I.icons.wallet
       }${lvl ? '<i class="bi-dot"></i>' : ""}</span>`;
     },

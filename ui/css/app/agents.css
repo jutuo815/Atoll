@@ -13,7 +13,7 @@
   background: var(--st-wait);
   color: var(--on-accent);
   font-style: normal;
-  font-size: 8.5px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   line-height: 12px;
   text-align: center;
@@ -26,24 +26,32 @@
   color: var(--on-deep);
 }
 
-/* ── 探针诊断轻量入口（diag 存在才渲染，缺失不影响布局）── */
+/* ── 探针诊断轻量入口（diag 存在才渲染，缺失不影响布局）──
+   低频操作默认行内隐藏，仅在悬停 / 高亮 / 菜单打开时显现，极简文本按钮无彩框 */
 .row-diag {
   flex: none;
   height: 20px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--t1) 14%, transparent);
-  border-radius: 999px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t3);
   font: inherit;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   cursor: pointer;
-  transition: color 120ms ease, border-color 120ms ease;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.agent-row:hover .row-diag,
+.agent-row.hl .row-diag,
+.agent-row.menu-open .row-diag {
+  opacity: 1;
 }
 
 .row-diag:hover {
   color: var(--t1);
-  border-color: color-mix(in srgb, var(--t1) 28%, transparent);
+  background: var(--hover);
 }
 
 .agent-diag {
@@ -78,8 +86,8 @@
   gap: 4px;
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 7px;
-  font-size: 10.5px;
+  border-radius: var(--r-ctrl);
+  font-size: var(--fs-2xs);
   color: var(--t2);
   background: color-mix(in srgb, var(--t1) 6%, transparent);
 }
@@ -118,4 +126,36 @@
   flex: none;
   color: var(--t3);
   font-variant-numeric: tabular-nums;
+}
+
+/* 一键「标为误报」：低频文本按钮，随悬停 / 高亮 / 菜单显现 */
+.agent-row .row-fp {
+  margin-left: 4px;
+  padding: 1px 6px;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--t3);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-ctrl);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.agent-row:hover .row-fp,
+.agent-row.hl .row-fp,
+.agent-row.menu-open .row-fp {
+  opacity: 1;
+}
+.agent-row .row-fp:hover {
+  color: var(--t1);
+  background: var(--hover);
+}
+.agent-row .row-fp:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.agent-appr-card button.armed {
+  outline: 2px solid var(--st-warn, var(--t2));
+  outline-offset: 1px;
 }

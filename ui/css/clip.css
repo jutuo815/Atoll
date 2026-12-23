@@ -1,0 +1,93 @@
+/* 截图框选覆盖层 · Design System V4
+ * 压暗幕布保留原有 rgba 压暗效果；选区/浮标/胶囊全部走 themes.css 材质 token。 */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#veil {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 10, 14, 0.34);
+}
+
+/* ── 选区：1px 精密白线 + 外侧细暗影 ─────────────────────────── */
+#sel {
+  position: fixed;
+  display: none;
+  border: 1px solid var(--on-deep);
+  box-shadow:
+    0 0 0 100vmax rgba(8, 10, 14, 0.34),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.55);
+  border-radius: 2px;
+  pointer-events: none;
+}
+#sel.on {
+  display: block;
+}
+
+/* 四角把手：6px 圆形精密锚点 */
+#sel i {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  background: var(--on-deep);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+#sel i:nth-child(1) { left: -4px; top: -4px; }
+#sel i:nth-child(2) { right: -4px; top: -4px; }
+#sel i:nth-child(3) { left: -4px; bottom: -4px; }
+#sel i:nth-child(4) { right: -4px; bottom: -4px; }
+
+/* ── 尺寸浮标：键帽样式，等宽数字 ────────────────────────────── */
+#size {
+  position: fixed;
+  display: none;
+  padding: 3px 7px;
+  border-radius: var(--r-ctrl);
+  background: var(--shell-elevated);
+  border: 1px solid var(--shell-border);
+  color: var(--t1);
+  font: var(--fs-sm)/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: var(--shadow-shell);
+}
+#size.on {
+  display: block;
+}
+
+/* ── 顶部提示胶囊 ───────────────────────────────────────────── */
+#hint {
+  position: fixed;
+  left: 50%;
+  top: 18px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  background: var(--shell-elevated);
+  border: 1px solid var(--shell-border);
+  color: var(--t1);
+  font: var(--fs-sm)/1.3 var(--font-sans);
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: var(--shell-rim), var(--shadow-shell);
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+#hint b {
+  color: var(--st-wait);
+  font-weight: 600;
+}
+body.done #hint {
+  opacity: 0;
+}

@@ -12,7 +12,7 @@ body {
   height: 100%;
   background: transparent;
   overflow: hidden;
-  font-family: "Segoe UI Variable Text", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
+  font-family: var(--font-sans);
   color: var(--t1);
   -webkit-font-smoothing: antialiased;
 }
@@ -21,16 +21,17 @@ body {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--shell-bg);
+  background: var(--shell-surface);
   border: 1px solid var(--shell-border);
-  border-radius: 16px;
-  box-shadow: var(--shell-highlight), var(--shadow-shell);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shell-rim), var(--shadow-shell);
   overflow: hidden;
 }
 
 .t-top {
+  position: relative;
   flex: 0 0 auto;
-  height: 52px;
+  height: 54px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -38,6 +39,16 @@ body {
   border-bottom: 1px solid var(--divider);
   cursor: move;
   user-select: none;
+}
+
+/* 顶部极淡 1px 光带 */
+.t-top::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--t1) 14%, transparent), transparent);
+  pointer-events: none;
 }
 
 .t-top .t-in,
@@ -59,7 +70,7 @@ body {
   height: 18px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -72,8 +83,8 @@ body {
   outline: 0;
   background: transparent;
   color: var(--t1);
-  font: inherit;
-  font-size: 15px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-lg);
   letter-spacing: -0.01em;
 }
 
@@ -81,11 +92,21 @@ body {
   color: var(--t3);
 }
 
+/* 微胶囊结果计数器 */
 .t-count {
   flex: 0 0 auto;
-  font-size: 11px;
+  min-width: 34px;
+  padding: 2px 8px;
+  text-align: center;
+  font-size: var(--fs-xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  border-radius: var(--r-pill);
+}
+
+.t-count:empty {
+  background: transparent;
 }
 
 .t-x {
@@ -93,7 +114,7 @@ body {
   width: 26px;
   height: 26px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t3);
   display: inline-flex;
@@ -109,7 +130,7 @@ body {
   display: block;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: round;
 }
 
@@ -148,7 +169,7 @@ body {
   gap: 10px;
   min-height: 52px;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: var(--r-row);
   cursor: pointer;
   min-width: 0;
   transition: background 120ms ease;
@@ -158,20 +179,26 @@ body {
   background: var(--hover);
 }
 
+/* 当前选中：柔和表面底 + 极微内描边压感 */
 .t-row.on {
   background: var(--active-pill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t1) 6%, transparent);
 }
 
+/* 数字快捷键徽标：与键帽体系对齐（等宽微字 + 1px 描边 + 底部立体底边） */
 .t-num {
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
   display: grid;
   place-items: center;
-  border-radius: 5px;
-  background: var(--shell-elevated);
+  border-radius: var(--r-ctrl);
+  background: var(--surface-2);
+  border: 1px solid var(--shell-border);
+  box-shadow: 0 1px 0 var(--divider);
   color: var(--t2);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -186,10 +213,10 @@ body {
   height: 40px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
-  background: var(--shell-elevated);
+  border-radius: var(--r-ctrl);
+  background: var(--surface-2);
   color: var(--t2);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
 }
 
 .t-row .t-kind.k-image {
@@ -200,13 +227,17 @@ body {
   color: var(--st-wait);
 }
 
+/* 透明 PNG 棋盘格暗纹底（纯 token 写法） */
 .t-thumb {
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
-  border-radius: 7px;
+  border-radius: var(--r-ctrl);
   overflow: hidden;
-  background: var(--shell-elevated);
+  background: repeating-conic-gradient(
+    color-mix(in srgb, var(--t3) 12%, transparent) 0 25%,
+    transparent 0 50%
+  ) 0 0 / 12px 12px;
   display: grid;
   place-items: center;
 }
@@ -226,7 +257,7 @@ body {
 }
 
 .t-preview {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--t1);
   white-space: nowrap;
   overflow: hidden;
@@ -234,7 +265,7 @@ body {
 }
 
 .t-meta {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
@@ -244,7 +275,7 @@ body {
 
 .t-pin {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--st-run);
 }
 
@@ -252,14 +283,14 @@ body {
   padding: 34px 18px;
   text-align: center;
   color: var(--t3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.9;
 }
 
 .t-empty b {
   display: block;
   color: var(--t2);
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   margin-bottom: 2px;
 }
@@ -276,12 +307,12 @@ body {
 }
 
 .t-side-title {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
 .t-side-text {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.65;
   color: var(--t1);
   white-space: pre-wrap;
@@ -289,18 +320,27 @@ body {
   margin: 0;
 }
 
+/* 代码 / 等宽文本预览 */
+.t-preview.mono,
+.t-side-text.mono {
+  font-family: var(--font-mono);
+}
+
 .t-side-img {
   width: 100%;
-  border-radius: 10px;
+  border-radius: var(--r-row);
   border: 1px solid var(--divider);
-  background: var(--shell-elevated);
+  background: repeating-conic-gradient(
+    color-mix(in srgb, var(--t3) 12%, transparent) 0 25%,
+    transparent 0 50%
+  ) 0 0 / 12px 12px;
   cursor: zoom-in;
 }
 
 .t-side-list {
   margin: 0;
   padding-left: 16px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.7;
   color: var(--t2);
 }
@@ -314,11 +354,11 @@ body {
 .t-btn {
   height: 26px;
   border: 0;
-  border-radius: 7px;
-  background: var(--shell-elevated);
+  border-radius: var(--r-ctrl);
+  background: var(--surface-2);
   color: var(--t2);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   padding: 0 10px;
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease;
@@ -343,7 +383,7 @@ body {
   gap: 10px;
   padding: 0 12px 0 14px;
   border-top: 1px solid var(--divider);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
@@ -353,16 +393,20 @@ body {
   text-overflow: ellipsis;
 }
 
-.t-keys b {
+/* 精密键帽：与搜索窗同一套键格规格 */
+.t-keys kbd {
   display: inline-block;
+  font-family: var(--font-mono);
   font-weight: 600;
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   line-height: 1;
   color: var(--t2);
-  background: var(--shell-elevated);
-  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--shell-border);
+  border-radius: var(--r-ctrl);
   padding: 2px 5px;
   margin: 0 1px;
+  box-shadow: 0 1px 0 var(--divider);
 }
 
 .t-note {

@@ -174,18 +174,15 @@
   }
 
   function metaHtml(r) {
-    const chips = [];
+    const parts = [];
     if (r.project) {
-      chips.push(
-        `<span class="ag-chip" title="${I.esc(r.branch ? r.project + " · " + r.branch : r.project)}">${I.esc(
-          r.project
-        )}</span>`
-      );
+      const meta = r.branch ? `${r.project} · ${r.branch}` : r.project;
+      parts.push(`<span class="ag-meta" title="${I.esc(meta)}">${I.esc(meta)}</span>`);
     }
     if (r.subagent_count > 0) {
-      chips.push(`<span class="ag-chip sub" title="并发子任务数">+${r.subagent_count}</span>`);
+      parts.push(`<span class="ag-sub-cnt" title="并发子任务数">+${r.subagent_count}</span>`);
     }
-    return chips.join("");
+    return parts.join("");
   }
 
   function tailHtml(r) {
@@ -210,15 +207,15 @@
     const proj = s.project || "";
     return `
       <div class="agent-appr-card${danger ? " danger" : ""}" data-appr-id="${I.esc(s.approval_id)}">
-        <div class="appr-head">
-          <span class="appr-tool">${danger ? "⚠ 高危 · " : ""}${I.esc(tool)}</span>
-          ${proj ? `<span class="ag-chip">${I.esc(proj)}</span>` : ""}
+        <div class="appr-head${danger ? " danger" : ""}">
+          <span class="appr-tool">${I.esc(tool)}</span>
+          ${proj ? `<span class="ag-meta">${I.esc(proj)}</span>` : ""}
         </div>
         <div class="appr-cmd" title="${I.esc(preview)}">${I.esc(preview)}</div>
         <div class="appr-btns">
-          <button class="appr-btn allow" data-appr-act="allow" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">${danger ? "确认允许" : "允许"}</button>
-          <button class="appr-btn deny" data-appr-act="deny" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">拒绝</button>
           <button class="appr-btn focus" data-appr-act="fallback" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">去窗口</button>
+          <button class="appr-btn deny" data-appr-act="deny" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">拒绝</button>
+          <button class="appr-btn allow" data-appr-act="allow" data-appr-id="${I.esc(s.approval_id)}" data-app="${I.esc(app)}" data-pid="${I.esc(pid)}" data-project="${I.esc(proj)}">${danger ? "确认允许" : "允许"}</button>
         </div>
       </div>`;
   }

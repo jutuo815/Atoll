@@ -58,7 +58,7 @@
   align-items: center;
   justify-content: center;
   color: var(--on-deep);
-  font-size: 15px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   border-radius: 50%;
   /* 底色缺省走品牌色；品牌色为空时由 CSS 变量兜底为中性灰 */
@@ -94,7 +94,7 @@
 }
 
 .ag-preview-src {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
@@ -109,7 +109,7 @@
   flex: 1 1 130px;
   min-width: 120px;
   height: 28px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .ag-layers {
@@ -124,17 +124,17 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 9px;
+  border-radius: var(--r-row);
   background: var(--shell-bg);
   border: 1px solid var(--shell-border);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .ag-layer .lamp {
   flex: none;
   width: 16px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 
@@ -166,8 +166,8 @@
 .ag-verdict {
   margin-top: 8px;
   padding: 6px 10px;
-  border-radius: 9px;
-  font-size: 12px;
+  border-radius: var(--r-row);
+  font-size: var(--fs-sm);
   color: var(--t1);
   background: color-mix(in srgb, var(--st-run) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--st-run) 30%, transparent);
@@ -178,7 +178,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--t2);
   cursor: pointer;
   user-select: none;
@@ -196,7 +196,7 @@
   height: 26px;
   padding: 0;
   border: 1px solid var(--shell-border);
-  border-radius: 7px;
+  border-radius: var(--r-ctrl);
   background: var(--shell-bg);
   cursor: pointer;
 }

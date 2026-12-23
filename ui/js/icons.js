@@ -32,10 +32,10 @@
     off: "--st-off",
   };
   const BEAN_FALLBACK = {
-    run: "#34d399",
-    wait: "#fbbf24",
-    err: "#f87171",
-    idle: "#5eead4",
+    run: "#30c48d",
+    wait: "#e8a838",
+    err: "#e5534b",
+    idle: "#4fd1c5",
     off: "#525866",
   };
   const RING_PATH = "M 812.70 402.55 A 320 320 0 1 1 621.45 211.30";
@@ -168,6 +168,15 @@
     retry: `<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>`,
     gear: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>`,
     dot: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>`,
+    /* ── 设置中心导航：24×24 线性图标（stroke-width 1.75 由 CSS 统一施加）── */
+    sliders: `<svg viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3"/><path d="M14 2v4M8 10v4M16 18v4"/></svg>`,
+    palette: `<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18c1.2 0 1.6-.9 1.6-1.7 0-1.1-.9-1.4-.9-2.4 0-1 .8-1.7 1.8-1.7H17a4.5 4.5 0 0 0 4.5-4.5A8.5 8.5 0 0 0 12 3z"/><circle cx="7.5" cy="10" r="1"/><circle cx="10.5" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="17" cy="10.5" r="1"/></svg>`,
+    layout: `<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>`,
+    grid: `<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>`,
+    weather: `<svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><path d="M12.5 17h4a3.5 3.5 0 0 0 .2-7 5.5 5.5 0 0 0-10.5 1.3A3.1 3.1 0 0 0 7 17h5.5z"/></svg>`,
+    cpu: `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>`,
+    keyboard: `<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M17 10h.01M7 14h10"/></svg>`,
+    info: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>`,
   };
 
   const badge = (tint, icon, extra = "") =>

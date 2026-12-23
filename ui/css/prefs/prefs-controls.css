@@ -6,19 +6,19 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--t3) 16%, transparent);
+  border-radius: var(--r-row);
+  background: var(--surface-2);
 }
 
 .seg-btn {
   height: 24px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -29,11 +29,19 @@
   color: var(--t1);
 }
 
+/* 选中滑块：暗色略高于底槽的实体块 + 顶部微高光；浅色纯白浮块 + 轻投影 */
 .seg-btn.on {
-  background: color-mix(in srgb, var(--t1) 13%, transparent);
+  background: var(--surface-3);
   color: var(--t1);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--t1) 10%, transparent),
+    0 1px 2px color-mix(in srgb, var(--mix-dark) 18%, transparent);
+}
+
+[data-theme="porcelain"] .seg-btn.on {
+  background: var(--surface-1);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--t1) 6%, transparent),
+    0 1px 2px color-mix(in srgb, var(--mix-dark) 12%, transparent);
 }
 
 /* ── Toggle Switch ────────────────────────────────────── */
@@ -44,10 +52,10 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--t3) 38%, transparent);
   cursor: pointer;
-  transition: background 180ms var(--ease);
+  transition: background var(--dur-base) var(--ease-out);
 }
 
 .sw i {
@@ -58,8 +66,8 @@
   height: 18px;
   border-radius: 50%;
   background: var(--knob);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-  transition: transform 180ms var(--ease);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--mix-dark) 28%, transparent);
+  transition: transform var(--dur-base) var(--ease-spring);
 }
 
 .sw.on {
@@ -90,7 +98,7 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .set-line b {
@@ -99,7 +107,7 @@
 }
 
 .set-line span {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -109,14 +117,14 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--t2);
 }
 
 .set-sub .dim {
   font-weight: 400;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
@@ -135,12 +143,12 @@
 .set-in {
   height: 30px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   border: 1px solid var(--shell-border);
-  background: var(--shell-bg);
+  background: var(--surface-2);
   color: var(--t1);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   outline: none;
   transition: border-color 140ms ease, box-shadow 140ms ease;
   user-select: text;
@@ -151,9 +159,11 @@
   color: var(--t3);
 }
 
-.set-in:focus {
-  border-color: color-mix(in srgb, var(--t1) 34%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--t1) 7%, transparent);
+/* 聚焦双环：1px 主色边框 + 3px 14% 柔和光晕 */
+.set-in:focus,
+.set-sel:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .set-form .set-in {
@@ -188,7 +198,8 @@
 .pw-body .chip {
   background: color-mix(in srgb, var(--t1) 7%, transparent);
   color: var(--t1);
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  border-radius: var(--r-ctrl);
 }
 
 .pw-body .chip:hover {
@@ -208,7 +219,7 @@
 .pw-body .chip.mini {
   height: 24px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 .pw-body .chip.danger {
@@ -230,7 +241,7 @@
 }
 
 .pw-body .dim {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 

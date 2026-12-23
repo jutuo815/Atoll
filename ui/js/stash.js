@@ -34,6 +34,18 @@
     return window.AtollUtil.relTime(ms);
   }
 
+  /** 粗判代码 / 等宽文本：含常见代码符号或关键字行，预览走等宽字体 */
+  function looksCode(s) {
+    const v = String(s || "");
+    if (!v) return false;
+    if (/[{};]|=>|->|\/\//.test(v)) return true;
+    const lines = v.split(/\n+/).filter((l) => l.trim());
+    return (
+      lines.length >= 2 &&
+      /^\s*(const|let|var|function|def|import|export|if|for|while|class|#|SELECT)/i.test(lines[0])
+    );
+  }
+
   function metaOf(it) {
     const bits = [];
     if (it.source) bits.push(it.source);
@@ -76,7 +88,7 @@
       ${num}
       ${face}
       <span class="t-main">
-        <span class="t-preview">${esc(it.preview || "(空)")}</span>
+        <span class="t-preview${looksCode(it.preview) ? " mono" : ""}">${esc(it.preview || "(空)")}</span>
         <span class="t-meta">${esc(metaOf(it))}</span>
       </span>
       ${it.pinned ? `<span class="t-pin">钉</span>` : ""}
@@ -105,7 +117,7 @@
       body = `<div class="t-side-title">${it.files} 个文件</div>
         <ul class="t-side-list">${(it.file_names || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
     } else {
-      body = `<div class="t-side-title">${it.chars} 字</div><p class="t-side-text">${esc(
+      body = `<div class="t-side-title">${it.chars} 字</div><p class="t-side-text${looksCode(it.preview) ? " mono" : ""}">${esc(
         String(it.preview || "").length >= 89 ? it.preview + "…" : it.preview || "(空)"
       )}</p>`;
     }

@@ -12,9 +12,17 @@
 (function (I) {
   const iconOf = (code) => I.wx[code] || I.wx.cloud;
 
-  /** 预警条：级别决定色条与极淡底色（蓝/黄/橙/红） */
+  /* 14px 线性图标（currentColor 继承卡片语义色），不使用 emoji */
+  const ICON_WARN =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3.5 18h17z"/><path d="M12 10v4"/><path d="M12 16.5h.01"/></svg>';
+  const ICON_DROP =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/></svg>';
+  const ICON_SNOW =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/></svg>';
+
+  /** 预警条：级别决定语义色与极淡底色（蓝/黄/橙/红） */
   const chip = (w) =>
-    `<span class="wx-warn lv-${I.esc(w.level)}"><b>${I.esc(w.name)}</b><span>${I.esc(w.why || "")}</span></span>`;
+    `<span class="wx-warn lv-${I.esc(w.level)}"><i class="wx-warn-ic">${ICON_WARN}</i><b>${I.esc(w.name)}</b><span>${I.esc(w.why || "")}</span></span>`;
 
   /** 未来几小时下雨的摘要，一句话说清"几小时后、多大、下多久" */
   function rainLine(r) {
@@ -38,7 +46,7 @@
       const warns = d.warn || [];
       const days = d.days || [];
 
-      const temp = d.temp_c != null ? `${d.temp_c}°` : "--";
+      const tempVal = d.temp_c != null ? String(d.temp_c) : "--";
       const aqi = d.aqi && d.aqi.aqi != null ? `空气 ${d.aqi.aqi}${d.aqi.category ? " " + d.aqi.category : ""}` : "";
       const line1 = [
         d.place || "",
@@ -93,9 +101,10 @@
 
       // 分钟级降水提醒（和风 minutely/5m）：如「20 分钟后开始下雪」
       const nc = d.nowcast;
+      const ncIcon = nc && nc.kind === "snow" ? ICON_SNOW : ICON_DROP;
       const nowLine =
         nc && nc.text
-          ? `<div class="wx-nowcast k-${I.esc(nc.kind || "rain")}"><b>${I.esc(nc.text)}</b>${
+          ? `<div class="wx-nowcast k-${I.esc(nc.kind || "rain")}"><i class="wx-warn-ic">${ncIcon}</i><b>${I.esc(nc.text)}</b>${
               nc.summary ? `<span>${I.esc(nc.summary)}</span>` : ""
             }</div>`
           : "";
@@ -105,7 +114,7 @@
           <span class="wx-ico">${iconOf(d.code)}</span>
           <div class="wx-hero-main">
             <div class="wx-hero-top">
-              <span class="wx-temp">${temp}</span>
+              <span class="wx-temp">${I.esc(tempVal)}<span class="wx-deg">°</span></span>
               <span class="wx-desc">${I.esc(d.desc || "")}</span>
             </div>
             ${line1 ? `<div class="wx-hero-sub">${I.esc(line1)}</div>` : ""}

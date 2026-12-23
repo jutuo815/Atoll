@@ -5,13 +5,47 @@
 //   · 坐标统一用物理像素：outerPosition / innerSize 返回 Physical*，
 //     构造器在 __TAURI__.dpi 下（__TAURI__.window 上没有 LogicalSize/PhysicalPosition）。
 (() => {
+  const I = window.Atoll || {};
   const q = new URLSearchParams(location.search);
   const name = q.get("name") || "";
   const T = window.__TAURI__ && window.__TAURI__.core;
   const win = window.__TAURI__ && window.__TAURI__.window;
   const dpi = (window.__TAURI__ && window.__TAURI__.dpi) || {};
-  const invoke = (cmd, args) => T.invoke(cmd, args || {});
+  const invoke = (cmd, args) => (T ? T.invoke(cmd, args || {}) : Promise.resolve(undefined));
   const appWin = win && win.getCurrentWindow ? win.getCurrentWindow() : null;
+
+  // ── 主题：配置优先，theme=null 跟随系统；无 Tauri 环境静默兜底 ──
+  const media =
+    typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let cfgTheme = null;
+  function applyTheme(theme) {
+    cfgTheme = theme || null;
+    const root = document.documentElement;
+    if (root) root.dataset.theme = cfgTheme || (media && media.matches ? "ink" : "porcelain");
+  }
+  (async () => {
+    try {
+      const cfg = await invoke("get_config");
+      applyTheme(cfg && cfg.theme);
+    } catch (_) {
+      applyTheme(null);
+    }
+    if (I.listen) {
+      I.listen("atoll://cfg-changed", async () => {
+        try {
+          const cfg = await invoke("get_config");
+          applyTheme(cfg && cfg.theme);
+        } catch (_) {
+          applyTheme(null);
+        }
+      });
+    }
+    if (media) {
+      media.addEventListener("change", () => {
+        if (!cfgTheme) applyTheme(null);
+      });
+    }
+  })();
 
   const pin = document.getElementById("pin");
   const img = document.getElementById("img");

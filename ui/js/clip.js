@@ -5,10 +5,44 @@
  * 抓图前 Rust 会先把这个窗口藏起来（不然把自己截进去），所以这里不用管隐藏。
  */
 (function () {
+  const I = window.Atoll || {};
   const api = window.__TAURI__ && window.__TAURI__.core;
   const invoke = api ? api.invoke : async () => {};
   const event = window.__TAURI__ && window.__TAURI__.event;
   const esc = (s) => window.AtollUtil.esc(s);
+
+  // ── 主题：配置优先，theme=null 跟随系统；无 Tauri 环境静默兜底 ──
+  const media =
+    typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let cfgTheme = null;
+  function applyTheme(theme) {
+    cfgTheme = theme || null;
+    const root = document.documentElement;
+    if (root) root.dataset.theme = cfgTheme || (media && media.matches ? "ink" : "porcelain");
+  }
+  (async () => {
+    try {
+      const cfg = await invoke("get_config");
+      applyTheme(cfg && cfg.theme);
+    } catch (_) {
+      applyTheme(null);
+    }
+    if (I.listen) {
+      I.listen("atoll://cfg-changed", async () => {
+        try {
+          const cfg = await invoke("get_config");
+          applyTheme(cfg && cfg.theme);
+        } catch (_) {
+          applyTheme(null);
+        }
+      });
+    }
+    if (media) {
+      media.addEventListener("change", () => {
+        if (!cfgTheme) applyTheme(null);
+      });
+    }
+  })();
 
   const veil = document.getElementById("veil");
   const sel = document.getElementById("sel");

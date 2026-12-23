@@ -36,6 +36,20 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
   border-radius: 7px;
 }
 
+/* 贴边一侧收平圆角与外边框：像从显示器边框自然生长出来的硬件刘海。
+   长手值置于简写圆角之后，busy / square 态下贴边侧依然保持平直。 */
+.atoll[data-edge="left"] .shell {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+}
+
+.atoll[data-edge="right"] .shell {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+}
+
 /* ── 竖排：48px 轨道（顶部徽章 / 中部图标 / 底部收起）─────────── */
 .atoll[data-edge="left"] .bar,
 .atoll[data-edge="right"] .bar {
@@ -109,20 +123,28 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
   display: none;
 }
 
-/* 展开中的条目：右侧一条 2px 短指示条（而不是底部） */
+/* 竖排展开条目：侧边 2×14px 精致指示杠（横排底部 14×2px 短杠由 base.css 提供）。
+   注意：此处选择器必须严格限定在 [data-edge] 竖排轨道内，避免覆盖横排的底部短杠。 */
 .atoll[data-edge="left"] .bar .bi.active::after,
-.atoll[data-edge="right"] .bar .bi[data-item="agents"].active::after {
-  display: none;
-}
-
-.bi.active::after {
+.atoll[data-edge="right"] .bar .bi.active::after {
   left: 1px;
   right: auto;
   top: 50%;
   bottom: auto;
   width: 2px;
-  height: 12px;
+  height: 14px;
+  border-radius: 2px;
   transform: translateY(-50%);
+}
+
+.atoll[data-edge="right"] .bar .bi.active::after {
+  left: auto;
+  right: 1px;
+}
+
+.atoll[data-edge="left"] .bar .bi[data-item="agents"].active::after,
+.atoll[data-edge="right"] .bar .bi[data-item="agents"].active::after {
+  display: none;
 }
 
 /* 竖排轨道：徽章纵向堆叠。排序优先级（wait > err > run > idle）在 syncBar 完成，
@@ -180,7 +202,7 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
 
 .atoll[data-edge="left"] .bar .wx b,
 .atoll[data-edge="right"] .bar .wx b {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   line-height: 1.25;
   margin-top: 1px;
@@ -194,14 +216,16 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
 .atoll[data-edge="right"] .bar .wx-alert {
   writing-mode: vertical-rl;
   padding: 4px 2px;
-  font-size: 9.5px;
+  font-size: var(--fs-2xs);
   letter-spacing: 0.04em;
   margin-top: 2px;
 }
 
 .atoll[data-edge="left"] .bar .clock,
 .atoll[data-edge="right"] .bar .clock {
-  font-size: 12px;
+  font-family: var(--font-display);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
 

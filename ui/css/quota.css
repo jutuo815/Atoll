@@ -38,14 +38,14 @@
   flex-direction: column;
   gap: 2px;
   padding: 6px 9px;
-  border-radius: 9px;
-  background: var(--hover);
-  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface-2);
+  border: 1px solid var(--divider);
   min-width: 0;
 }
 
 .q-stat-k {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
@@ -53,8 +53,8 @@
 }
 
 .q-stat-v {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--fs-md);
+  font-weight: 600;
   color: var(--t1);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -62,14 +62,16 @@
   text-overflow: ellipsis;
 }
 
+/* 来源：无框等宽微字，不再描边胶囊 */
 .q-src {
   flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  color: var(--t2);
-  background: var(--hover);
-  border: 1px solid var(--line);
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--t3);
+  background: transparent;
+  border: 0;
   white-space: nowrap;
 }
 
@@ -90,11 +92,12 @@
 /* ── 面板：重置短文本（percent 行）── */
 .q-reset {
   flex: none;
-  padding: 1px 7px;
-  border-radius: 7px;
-  font-size: 10.5px;
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
   color: var(--t3);
-  background: var(--hover);
+  background: transparent;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -121,7 +124,7 @@
 .q-provider-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--t1);
   overflow: hidden;
@@ -131,20 +134,18 @@
 
 .q-tag {
   flex: none;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 10.5px;
+  padding: 0;
+  border-radius: 0;
+  font-size: var(--fs-2xs);
   font-weight: 500;
-  color: var(--t2);
-  background: var(--hover);
-  border: 1px solid var(--line);
+  color: var(--t3);
+  background: transparent;
+  border: 0;
   white-space: nowrap;
 }
 
 .q-tag.ok {
   color: var(--st-idle);
-  border-color: color-mix(in srgb, var(--st-idle) 32%, transparent);
-  background: color-mix(in srgb, var(--st-idle) 10%, transparent);
 }
 
 .q-method {
@@ -165,7 +166,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--t1);
 }
 
@@ -175,7 +176,7 @@
 
 .q-method .set-sub {
   font-weight: 400;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
@@ -200,13 +201,13 @@
 
 .q-top-btn,
 .q-conn-btn {
-  border: 0;
-  border-radius: 999px;
+  border: 1px solid transparent;
+  border-radius: var(--r-ctrl);
   padding: 2px 8px;
   font: inherit;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--t2);
-  background: var(--hover);
+  background: var(--surface-2);
   cursor: pointer;
 }
 
@@ -250,24 +251,26 @@
   position: relative;
 }
 
+/* 节奏基准线：清晰 2px 高亮刻度指针 */
 .q-pace-mark {
   position: absolute;
   top: -1px;
   bottom: -1px;
-  width: 1.5px;
-  background: color-mix(in srgb, var(--t1) 65%, transparent);
+  width: 2px;
+  background: color-mix(in srgb, var(--t1) 70%, transparent);
   border-radius: 1px;
   pointer-events: none;
 }
 
 .q-pace-tag {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
   font-weight: 600;
   color: var(--st-wait);
-  background: color-mix(in srgb, var(--st-wait) 14%, transparent);
+  background: transparent;
   white-space: nowrap;
 }
 
@@ -307,25 +310,28 @@
 }
 
 /* ── 额度 v3：套餐胶囊 / 缓存标识 / 手风琴展开 / 词元构成条 / 多余额列表 ── */
+/* 套餐后缀：--t3 无框小字，不再彩色描边胶囊 */
 .q-plan {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--st-idle);
-  background: color-mix(in srgb, var(--st-idle) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--st-idle) 28%, transparent);
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  font-weight: 500;
+  color: var(--t3);
+  background: transparent;
+  border: 0;
   white-space: nowrap;
 }
 
 .q-stale {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
   color: var(--st-wait);
-  background: color-mix(in srgb, var(--st-wait) 12%, transparent);
+  background: transparent;
   white-space: nowrap;
 }
 
@@ -334,9 +340,9 @@
   border: 0;
   width: 20px;
   height: 20px;
-  border-radius: 999px;
+  border-radius: var(--r-ctrl);
   padding: 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 20px;
   text-align: center;
   color: var(--t3);
@@ -355,9 +361,9 @@
   gap: 8px;
   margin-top: 4px;
   padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--hover);
-  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface-1);
+  border: 1px solid var(--divider);
 }
 
 .q-det-sec {
@@ -367,15 +373,17 @@
 }
 
 .q-det-title {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   color: var(--t2);
 }
 
+/* 词元构成条：蓝 / 靛 / 青三段，段间 1.5px 暗缝（Segmented Bar） */
 .q-tok-bar {
   display: flex;
+  gap: 1.5px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: 2px;
   overflow: hidden;
   background: color-mix(in srgb, var(--t1) 8%, transparent);
 }
@@ -386,22 +394,22 @@
 }
 
 .q-tok-bar .tk-in {
-  background: var(--wx-blue);
+  background: var(--tok-in);
 }
 
 .q-tok-bar .tk-out {
-  background: var(--q-purple, #a86bff);
+  background: var(--tok-out);
 }
 
 .q-tok-bar .tk-cache {
-  background: var(--st-idle);
+  background: var(--tok-cache);
 }
 
 .q-det-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px 10px;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
 }
@@ -435,7 +443,123 @@
   color: var(--t1);
 }
 
-/* Quota v3.1：运行中亮标 / 取数失败透传 */
-.q-run { display:inline-block; font-size:10px; line-height:1; padding:2px 5px; border-radius:6px; margin-left:4px; color:var(--st-ok, #1a7f37); background:rgba(46,160,67,.14); border:1px solid rgba(46,160,67,.35); }
-.q-err { display:inline-block; font-size:10px; line-height:1; padding:2px 5px; border-radius:6px; margin-left:4px; color:var(--st-err, #e0433a); background:rgba(224,67,58,.12); border:1px solid rgba(224,67,58,.35); }
-.q-err-line { margin-top:4px; font-size:11px; line-height:1.45; color:var(--st-err, #e0433a); opacity:.92; word-break:break-all; }
+/* Quota v3.1：运行中亮标 / 取数失败透传（微字 + 小圆点，无彩框） */
+.q-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  padding: 0;
+  border-radius: 0;
+  margin-left: 4px;
+  color: var(--st-ok);
+  background: transparent;
+  border: 0;
+}
+.q-run::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.q-err {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  padding: 0;
+  border-radius: 0;
+  margin-left: 4px;
+  color: var(--st-err);
+  background: transparent;
+  border: 0;
+}
+.q-err::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.q-err-line {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--st-err);
+  opacity: 0.92;
+  word-break: break-all;
+}
+
+/* ── Quota v3.5：阅读可信度徽标 / 数值异常徽标 / 低置信降级 ── */
+/* 估算 / 推断：无框等宽微字，表达「非精确值」 */
+.q-conf {
+  flex: none;
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--t3);
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+}
+
+/* 数值异常：朱砂微字 + 小圆点，title 透传后端 reasons */
+.q-abn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border-radius: 0;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  color: var(--st-err);
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+}
+
+.q-abn::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* 低置信卡片：仅用柔和虚线轨道与降对比表达，不把整行文字压灰 */
+.q-row.is-lowconf .qbar {
+  background: color-mix(in srgb, var(--t3) 12%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--t3) 26%, transparent);
+}
+
+.q-row.is-lowconf .qbar i {
+  opacity: 0.5;
+  background: var(--t3);
+}
+
+.q-row.is-lowconf .q-stat {
+  border-style: dashed;
+}
+
+/* 数值异常卡片：极淡表面着色 + 1px 柔和内描边，不使用左侧粗彩条 */
+.q-row.is-abnormal {
+  background: color-mix(in srgb, var(--st-err) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-err) 16%, transparent);
+}
+
+/* OAuth 续期只读 / 停用提醒条 */
+.q-oauth-warn {
+  margin: 6px 0 8px;
+  padding: 6px 10px;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--st-warn);
+  background: color-mix(in srgb, var(--st-warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--st-warn) 28%, transparent);
+  border-radius: var(--r-row);
+}
