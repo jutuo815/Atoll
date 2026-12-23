@@ -17,8 +17,8 @@ body {
 }
 
 body.pw {
-  /* 窗口本身是 transparent + decorations(false)，圆角、描边、投影都靠这一层画 */
-  padding: 8px;
+  /* 窗口本身是 transparent + decorations(false) + shadow(false)，圆角、描边、投影都靠这一层画 */
+  padding: 12px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -30,13 +30,14 @@ body.pw {
   cursor: default;
 }
 
-/* 外壳：与岛同一套材质（顶光渐变 + 1px 描边 + 顶部高光 + 双层投影） */
+/* 外壳：与岛同一套材质（顶光渐变 + 毛玻璃 + 1px 描边 + 顶部高光 + 双层投影） */
 body.pw::before {
   content: "";
   position: absolute;
-  inset: 8px;
+  inset: 12px;
   border-radius: var(--r-panel);
   background: var(--shell-surface);
+  backdrop-filter: var(--shell-backdrop, none);
   border: 1px solid var(--shell-border);
   box-shadow: var(--shell-highlight), var(--shadow-shell);
   z-index: -1;

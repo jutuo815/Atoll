@@ -17,7 +17,7 @@ pub fn open(app: &tauri::AppHandle) -> Result<(), String> {
         .resizable(false)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
         .always_on_top(true)
         .center()
         .focused(true)

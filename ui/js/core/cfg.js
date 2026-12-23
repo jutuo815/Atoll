@@ -15,11 +15,11 @@
     bar: { left: [], right: ["calendar", "weather", "quota", "clipboard"] },
     window: { edge: "top", anchor: 0.5, monitor: null, cx: null, cy: null },
     weather: {
-      lat: 46.75,
-      lon: 82.98,
-      place: "塔城",
-      source: "qweather",
-      qweather: { enabled: true, kid: "TCWHB4R3N5", sub: "", host: "" },
+      lat: 39.9042,
+      lon: 116.4074,
+      place: "北京",
+      source: "open-meteo",
+      qweather: { enabled: true, developer_id: "", kid: "", sub: "", host: "" },
     },
     appearance: { font: "system", font_size: 14, scale: 1.0, radius: "round" },
     ui: {

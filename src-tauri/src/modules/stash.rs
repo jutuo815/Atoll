@@ -699,7 +699,7 @@ pub fn open(app: &tauri::AppHandle) -> Result<(), String> {
         .min_inner_size(560.0, 320.0)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(true)

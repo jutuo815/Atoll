@@ -1,8 +1,11 @@
 [package]
 name = "atoll"
-version = "0.3.0"
+version = "0.1.0"
 edition = "2021"
 description = "Atoll — 屏幕边缘的 AI 仪表盘（只展示、不派活）"
+license = "MIT"
+repository = "https://github.com/jutuo815/Atoll"
+readme = "../README.md"
 rust-version = "1.77"
 
 [features]

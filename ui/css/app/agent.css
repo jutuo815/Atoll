@@ -52,10 +52,10 @@
   white-space: nowrap;
 }
 
-/* 待处理行：极淡琥珀表面底 + 1px 柔和内描边，不再使用左侧粗彩条 */
+/* 待处理行：极淡琥珀表面底 + 1px 柔和内描边，支持主题光学微光覆盖 */
 .agent-row.wait {
-  background: color-mix(in srgb, var(--st-wait) 6%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-wait) 22%, transparent);
+  background: var(--wait-row-bg, color-mix(in srgb, var(--st-wait) 6%, transparent));
+  box-shadow: var(--wait-row-border, inset 0 0 0 1px color-mix(in srgb, var(--st-wait) 22%, transparent));
 }
 
 .agent-row.wait:hover {
@@ -72,7 +72,8 @@
   padding: 0 12px;
   border: 0;
   border-radius: var(--r-row);
-  background: var(--st-wait);
+  background: var(--go-bg, var(--st-wait));
+  box-shadow: var(--go-shadow, none);
   color: var(--on-accent);
   font: inherit;
   font-size: var(--fs-sm);

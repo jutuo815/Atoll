@@ -1,8 +1,24 @@
-# Atoll
+<p align="center">
+  <img src="docs/assets/atoll-desktop-icon.svg" width="88" height="88" alt="Atoll Logo" />
+</p>
 
-贴在屏幕边缘的 AI 仪表盘：只展示、不派活。Rust + Tauri v2 + 原生前端（零打包器、零外部依赖）。
+<h1 align="center">Atoll</h1>
 
-当前版本：**0.3.0** · 平台：Windows 10/11（WebView2）
+<p align="center">
+  贴在屏幕边缘的 AI 仪表盘：只展示、不派活。<br />
+  Rust + Tauri v2 + 原生前端（零打包器、零外部依赖）· 曜黑 / 瓷白 / 极光玻璃三主题
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.1.0-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/license-MIT-30c48d?style=flat-square" alt="License" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/preview-agents.png" width="48%" alt="Atoll Agent 状态面板（极光玻璃主题）" />
+  <img src="docs/assets/preview-quota.png" width="48%" alt="Atoll 额度面板（极光玻璃主题）" />
+</p>
 
 ## 能做什么
 
@@ -43,7 +59,7 @@ pwsh -File tools\deploy-desktop.ps1
 pwsh -File tools\deploy-local.ps1
 
 # 打安装包（NSIS + MSI + 更新清单）
-pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.3.0"
+pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.1.0"
 ```
 
 也可直接 `cd src-tauri; cargo run` 调试运行。注意：前端资源在编译期嵌入二进制，改 `ui/` 后必须重新 `cargo build`。

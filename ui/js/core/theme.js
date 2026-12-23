@@ -46,7 +46,9 @@
   }
 
   function toggle() {
-    return set(current() === "ink" ? "porcelain" : "ink");
+    const order = ["ink", "aurora", "porcelain"];
+    const next = order[(order.indexOf(current()) + 1) % order.length];
+    return set(next);
   }
 
   media.addEventListener("change", () => {

@@ -553,7 +553,7 @@ pub fn open(app: &tauri::AppHandle, q: &str) -> Result<(), String> {
         .min_inner_size(520.0, 300.0)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(true)

@@ -44,6 +44,7 @@ body {
   position: relative;
   width: 100%;
   background: var(--shell-surface);
+  backdrop-filter: var(--shell-backdrop, none);
   border: 1px solid var(--shell-border);
   border-radius: var(--r-shell);
   box-shadow: var(--shell-highlight), var(--shadow-shell);

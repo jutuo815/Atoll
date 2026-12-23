@@ -8,7 +8,7 @@
 # 用法：
 #   .\tools\cdp.ps1 -Expr "JSON.stringify(document.title)"
 #   .\tools\cdp.ps1 -Expr "Atoll.invoke('atoll_rect')" -Await
-#   .\tools\cdp.ps1 -Shot C:\WorkXingYao\shot.png -ShotW 480 -ShotH 440
+#   .\tools\cdp.ps1 -Shot .\shot.png -ShotW 480 -ShotH 440
 param(
   [string]$Expr = "",
   [switch]$Await,

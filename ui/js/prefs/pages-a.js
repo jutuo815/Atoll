@@ -25,6 +25,7 @@
           seg("theme", c.theme || "auto", [
             { v: "ink", label: t("set.theme.ink") },
             { v: "porcelain", label: t("set.theme.porcelain") },
+            { v: "aurora", label: t("set.theme.aurora") },
             { v: "auto", label: t("set.theme.auto") },
           ])
         )}

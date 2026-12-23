@@ -91,7 +91,7 @@ pub(crate) fn query_in(dir: &Path, needle: &str, limit: usize) -> Vec<Value> {
             }
             hits.push((
                 score,
-                // 浅的先：`C:\WorkXingYao\README.md` 比 tk8.6/images/README 更可能是你要的
+                // 浅的先：`C:\Projects\README.md` 比 tk8.6/images/README 更可能是你要的
                 full.matches('\\').count(),
                 name.chars().count(),
                 mt.parse::<i64>().unwrap_or(0),

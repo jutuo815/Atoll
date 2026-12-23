@@ -10,8 +10,8 @@ use super::providers::{
 #[cfg(windows)]
 #[test]
 fn cli_timeout_kills_hung_process() {
-let mut cmd = Command::new("cmd");
-cmd.args(["/C", "ping", "127.0.0.1", "-n", "10"]);
+let mut cmd = Command::new("powershell");
+cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
 let res = run_cli_with_timeout(&mut cmd, Duration::from_millis(300));
 assert!(res.is_err(), "挂起命令必须超时返回错误");
 assert!(res.unwrap_err().contains("超时"));

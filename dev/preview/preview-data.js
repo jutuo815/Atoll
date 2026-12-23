@@ -5,7 +5,8 @@
  */
 (function () {
   const q = new URLSearchParams(location.search);
-  const theme = q.get("theme") === "porcelain" ? "porcelain" : "ink";
+  const tq = q.get("theme");
+  const theme = tq === "porcelain" || tq === "aurora" ? tq : "ink";
   const initialEdge = q.get("edge") === "left" ? "left" : q.get("edge") === "right" ? "right" : "top";
   let fakeEdge = initialEdge;
   const dockedFlag = initialEdge === "top" ? 1 : 0;
@@ -273,7 +274,7 @@
         can_translate: true,
         to: "中文",
         channel: "Magpie 网关",
-        dir: "C:\\Users\\Admin\\Pictures\\Atoll",
+        dir: "C:\\Users\\User\\Pictures\\Atoll",
       },
     },
   ];
@@ -283,11 +284,11 @@
     bar: { left: [], right: ["calendar", "weather", "quota", "clipboard"] },
     window: { edge: initialEdge, anchor: 0.5, monitor: null, cx: null, cy: null },
     weather: {
-      lat: 46.75,
-      lon: 82.98,
-      place: "塔城",
-      source: "qweather",
-      qweather: { enabled: true, kid: "TCWHB4R3N5", sub: "预览-项目ID", host: "preview.qweatherapi.com" },
+      lat: 39.9042,
+      lon: 116.4074,
+      place: "北京",
+      source: "open-meteo",
+      qweather: { enabled: true, developer_id: "", kid: "", sub: "预览-项目ID", host: "preview.qweatherapi.com" },
     },
     appearance: { font: "system", font_size: 14, scale: 1.0, radius: "round" },
     ui: {

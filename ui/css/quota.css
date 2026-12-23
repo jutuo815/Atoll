@@ -41,6 +41,7 @@
   border-radius: var(--r-row);
   background: var(--surface-2);
   border: 1px solid var(--divider);
+  box-shadow: var(--stat-rim, none);
   min-width: 0;
 }
 

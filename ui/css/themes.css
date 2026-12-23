@@ -57,9 +57,9 @@
   --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
   --shell-highlight: var(--shell-rim);
   --shadow-shell:
-    0 0 0 1px rgba(0, 0, 0, 0.65),
-    0 4px 12px -2px rgba(0, 0, 0, 0.48),
-    0 20px 44px -8px rgba(0, 0, 0, 0.62);
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    0 4px 10px -2px rgba(0, 0, 0, 0.42),
+    0 8px 14px -4px rgba(0, 0, 0, 0.30);
   --divider: rgba(255, 255, 255, 0.06);
   --hover: var(--surface-hover);
   --active-pill: var(--surface-3);
@@ -153,9 +153,9 @@
   --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --shell-highlight: var(--shell-rim);
   --shadow-shell:
-    0 0 0 1px rgba(15, 23, 42, 0.06),
-    0 2px 6px -1px rgba(15, 23, 42, 0.08),
-    0 18px 38px -8px rgba(15, 23, 42, 0.14);
+    0 0 0 1px rgba(15, 23, 42, 0.08),
+    0 3px 8px -2px rgba(15, 23, 42, 0.12),
+    0 8px 14px -4px rgba(15, 23, 42, 0.10);
   --divider: rgba(15, 23, 42, 0.06);
   --hover: var(--surface-hover);
   --active-pill: var(--surface-3);
@@ -220,6 +220,109 @@
   --ring-pin: rgba(15, 23, 42, 0.42);
   --bat-line: rgba(15, 23, 42, 0.34);
   --cut-line: rgba(15, 23, 42, 0.4);
+
+  --knob: #ffffff;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+}
+
+/* ── 极光玻璃（Aurora Glass · 宣传片同款暗黑光学玻璃皮肤）── */
+[data-theme="aurora"] {
+  /* ── 5 级 Surface Elevation（暗黑烟熏玻璃 · 极微蓝青光学通透感）── */
+  --surface-0: rgba(13, 16, 22, 0.88);
+  --surface-1: rgba(255, 255, 255, 0.048);
+  --surface-2: rgba(255, 255, 255, 0.072);
+  --surface-3: rgba(255, 255, 255, 0.12);
+  --surface-hover: rgba(255, 255, 255, 0.065);
+
+  /* ── 光学材质：顶部极光微漫射 + 磨砂毛玻璃 + 亮银发丝描边 + 电影级双层投影 ── */
+  --shell-surface:
+    radial-gradient(115% 70% at 16% 0%, rgba(94, 234, 212, 0.13) 0%, rgba(94, 234, 212, 0) 56%),
+    radial-gradient(85% 58% at 86% 0%, rgba(245, 178, 60, 0.07) 0%, rgba(245, 178, 60, 0) 52%),
+    linear-gradient(180deg, rgba(24, 30, 40, 0.91) 0%, rgba(14, 18, 25, 0.89) 36%, rgba(10, 13, 18, 0.93) 100%);
+  --shell-backdrop: blur(22px) saturate(140%);
+  --shell-bg: var(--surface-0);
+  --shell-elevated: var(--surface-1);
+  --shell-border: rgba(255, 255, 255, 0.16);
+  --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --shell-highlight: var(--shell-rim);
+  --shadow-shell:
+    0 0 0 1px rgba(0, 0, 0, 0.60),
+    0 4px 10px -2px rgba(0, 0, 0, 0.46),
+    0 8px 14px -4px rgba(0, 0, 0, 0.34);
+  --divider: rgba(255, 255, 255, 0.09);
+  --hover: var(--surface-hover);
+  --active-pill: var(--surface-3);
+
+  /* ── 宣传片同款光学微光件（琥珀待办卡 / 金辉按钮 / 星光进度条 / 玻璃卡片内高光）── */
+  --wait-row-bg: linear-gradient(90deg, rgba(242, 174, 54, 0.17) 0%, rgba(242, 174, 54, 0.08) 100%);
+  --wait-row-border: inset 0 0 0 1px rgba(248, 186, 72, 0.54), 0 0 18px rgba(242, 174, 54, 0.14);
+  --go-bg: linear-gradient(180deg, #facb5e 0%, #e59926 100%);
+  --go-shadow: inset 0 1px 0 rgba(255, 248, 222, 0.68), 0 2px 12px rgba(242, 168, 46, 0.42);
+  --qbar-fill: linear-gradient(90deg, rgba(255, 255, 255, 0.58) 0%, #ffffff 78%, #fff3cf 100%);
+  --qbar-glow: 0 0 10px rgba(255, 242, 204, 0.62);
+  --stat-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+
+  /* ── 三级文字灰阶 ── */
+  --t1: #f7f9fc;
+  --t2: #a5aebf;
+  --t3: #6c7587;
+
+  /* ── 环礁本体线色（更清亮的白环质感）── */
+  --mk-ring: rgba(245, 249, 255, 0.88);
+
+  /* ── Agent 五态（清透光学微光）── */
+  --st-run: #34e0a1;
+  --st-wait: #f3b23e;
+  --st-err: #f05d56;
+  --st-idle: #5eead4;
+  --st-off: #5a6375;
+
+  --st-ok: var(--st-run);
+  --st-warn: var(--st-wait);
+
+  /* ── 品牌交互主色 ── */
+  --accent: #5eead4;
+  --on-accent: #14110a;
+
+  /* ── 词元构成三色 ── */
+  --tok-in: var(--wx-blue);
+  --tok-out: #9b8cff;
+  --tok-cache: var(--st-idle);
+
+  /* 语义色 / 交互色 */
+  --amber: var(--st-wait);
+  --red: var(--st-err);
+  --green: var(--st-run);
+  --mint: var(--st-idle);
+  --wait-bg: rgba(243, 178, 62, 0.14);
+  --amber-dim: rgba(243, 178, 62, 0.48);
+
+  /* 天气专用 */
+  --wx-blue: #60b4ff;
+  --wx-blue-deep: #3490f5;
+  --wx-snow: #8ce0ff;
+  --wx-orange: #f2832c;
+
+  --on-deep: #ffffff;
+  --mix-dark: #000000;
+
+  --lv-blue: var(--wx-blue);
+  --lv-yellow: var(--st-wait);
+  --lv-orange: var(--wx-orange);
+  --lv-red: var(--st-err);
+
+  /* 兼容别名 */
+  --bg: var(--surface-0);
+  --ink: var(--surface-0);
+  --card: var(--surface-1);
+  --surface: var(--surface-hover);
+  --line: var(--shell-border);
+  --shadow-panel: var(--shadow-shell);
+  --ring-pin: rgba(255, 255, 255, 0.48);
+  --bat-line: rgba(255, 255, 255, 0.56);
+  --cut-line: rgba(255, 255, 255, 0.64);
 
   --knob: #ffffff;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);

@@ -319,7 +319,7 @@ impl Default for StashCfg {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// "ink" / "porcelain" / null(跟系统)
+    /// "ink" / "porcelain" / "aurora" / null(跟系统)
     pub theme: Option<String>,
     pub bar: BarCfg,
     pub window: WinCfg,

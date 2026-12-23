@@ -57,9 +57,10 @@
     "quota.empty": "暂无数据",
 
     "set.theme": "主题",
-    "set.theme.desc": "曜黑 / 瓷白 / 跟随系统深浅色自动切换",
+    "set.theme.desc": "耀黑 / 瓷白 / 极光玻璃 / 跟随系统深浅色自动切换",
     "set.theme.ink": "曜黑",
     "set.theme.porcelain": "瓷白",
+    "set.theme.aurora": "极光玻璃",
     "set.theme.auto": "跟随系统",
     "set.lang": "语言",
     "set.lang.desc": "界面语言，切换后所有窗口立即生效",
@@ -280,9 +281,10 @@
     "quota.empty": "No data",
 
     "set.theme": "Theme",
-    "set.theme.desc": "Ink / Porcelain / follow Windows light & dark automatically",
+    "set.theme.desc": "Ink / Porcelain / Aurora Glass / follow Windows light & dark",
     "set.theme.ink": "Ink",
     "set.theme.porcelain": "Porcelain",
+    "set.theme.aurora": "Aurora",
     "set.theme.auto": "System",
     "set.lang": "Language",
     "set.lang.desc": "Interface language; all windows switch instantly",

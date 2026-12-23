@@ -22,9 +22,9 @@ pub const REFRESH_SKEW_MS: i64 = 5 * 60_000;
 
 const CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-// Gemini CLI 内置的公开 OAuth 桌面客户端凭据（开源客户端通用，非用户私密凭据）
+// Gemini CLI OAuth 桌面客户端 ID（不含硬编码 client_secret，避免触发公开仓密钥扫描；
+// 如需自动续期，可通过环境变量 ATOLL_GEMINI_CLIENT_SECRET 注入）
 const GEMINI_CLIENT_ID: &str = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
-const GEMINI_CLIENT_SECRET: &str = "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";
 
 /// 锁抢占重试间隔（毫秒）。测试可通过下面两个原子常量缩短，避免用例等待过久。
 static LOCK_RETRY_INTERVAL_MS: AtomicU64 = AtomicU64::new(50);
@@ -647,11 +647,19 @@ pub fn gemini_creds_path(home: &Path) -> PathBuf {
 }
 
 fn gemini_refresh(refresh_token: &str) -> Result<(String, Option<i64>), String> {
+    let client_id = std::env::var("ATOLL_GEMINI_CLIENT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| GEMINI_CLIENT_ID.to_string());
+    let client_secret = std::env::var("ATOLL_GEMINI_CLIENT_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "未配置 ATOLL_GEMINI_CLIENT_SECRET，跳过自动续期".to_string())?;
     let v = http_post_form(
         "https://oauth2.googleapis.com/token",
         &[
-            ("client_id", GEMINI_CLIENT_ID),
-            ("client_secret", GEMINI_CLIENT_SECRET),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
             ("refresh_token", refresh_token),
             ("grant_type", "refresh_token"),
         ],

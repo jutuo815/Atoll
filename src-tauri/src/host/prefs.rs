@@ -32,7 +32,7 @@ fn open_prefs_with_url(app: &tauri::AppHandle, url: &str) -> Result<(), String> 
         .min_inner_size(560.0, 480.0)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
         .always_on_top(false)
         .skip_taskbar(false)
         .resizable(true)

@@ -115,7 +115,7 @@ use crate::engine::config::QWeatherCfg;
     fn jwt_has_eddsa_header_claims_and_valid_signature() {
         let key = SigningKey::from_bytes(&[7u8; 32]);
         let now = 1_795_000_000u64;
-        let tok = sign_jwt(&key, "TCWHB4R3N5", "Q123456789", "PROJECT123", now);
+        let tok = sign_jwt(&key, "TEST_KID_01", "Q123456789", "PROJECT123", now);
         let parts: Vec<&str> = tok.split('.').collect();
         assert_eq!(parts.len(), 3, "JWT 必须是三段");
         assert!(!parts[0].contains('=') && !parts[1].contains('='), "base64url 不带 padding");
@@ -127,7 +127,7 @@ use crate::engine::config::QWeatherCfg;
         };
         let header: Value = serde_json::from_slice(&dec(parts[0])).unwrap();
         assert_eq!(header["alg"], "EdDSA");
-        assert_eq!(header["kid"], "TCWHB4R3N5");
+        assert_eq!(header["kid"], "TEST_KID_01");
         let payload: Value = serde_json::from_slice(&dec(parts[1])).unwrap();
         assert_eq!(payload["iss"], "Q123456789");
         assert_eq!(payload["sub"], "PROJECT123");
