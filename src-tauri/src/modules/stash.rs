@@ -234,64 +234,152 @@ impl StashStore {
         }
         Ok(id)
     }
+}
 
-    /// 把一批路径存成中转站里的一个「文件」条目（副本进 stash\files）
-    pub fn insert_files(&self, paths: &[String], source: &str) -> Result<i64, String> {
-        let existing: Vec<&String> = paths
-            .iter()
-            .filter(|p| std::path::Path::new(p).is_file())
-            .take(20)
-            .collect();
-        if existing.is_empty() {
-            return Err("没有可存入的文件（文件夹或路径不存在）".into());
+/// 锁外预复制出来的单个文件副本（尚未写入 DB 行）
+pub struct PreparedFile {
+    pub name: String,
+    pub stored: String,
+    pub size: u64,
+    pub orig: String,
+    pub dst: PathBuf,
+}
+
+/// 一批待落库的文件副本 + 被跳过的原因说明
+#[derive(Default)]
+pub struct PreparedFiles {
+    pub entries: Vec<PreparedFile>,
+    /// 每个被跳过的文件都记一条人类可读原因（超限 / 不存在 / 复制失败…），不静默吞掉
+    pub skipped: Vec<String>,
+}
+
+impl PreparedFiles {
+    /// 落库失败时清理已经复制出来的副本，避免留下孤儿文件
+    pub fn cleanup(&self) {
+        for e in &self.entries {
+            let _ = std::fs::remove_file(&e.dst);
+        }
+    }
+}
+
+/// 单个文件副本的大小上限（50 MiB）：超过就跳过并提示，避免占着全局锁硬拷贝大文件。
+pub const MAX_COPY_FILE_BYTES: u64 = 50 * 1024 * 1024;
+/// 一次最多收录的文件数
+const MAX_COPY_FILES: usize = 20;
+
+/// 锁外阶段：校验大小上限并把文件复制进 `files_dir`。不碰 DB，也不占全局锁。
+pub fn prepare_files_in(files_dir: &Path, paths: &[String]) -> PreparedFiles {
+    let mut out = PreparedFiles::default();
+    let token = format!("{}_{}", now_ms(), std::process::id());
+    let mut idx = 0usize;
+    for p in paths {
+        if out.entries.len() >= MAX_COPY_FILES {
+            out.skipped
+                .push(format!("其余文件超出单次最多收录 {MAX_COPY_FILES} 个的限制"));
+            break;
+        }
+        idx += 1;
+        let src = Path::new(p);
+        let name = src
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("file{idx}"));
+        if !src.is_file() {
+            out.skipped.push(format!("{name}：不是文件或路径不存在"));
+            continue;
+        }
+        let size = match std::fs::metadata(src) {
+            Ok(m) => m.len(),
+            Err(e) => {
+                out.skipped.push(format!("{name}：读不到文件信息（{e}）"));
+                continue;
+            }
+        };
+        if size > MAX_COPY_FILE_BYTES {
+            out.skipped.push(format!(
+                "{name}：{:.1} MB，超过单个文件上限 {} MB",
+                size as f64 / 1_048_576.0,
+                MAX_COPY_FILE_BYTES / 1_048_576
+            ));
+            continue;
+        }
+        let stored = format!("{token}_{idx}_{}", safe_name(&name));
+        let dst = files_dir.join(&stored);
+        match std::fs::copy(src, &dst) {
+            Ok(copied) => out.entries.push(PreparedFile {
+                name,
+                stored,
+                size: copied,
+                orig: p.clone(),
+                dst,
+            }),
+            Err(e) => out.skipped.push(format!("{name}：复制失败（{e}）")),
+        }
+    }
+    out
+}
+
+impl StashStore {
+    /// 锁内阶段：把锁外已复制好的副本登记成一条「文件」条目（只写 DB，不做文件拷贝）。
+    pub fn commit_files(&self, prep: &PreparedFiles, source: &str) -> Result<i64, String> {
+        if prep.entries.is_empty() {
+            return Err("没有可存入的文件".into());
         }
         self.conn
             .execute(
-                "INSERT INTO items(kind, preview, source, created_at, meta) VALUES('files', ?, ?, ?, '{}')",
-                params!["文件", source, now_ms()],
+                "INSERT INTO items(kind, preview, source, created_at, meta) VALUES('files', '文件', ?1, ?2, '{}')",
+                params![source, now_ms()],
             )
             .map_err(|e| format!("写入中转站失败：{e}"))?;
         let id = self.conn.last_insert_rowid();
-        let mut metas: Vec<Value> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        for (i, p) in existing.iter().enumerate() {
-            let src = std::path::Path::new(p.as_str());
-            let name = src
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| format!("file{}", i + 1));
-            let stored_name = format!("{}_{}_{}", id, i + 1, safe_name(&name));
-            let dst = self.files_dir().join(&stored_name);
-            match std::fs::copy(src, &dst) {
-                Ok(size) => {
-                    names.push(name.clone());
-                    metas.push(json!({
-                        "name": name,
-                        "stored": stored_name,
-                        "size": size,
-                        "orig": p,
-                    }));
-                }
-                Err(_) => continue,
-            }
-        }
-        if metas.is_empty() {
-            let _ = self.delete(id);
-            return Err("文件都复制失败（可能被占用或没权限）".into());
-        }
+        let names: Vec<String> = prep.entries.iter().map(|e| e.name.clone()).collect();
+        let metas: Vec<Value> = prep
+            .entries
+            .iter()
+            .map(|e| {
+                json!({
+                    "name": e.name,
+                    "stored": e.stored,
+                    "size": e.size,
+                    "orig": e.orig,
+                })
+            })
+            .collect();
         let preview = if names.len() > 1 {
             format!("{} 等 {} 个文件", names[0], names.len())
         } else {
             names[0].clone()
         };
         let meta = json!({ "files": metas }).to_string();
-        self.conn
-            .execute(
-                "UPDATE items SET preview = ?1, meta = ?2 WHERE id = ?3",
-                params![preview, meta, id],
-            )
-            .map_err(|e| format!("更新文件条目失败：{e}"))?;
+        if let Err(e) = self.conn.execute(
+            "UPDATE items SET preview = ?1, meta = ?2 WHERE id = ?3",
+            params![preview, meta, id],
+        ) {
+            let _ = self.conn.execute("DELETE FROM items WHERE id = ?1", params![id]);
+            return Err(format!("更新文件条目失败：{e}"));
+        }
         Ok(id)
+    }
+
+    /// 把一批路径存成中转站里的一个「文件」条目（副本进 stash\files）。
+    /// 直接调用时在该方法内部完成复制；命令层请用 `insert_into`（复制在全局锁外完成）。
+    pub fn insert_files(&self, paths: &[String], source: &str) -> Result<i64, String> {
+        let prep = prepare_files_in(&self.files_dir(), paths);
+        if prep.entries.is_empty() {
+            let why = if prep.skipped.is_empty() {
+                "没有可存入的文件（文件夹或路径不存在）".to_string()
+            } else {
+                format!("没有可存入的文件（{}）", prep.skipped.join("；"))
+            };
+            return Err(why);
+        }
+        match self.commit_files(&prep, source) {
+            Ok(id) => Ok(id),
+            Err(e) => {
+                prep.cleanup();
+                Err(e)
+            }
+        }
     }
 
     // ── 读取 ───────────────────────────────────────────────
@@ -622,9 +710,31 @@ pub fn clear_all(keep_pinned: bool) -> Result<usize, String> {
     with_store(|s| s.clear(keep_pinned))
 }
 
-/// 把一批路径存成中转站的一个文件条目。
-pub fn insert_into(paths: &[String], source: &str) -> Result<i64, String> {
-    with_store(|s| s.insert_files(paths, source))
+/// 把一批路径存成中转站的一个文件条目（命令层入口）。
+/// 文件复制（可能很大/很慢）在全局锁之外完成，锁内只做 DB 登记；超限与失败的文件逐个给出原因。
+pub fn insert_into(paths: &[String], source: &str) -> Result<String, String> {
+    let files_dir = with_store(|s| Ok(s.files_dir()))?;
+    let prep = prepare_files_in(&files_dir, paths);
+    let skipped_note = if prep.skipped.is_empty() {
+        String::new()
+    } else {
+        format!("；已跳过 {} 个：{}", prep.skipped.len(), prep.skipped.join("；"))
+    };
+    if prep.entries.is_empty() {
+        return Err(if prep.skipped.is_empty() {
+            "没有可存入的文件（文件夹或路径不存在）".to_string()
+        } else {
+            format!("没有存入任何文件（{}）", prep.skipped.join("；"))
+        });
+    }
+    let n = prep.entries.len();
+    match with_store(|s| s.commit_files(&prep, source)) {
+        Ok(id) => Ok(format!("已存入中转站（条目 #{id}，{n} 个文件）{skipped_note}")),
+        Err(e) => {
+            prep.cleanup();
+            Err(format!("{e}{skipped_note}"))
+        }
+    }
 }
 
 /// 按保留策略清理（钉住的不动）；失败仅记日志，不打扰命令调用方。
@@ -909,6 +1019,48 @@ mod tests {
         assert_eq!(s.shot_ocr_get("a.png").unwrap(), "今天下午三点开会");
         // 文件不在 shots 目录时搜索会跳过（避免返回点不开的结果）
         assert!(s.shot_ocr_find("开会", 5).is_empty());
+    }
+
+    #[test]
+    fn oversized_file_is_skipped_with_reason_and_others_still_stored() {
+        let dir = temp_dir("oversize");
+        let src_dir = temp_dir("oversize_src");
+        let small = src_dir.join("small.txt");
+        std::fs::write(&small, b"ok").unwrap();
+        let big = src_dir.join("big.bin");
+        // 稀疏文件：只改长度不真写 50MB 数据，够触发上限判断
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_COPY_FILE_BYTES + 1).unwrap();
+        drop(f);
+
+        let s = StashStore::open_in(&dir).unwrap();
+        let prep = prepare_files_in(&s.files_dir(), &[big.display().to_string(), small.display().to_string()]);
+        assert_eq!(prep.entries.len(), 1, "超限文件应被跳过，小文件正常收录");
+        assert_eq!(prep.entries[0].name, "small.txt");
+        assert_eq!(prep.skipped.len(), 1, "超限文件必须给出跳过原因，不能静默吞掉");
+        assert!(
+            prep.skipped[0].contains("big.bin") && prep.skipped[0].contains("上限"),
+            "跳过原因应可读：{:?}",
+            prep.skipped
+        );
+        let id = s.commit_files(&prep, "test").unwrap();
+        assert_eq!(s.stored_files(id).len(), 1);
+
+        // 全部超限：返回 Err 且明确带出原因，不静默成功
+        let err = s.insert_files(&[big.display().to_string()], "test").unwrap_err();
+        assert!(err.contains("上限"), "错误文案应包含超限原因：{err}");
+
+        // 部分失败（不存在路径 + 正常文件）也要给出原因
+        let missing = src_dir.join("missing.txt");
+        let prep2 = prepare_files_in(&s.files_dir(), &[missing.display().to_string(), small.display().to_string()]);
+        assert_eq!(prep2.entries.len(), 1);
+        assert_eq!(prep2.skipped.len(), 1);
+        assert!(prep2.skipped[0].contains("missing.txt"));
+        prep2.cleanup();
+        assert!(!prep2.entries[0].dst.exists(), "清理后不应留下孤儿副本");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src_dir);
     }
 
     #[test]

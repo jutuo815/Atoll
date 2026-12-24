@@ -318,7 +318,7 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
 
         let p = std::path::Path::new(path);
         if !p.exists() {
-            return Err("这个文件已经不在了（索引是旧的，等一轮重建）".into());
+            return Err("这个文件已经不在了（索引可能已过期，过期后会自动重建，请稍后再搜）".into());
         }
         // 可执行程序或脚本文件默认仅在资源管理器中定位，避免搜索接口被滥用为任意命令执行
         let effective_reveal = reveal || is_dangerous_executable(p);

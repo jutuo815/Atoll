@@ -114,9 +114,19 @@ impl Module for Clipboard {
                     Sniff::Item(cap) => {
                         st.last_seq = seq;
                         if auto_capture && !source_blacklisted(&cap.source, &blacklist) {
-                            let res = stash::with_store(|store| {
-                                store_captured(store, &cap).map(|_| store.prune(max_items, max_days))
-                            });
+                            // 文件条目：复制在全局锁外完成（见 stash::insert_into），锁内只做登记与清理
+                            let res = if cap.kind == "files" {
+                                stash::insert_into(&cap.files, &cap.source).and_then(|_| {
+                                    stash::with_store(|store| {
+                                        store.prune(max_items, max_days);
+                                        Ok(())
+                                    })
+                                })
+                            } else {
+                                stash::with_store(|store| {
+                                    store_captured(store, &cap).map(|_| store.prune(max_items, max_days))
+                                })
+                            };
                             if let Err(e) = res {
                                 crate::log_line(&format!("[clipboard] 收录失败：{e}"));
                             }

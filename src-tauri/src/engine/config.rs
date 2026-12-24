@@ -509,21 +509,21 @@ impl Config {
         match crate::engine::secret::open(&self.clip.zen_key) {
             Ok(plain) => self.clip.zen_key = plain,
             Err(e) => {
-                eprintln!("[atoll] zen_key 解密失败，已置空：{e}");
+                crate::host::log_line(&format!("[atoll] zen_key 解密失败，已置空：{e}"));
                 self.clip.zen_key = String::new();
             }
         }
         match crate::engine::secret::open(&self.clip.api_key) {
             Ok(plain) => self.clip.api_key = plain,
             Err(e) => {
-                eprintln!("[atoll] api_key 解密失败，已置空：{e}");
+                crate::host::log_line(&format!("[atoll] api_key 解密失败，已置空：{e}"));
                 self.clip.api_key = String::new();
             }
         }
         match crate::engine::secret::open(&self.proxy_url) {
             Ok(plain) => self.proxy_url = plain,
             Err(e) => {
-                eprintln!("[atoll] proxy_url 解密失败，已置空：{e}");
+                crate::host::log_line(&format!("[atoll] proxy_url 解密失败，已置空：{e}"));
                 self.proxy_url = String::new();
             }
         }
@@ -598,8 +598,8 @@ impl Config {
                     c
                 }
                 Err(e) => {
-                    // 配置坏了不能让整个岛起不来：留个备份，用默认值继续
-                    eprintln!("[atoll] 配置解析失败（用默认值）：{e}");
+                    // 配置坏了不能让整个岛起不来：原文件改名留痕（原始密文/配置），用默认值继续，错误进日志文件
+                    crate::host::log_line(&format!("[atoll] 配置解析失败（已另存 .broken，用默认值）：{e}"));
                     let _ = std::fs::rename(&p, p.with_extension("json.broken"));
                     Config::default()
                 }

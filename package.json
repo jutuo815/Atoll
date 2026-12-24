@@ -1,6 +1,6 @@
 {
   "name": "atoll-ui",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Atoll 前端静态资源（Tauri2 嵌入，无构建步骤，零外部依赖）",
   "scripts": {

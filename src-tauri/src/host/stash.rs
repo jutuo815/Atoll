@@ -55,14 +55,15 @@ pub fn stash_add_files(
     source: Option<String>,
 ) -> Result<String, String> {
     let src = source.unwrap_or_else(|| "拖入".into());
-    let id = crate::modules::stash::insert_into(&paths, &src)?;
+    // 文件复制与大小上限校验在全局锁外完成；返回值已带「已存入 / 已跳过」说明
+    let msg = crate::modules::stash::insert_into(&paths, &src)?;
     let (max_items, max_days) = {
         let c = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
         (c.stash.max_items.max(1), c.stash.max_days.max(1))
     };
     crate::modules::stash::prune_limits(max_items, max_days);
     state.registry.refresh(MODULE_CLIPBOARD);
-    Ok(format!("已存入中转站（条目 #{id}）"))
+    Ok(msg)
 }
 
 #[tauri::command]

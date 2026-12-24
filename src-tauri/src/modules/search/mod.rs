@@ -38,6 +38,10 @@ const RECENT: usize = 8;
 const META_VERSION: u32 = 2;
 /// 应用索引多久重建一次（秒）
 const APPS_TTL_SECS: u64 = 600;
+/// 全盘文件名索引多久重建一次（秒）：过期后整盘重扫，新文件能搜到、已删文件不再常驻。
+/// 判断基准是 Meta.started_ms（本次索引开始构建的时间）。
+const INDEX_TTL_SECS: u64 = 24 * 3600;
+const INDEX_TTL_MS: i64 = (INDEX_TTL_SECS as i64) * 1000;
 
 /// 扫了只有噪音的目录：系统还原、包缓存、版本库内部、系统更新备份
 const SKIP: &[&str] = &[
@@ -179,6 +183,10 @@ impl State {
         if meta.version != META_VERSION {
             return None;
         }
+        // 超过 TTL 的旧索引不再复用 → 重新全盘扫一遍，避免新文件搜不到、已删文件长期残留
+        if now_ms().saturating_sub(meta.started_ms) >= INDEX_TTL_MS {
+            return None;
+        }
         // 每个有记录的盘都要有对应 .idx 文件，否则当作没有缓存
         for drive in meta.counts.keys() {
             let p = dir.join(format!("{}.idx", drive.replace(':', "")));
@@ -284,6 +292,11 @@ impl State {
 
     fn drive_of(path: &str) -> String {
         path.chars().take(2).collect::<String>()
+    }
+
+    /// 索引是否已超过 TTL（常驻进程里由 fetch 触发原地重建）
+    fn expired(&self, now: i64) -> bool {
+        now.saturating_sub(self.started_ms) >= INDEX_TTL_MS
     }
 
     /// 扫一小段（最多 CHUNK 时长）；队列空就算建完
@@ -444,6 +457,13 @@ impl Module for Search {
             .state
             .lock()
             .map_err(|_| "索引状态锁坏了".to_string())?;
+        // 已经建完但超过 TTL：常驻进程（如开机后一直不退出）也要重建一次，
+        // 否则新文件永远搜不到、已删文件永远留在结果里。
+        if st.finished && st.expired(now_ms()) {
+            let dir = st.dir.clone();
+            *st = State::new_in(dir, roots());
+            self.done.store(false, Ordering::Relaxed);
+        }
         if !st.finished {
             st.step();
         }
@@ -729,6 +749,53 @@ mod tests {
         let st3 = State::new_in(dir.clone(), vec!["C:\\".to_string()]);
         assert!(!st3.finished, ".idx 缺失时必须重建");
         assert!(!st3.queue.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_index_is_rebuilt_on_restart() {
+        let dir = temp_index("ttl_restart");
+        let mut st = State::new_in(dir.clone(), vec!["C:\\".to_string()]);
+        st.write_entry(
+            "C:\\Users\\x\\Desktop",
+            "old.txt",
+            1_700_000_000_000,
+            3,
+            "C:\\Users\\x\\Desktop\\old.txt",
+        );
+        st.finish();
+        drop(st);
+
+        // 把 meta.json 的开始时间改到 TTL 之前：即使 .idx 齐全也不该复用
+        let meta_path = dir.join("meta.json");
+        let mut meta: Meta =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        meta.started_ms = now_ms() - INDEX_TTL_MS - 1_000;
+        std::fs::write(&meta_path, serde_json::to_string(&meta).unwrap()).unwrap();
+
+        let st2 = State::new_in(dir.clone(), vec!["C:\\".to_string()]);
+        assert!(!st2.finished, "过期索引必须重建，不能直接复用旧 .idx");
+        assert!(!st2.queue.is_empty(), "重建时队列应重新装满待扫目录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_running_index_is_rebuilt_in_fetch() {
+        let dir = temp_index("ttl_fetch");
+        let mut st = State::new_in(dir.clone(), Vec::new());
+        st.finished = true;
+        st.started_ms = now_ms() - INDEX_TTL_MS - 1_000;
+        assert!(st.expired(now_ms()));
+        let search = Search {
+            state: Mutex::new(st),
+            done: AtomicBool::new(true),
+        };
+        let v = search.fetch().expect("fetch 应成功");
+        let since = v["since"].as_i64().unwrap_or(0);
+        assert!(
+            now_ms() - since < 5_000,
+            "fetch 发现过期索引后应重置 started_ms 并重新建索引（since={since}）"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

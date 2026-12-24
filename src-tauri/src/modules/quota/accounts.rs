@@ -50,7 +50,7 @@ fn open_secret(stored: &str, provider: &str, kind: &str) -> Option<String> {
     match crate::engine::secret::open(stored) {
         Ok(plain) => Some(plain),
         Err(e) => {
-            eprintln!("[atoll] {provider} {kind} 凭据解密失败，已跳过：{e}");
+            crate::host::log_line(&format!("[atoll] {provider} {kind} 凭据解密失败，已跳过：{e}"));
             None
         }
     }
@@ -62,54 +62,86 @@ fn load() -> Accounts {
     if needs_migration {
         // 检测到旧版明文凭据：自动加密回写迁移一次
         if let Err(e) = persist_to(&path, &acc) {
-            eprintln!("[atoll] 凭据迁移为加密存储失败（保留旧文件，下次启动重试）：{e}");
+            crate::host::log_line(&format!(
+                "[atoll] 凭据迁移为加密存储失败（保留旧文件，下次启动重试）：{e}"
+            ));
         }
     }
     acc
 }
 
+/// 把损坏的凭据文件原样改名备份为 `quota-accounts.json.broken`（保留原始密文字节，便于人工恢复）。
+fn backup_corrupt(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let broken = path.with_extension("json.broken");
+    std::fs::rename(path, &broken).ok().map(|_| broken)
+}
+
 /// 从指定文件读回账号与中转站配置；返回 (账号, 是否发现需迁移的存量明文凭据)。
+/// 文件损坏（不是合法 JSON）时：先原样备份原始密文，再回退空凭据；错误写入日志文件。
 fn load_from(path: &std::path::Path) -> (Accounts, bool) {
     let mut acc = Accounts::default();
     let mut needs_migration = false;
     let is_legacy = |s: &str| !s.is_empty() && !s.starts_with(crate::engine::secret::PREFIX);
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if let Some(keys) = v.get("keys").and_then(|x| x.as_object()) {
-                for (p, val) in keys {
-                    if let Some(s) = val.as_str() {
-                        if cfg!(windows) && is_legacy(s) {
-                            needs_migration = true;
-                        }
-                        if let Some(plain) = open_secret(s, p, "API Key") {
-                            acc.keys.insert(p.clone(), plain);
-                        }
-                    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (acc, false),
+        Err(e) => {
+            crate::host::log_line(&format!("[atoll] 读取凭据文件失败（按空凭据继续）：{e}"));
+            return (acc, false);
+        }
+    };
+    let v = match serde_json::from_str::<Value>(&text) {
+        Ok(v) if v.is_object() => v,
+        Ok(_) => {
+            let backup = backup_corrupt(path);
+            crate::host::log_line(&format!(
+                "[atoll] 凭据文件结构异常（不是 JSON 对象），已重置为空凭据；原文件备份：{}",
+                backup.map(|p| p.display().to_string()).unwrap_or_else(|| "备份失败".into())
+            ));
+            return (acc, false);
+        }
+        Err(e) => {
+            let backup = backup_corrupt(path);
+            crate::host::log_line(&format!(
+                "[atoll] 凭据文件解析失败，已重置为空凭据；原文件备份：{}（{e}）",
+                backup.map(|p| p.display().to_string()).unwrap_or_else(|| "备份失败".into())
+            ));
+            return (acc, false);
+        }
+    };
+    if let Some(keys) = v.get("keys").and_then(|x| x.as_object()) {
+        for (p, val) in keys {
+            if let Some(s) = val.as_str() {
+                if cfg!(windows) && is_legacy(s) {
+                    needs_migration = true;
+                }
+                if let Some(plain) = open_secret(s, p, "API Key") {
+                    acc.keys.insert(p.clone(), plain);
                 }
             }
-            if let Some(login) = v.get("login").and_then(|x| x.as_object()) {
-                for (p, val) in login {
-                    let cookies = val
-                        .get("cookies")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or_default();
-                    if !cookies.is_empty() {
-                        if cfg!(windows) && is_legacy(cookies) {
-                            needs_migration = true;
-                        }
-                        if let Some(plain) = open_secret(cookies, p, "登录 cookie") {
-                            acc.login.insert(p.clone(), plain);
-                        }
-                    }
-                }
-            }
-            acc.relay_base = v
-                .pointer("/relay/base_url")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
         }
     }
+    if let Some(login) = v.get("login").and_then(|x| x.as_object()) {
+        for (p, val) in login {
+            let cookies = val
+                .get("cookies")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default();
+            if !cookies.is_empty() {
+                if cfg!(windows) && is_legacy(cookies) {
+                    needs_migration = true;
+                }
+                if let Some(plain) = open_secret(cookies, p, "登录 cookie") {
+                    acc.login.insert(p.clone(), plain);
+                }
+            }
+        }
+    }
+    acc.relay_base = v
+        .pointer("/relay/base_url")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     (acc, needs_migration)
 }
 
@@ -282,7 +314,7 @@ pub fn set_login(provider: &str, cookies: &str) {
     acc.login
         .insert(provider.to_string(), cookies.trim().to_string());
     if let Err(e) = persist(&acc) {
-        eprintln!("[atoll] 保存 {provider} 登录会话失败：{e}");
+        crate::host::log_line(&format!("[atoll] 保存 {provider} 登录会话失败：{e}"));
     }
     cache_clear();
 }
@@ -293,7 +325,7 @@ pub fn disconnect(provider: &str) -> bool {
     let had = acc.keys.remove(provider).is_some() || acc.login.remove(provider).is_some();
     if had {
         if let Err(e) = persist(&acc) {
-            eprintln!("[atoll] 清除 {provider} 凭据落盘失败：{e}");
+            crate::host::log_line(&format!("[atoll] 清除 {provider} 凭据落盘失败：{e}"));
         }
         cache_clear();
     }
@@ -466,6 +498,30 @@ mod tests {
             assert!(text.contains("dpapi:"));
             assert!(!text.contains("sk-legacy-plain-key"));
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn corrupt_accounts_file_is_backed_up_before_reset() {
+        let path = temp_path("corrupt");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 模拟写到一半损坏的凭据文件：仍含 DPAPI 密文字节，但 JSON 不完整
+        let raw = b"{\"keys\":{\"openrouter\":\"dpapi:CORRUPTED-CIPHERTEXT\",";
+        std::fs::write(&path, raw).unwrap();
+
+        let (acc, needs_migration) = load_from(&path);
+        assert!(!needs_migration);
+        assert!(acc.keys.is_empty(), "损坏文件应回退为空凭据");
+        assert!(acc.login.is_empty());
+        assert_eq!(acc.relay_base, "");
+
+        // 原始密文必须原样备份，而不是被静默覆盖/丢弃
+        let broken = path.with_extension("json.broken");
+        assert!(broken.is_file(), "损坏的原始凭据文件必须另存 .broken");
+        assert_eq!(std::fs::read(&broken).unwrap(), raw, "备份字节必须与原始密文完全一致");
+        assert!(!path.exists(), "损坏文件应改名移走，避免下次启动反复解析失败");
+
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
