@@ -82,7 +82,7 @@ if ($status -eq "offline" -and -not $SkipWhenOffline) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $safe = ($App -replace '[^\p{L}\p{Nd}_-]', '-')
   $path = Join-Path $dir "$safe.json"
-  $tmp = Join-Path $dir ".$safe.tmp"
+  $tmp = Join-Path $dir ".$safe.$PID.tmp"
   [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
   Move-Item -LiteralPath $tmp -Destination $path -Force
 }

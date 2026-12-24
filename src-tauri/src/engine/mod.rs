@@ -7,6 +7,7 @@ pub mod health;
 pub mod hotkey;
 pub mod icon;
 pub mod module;
+pub mod net;
 pub mod ocr;
 pub mod paths;
 pub mod pinyin;

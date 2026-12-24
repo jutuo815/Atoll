@@ -301,10 +301,16 @@ fn persist_loop() {
             Err(e) => e.into_inner(),
         };
         if g.dirty && now.saturating_sub(g.last_persist) >= PERSIST_INTERVAL_MS {
-            // 写盘失败只留脏标记，下一拍重试；不在这里抛错打断后台线程。
-            let _ = persist_to(&store_path(), &g);
-            g.dirty = false;
-            g.last_persist = now;
+            // 仅落盘成功才清脏标记；失败保留脏标记，下一拍重试，不在这里抛错打断后台线程。
+            match persist_to(&store_path(), &g) {
+                Ok(()) => {
+                    g.dirty = false;
+                    g.last_persist = now;
+                }
+                Err(e) => {
+                    crate::log_line(&format!("[agent-store] 落盘失败，保留脏标记下一拍重试：{e}"));
+                }
+            }
         }
     }
 }
@@ -326,9 +332,16 @@ pub fn flush_now() {
         Err(e) => e.into_inner(),
     };
     if g.dirty {
-        let _ = persist_to(&store_path(), &g);
-        g.dirty = false;
-        g.last_persist = crate::engine::clock::unix_ms();
+        // 仅落盘成功才清脏标记；失败保留脏标记，避免内存状态被误判为已落盘。
+        match persist_to(&store_path(), &g) {
+            Ok(()) => {
+                g.dirty = false;
+                g.last_persist = crate::engine::clock::unix_ms();
+            }
+            Err(e) => {
+                crate::log_line(&format!("[agent-store] 即时落盘失败：{e}"));
+            }
+        }
     }
 }
 
@@ -1495,6 +1508,54 @@ mod tests {
         assert!(path.exists(), "flush_now 必须落盘");
         let loaded = load_from(&path);
         assert!(loaded.sessions.iter().any(|r| r.app == "ThrottleApp"));
+
+        set_store_path(None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_persist_keeps_dirty_flag() {
+        let dir = std::env::temp_dir().join(format!("atoll-agent-store-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // 用一个普通文件当作路径上的目录分量：父目录无法创建，写文件必然失败（模拟磁盘/权限故障）。
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        let bad = blocker.join("agent_store.json");
+        set_store_path(Some(&bad));
+
+        let now = crate::engine::clock::unix_ms();
+        upsert_session(SessionRecord {
+            app: "FailPersistApp".into(),
+            session_id: "default".into(),
+            state: "run".into(),
+            text: "落盘故障验证".into(),
+            tool_name: None,
+            tool_preview: None,
+            cwd: None,
+            project: None,
+            branch: None,
+            subagent_count: 0,
+            started_at: Some(now - 1_000),
+            duration_ms: None,
+            pid: None,
+            icon_hint: None,
+            need_id: "f1".into(),
+            approval_id: None,
+            danger: false,
+            source: "hook".into(),
+            updated_at: now,
+            ttl_secs: 60,
+        });
+
+        flush_now();
+
+        let mut g = store_lock().write().unwrap();
+        assert!(g.dirty, "落盘失败时脏标记必须保留，不能被误清");
+        // 清理本测试在全局单例里留下的会话与脏标记，避免污染其他并行测试。
+        g.sessions.remove(&("FailPersistApp".to_string(), "default".to_string()));
+        g.dirty = false;
+        drop(g);
 
         set_store_path(None);
         let _ = fs::remove_dir_all(&dir);

@@ -76,6 +76,8 @@ pub(crate) fn qweather_token(qw: &QWeatherCfg) -> Result<String, String> {
             pem_path.display()
         )
     })?;
+    // 私钥文件只允许当前用户读写（收紧 ACL；失败只记日志不阻断）
+    crate::engine::secret::lock_down_file(&pem_path);
     let token = sign_jwt_with_pem(&pem, &qw.kid, &qw.developer_id, &qw.sub, now)?;
     let mut cache = token_cache().lock().map_err(|_| "token 锁坏了".to_string())?;
     *cache = Some((

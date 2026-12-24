@@ -44,12 +44,27 @@
   /** 文件名 / 路径 / URL 进 HTML 属性前的安全兜底：先转义，再剥掉 javascript: 等危险协议。
    *  位图 data:image/…;base64 放行（Agent 徽章 logo 由 Rust icon.rs 以 data URL 下发）。 */
   const SAFE_DATA_IMG = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i;
-  function attrUrl(u) {
-    const raw = String(u ?? "").trim();
+  /* ASCII 控制字符（含 \u007f DEL）：协议检查前先剔除，防 \u0000 等截断 / 绕过白名单 */
+  const CTRL_RE = /[\u0000-\u001f\u007f]/g;
+
+  /** 剥控制字符并做危险协议判定；安全返回原始 URL（不做 HTML 实体转义），危险返回 "" */
+  function safeRawUrl(u) {
+    const raw = String(u ?? "").trim().replace(CTRL_RE, "");
     if (/^(javascript|vbscript)\s*:/i.test(raw)) return "";
     if (/^data\s*:/i.test(raw) && !SAFE_DATA_IMG.test(raw)) return "";
-    return esc(raw);
+    return raw;
   }
 
-  window.AtollUtil = { esc, hhmm, relTime, attrUrl, pad };
+  /** 进 HTML 字符串属性：安全兜底 + HTML 实体转义（供 innerHTML 模板里的 src/href 用） */
+  function attrUrl(u) {
+    const raw = safeRawUrl(u);
+    return raw === "" ? "" : esc(raw);
+  }
+
+  /** 直接赋给 DOM 属性（如 img.src = …）：只做协议 / 控制字符兜底，不做实体转义，避免 &amp; 破坏 URL */
+  function safeUrl(u) {
+    return safeRawUrl(u);
+  }
+
+  window.AtollUtil = { esc, hhmm, relTime, attrUrl, safeUrl, pad };
 })();

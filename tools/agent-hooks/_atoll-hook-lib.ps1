@@ -26,7 +26,10 @@ function Get-AtollBridge {
       if ($bj.token) { $token = [string]$bj.token }
     } catch { }
   }
-  if ($env:ATOLL_SIGNAL_PORT) { $port = [int]$env:ATOLL_SIGNAL_PORT }
+  if ($env:ATOLL_SIGNAL_PORT) {
+    $ep = 0
+    if ([int]::TryParse($env:ATOLL_SIGNAL_PORT, [ref]$ep) -and $ep -ge 1 -and $ep -le 65535) { $port = $ep }
+  }
   if ($env:ATOLL_SIGNAL_TOKEN) { $token = [string]$env:ATOLL_SIGNAL_TOKEN }
   return @{ Port = $port; Token = $token }
 }

@@ -128,7 +128,9 @@
       await I.invoke("recenter_atoll");
       await I.cfg.load();
       I.theme.apply();
-      return renderPage().then(() => toast(savedMsg()));
+      renderPage();
+      toast(savedMsg());
+      return;
     }
     if (name === "bar-move") {
       const side = d.side === "right" ? "right" : "left";
@@ -186,7 +188,9 @@
       await savePatch({ weather: { place: it.name || it.label || "", lat: Number(it.lat), lon: Number(it.lon) } });
       S.searchState = { q: "", items: [], busy: false, err: "" };
       I.invoke("refresh_module", { id: "weather" }).catch(() => {});
-      return renderPage().then(() => toast(isEn() ? `Location: ${it.name || it.label}` : `地点改成 ${it.name || it.label}`));
+      renderPage();
+      toast(isEn() ? `Location: ${it.name || it.label}` : `地点改成 ${it.name || it.label}`);
+      return;
     }
     if (name === "latlon-save") {
       const lat = parseFloat(readVal("wxLatInput"));
@@ -195,7 +199,9 @@
       if (!Number.isFinite(lon) || lon < -180 || lon > 180) return toast(isEn() ? "Longitude must be -180..180" : "经度要在 -180 到 180 之间");
       await savePatch({ weather: { lat, lon } });
       I.invoke("refresh_module", { id: "weather" }).catch(() => {});
-      return renderPage().then(() => toast(savedMsg()));
+      renderPage();
+      toast(savedMsg());
+      return;
     }
     if (name === "wx-source") {
       await savePatch({ weather: { source: d.val === "open-meteo" ? "open-meteo" : "qweather" } });
@@ -494,7 +500,7 @@
           if (S.page === "weather") await loadWxQuota();
           render();
         }
-      });
+      }).catch(() => {});
       I.listen("atoll://cfg-changed", async () => {
         if (Date.now() - S.lastSaveAt < 250) return;
         await reloadState();
@@ -502,7 +508,7 @@
           I.i18n.apply(document);
         }
         render();
-      });
+      }).catch(() => {});
     }
 
     document.addEventListener("click", async (e) => {
@@ -538,13 +544,23 @@
       }
     });
 
-    I.el("pwClose").addEventListener("click", () => {
+    /* 关闭 / 隐藏 / 卸载前先停掉诊断轮询，避免后台定时器空转 */
+    const closePrefs = () => {
+      if (B.agentActs) B.agentActs.stopAllDiagPolls();
       I.invoke("prefs_close").catch(() => {});
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && B.agentActs) B.agentActs.stopAllDiagPolls();
     });
+    window.addEventListener("beforeunload", () => {
+      if (B.agentActs) B.agentActs.stopAllDiagPolls();
+    });
+
+    I.el("pwClose").addEventListener("click", closePrefs);
 
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !(e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) {
-        I.invoke("prefs_close").catch(() => {});
+        closePrefs();
       }
     });
   }

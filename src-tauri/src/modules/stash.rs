@@ -52,6 +52,11 @@ fn safe_name(name: &str) -> String {
     }
 }
 
+/// 校验 DB 里记录的副本文件名是纯文件名：不含 `..`、`/`、`\`，防止路径逃逸出 files 目录。
+fn safe_stored_name(s: &str) -> bool {
+    !s.is_empty() && !s.contains("..") && !s.contains('/') && !s.contains('\\')
+}
+
 /// 文本预览：换行压成空格，截到 90 字
 pub fn preview_of(s: &str) -> String {
     let flat: String = s
@@ -212,11 +217,21 @@ impl StashStore {
         let id = self.conn.last_insert_rowid();
         let file = format!("{id}.png");
         let path = self.files_dir().join(&file);
-        std::fs::write(&path, png).map_err(|e| format!("保存图片副本失败：{e}"))?;
+        // 写盘失败（或后续元数据更新失败）时回滚：删掉已插入的 DB 行与可能写出的半成品文件，
+        // 不留一条没有副本、也没有元数据的悬空图片条目。
+        let rollback = |conn: &Connection, id: i64, path: &Path| {
+            let _ = std::fs::remove_file(path);
+            let _ = conn.execute("DELETE FROM items WHERE id = ?1", params![id]);
+        };
+        if let Err(e) = std::fs::write(&path, png) {
+            rollback(&self.conn, id, &path);
+            return Err(format!("保存图片副本失败：{e}"));
+        }
         let meta = json!({ "image": { "file": file, "w": w, "h": h } }).to_string();
-        self.conn
-            .execute("UPDATE items SET meta = ?1 WHERE id = ?2", params![meta, id])
-            .map_err(|e| format!("更新图片条目失败：{e}"))?;
+        if let Err(e) = self.conn.execute("UPDATE items SET meta = ?1 WHERE id = ?2", params![meta, id]) {
+            rollback(&self.conn, id, &path);
+            return Err(format!("更新图片条目失败：{e}"));
+        }
         Ok(id)
     }
 
@@ -420,14 +435,16 @@ impl StashStore {
     fn remove_files_of(&self, id: i64) {
         if let Some(v) = self.get(id) {
             if let Some(f) = v["image"]["file"].as_str() {
-                if !f.is_empty() {
+                if safe_stored_name(f) {
                     let _ = std::fs::remove_file(self.files_dir().join(f));
                 }
             }
             if let Some(arr) = v["files"].as_array() {
                 for f in arr {
                     if let Some(s) = f["stored"].as_str() {
-                        let _ = std::fs::remove_file(self.files_dir().join(s));
+                        if safe_stored_name(s) {
+                            let _ = std::fs::remove_file(self.files_dir().join(s));
+                        }
                     }
                 }
             }
@@ -835,6 +852,53 @@ mod tests {
         assert_eq!(std::fs::read(p).unwrap(), png);
         let v = s.get(id).unwrap();
         assert_eq!(v["image"]["w"], 10);
+    }
+
+    #[test]
+    fn insert_image_png_rolls_back_db_row_on_write_failure() {
+        let dir = temp_dir("img_fail");
+        let s = StashStore::open_in(&dir).unwrap();
+        // 用普通文件挡住 files 目录：写图片副本必然失败（模拟磁盘/权限故障）。
+        let files_dir = dir.join("files");
+        std::fs::remove_dir_all(&files_dir).unwrap();
+        std::fs::write(&files_dir, b"blocked").unwrap();
+
+        let png = [137u8, 80, 78, 71, 1, 2, 3];
+        let res = s.insert_image_png(&png, 10, 20, "screen");
+        assert!(res.is_err());
+        assert_eq!(s.count().0, 0, "写盘失败时 DB 行必须回滚删除");
+        assert!(s.list(10, "").is_empty());
+    }
+
+    #[test]
+    fn remove_files_of_rejects_traversal_names() {
+        let dir = temp_dir("unsafe");
+        let s = StashStore::open_in(&dir).unwrap();
+        let id = s.insert_text("占位条目", "").unwrap();
+        let evil_meta = json!({
+            "files": [{"name": "evil", "stored": "../../evil.txt", "size": 1, "orig": "/x"}],
+            "image": { "file": "../../evil.png", "w": 1, "h": 1 }
+        })
+        .to_string();
+        s.conn
+            .execute("UPDATE items SET meta = ?1 WHERE id = ?2", params![evil_meta, id])
+            .unwrap();
+        // 删除不应逃逸出 files 目录，也不应 panic
+        s.delete(id).unwrap();
+        assert_eq!(s.count().0, 0);
+        assert!(!dir.join("evil.txt").exists());
+        assert!(!dir.join("evil.png").exists());
+        assert!(!dir.join("files").join("evil.txt").exists());
+    }
+
+    #[test]
+    fn stored_name_safety_checks_traversal() {
+        assert!(safe_stored_name("1_报告.txt"));
+        assert!(!safe_stored_name(""));
+        assert!(!safe_stored_name("../x"));
+        assert!(!safe_stored_name("a/b"));
+        assert!(!safe_stored_name("a\\b"));
+        assert!(!safe_stored_name(".."));
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! - 窗口最小化时不直接放弃：如实上报 `minimized=true`，交给 io_stream 兜底。
 
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::time::Instant;
@@ -72,7 +73,7 @@ mod win {
     use std::collections::HashSet;
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -88,11 +89,29 @@ mod win {
         SMTO_ABORTIFHUNG, WM_GETOBJECT,
     };
 
+    /// 线程本地 COM + IUIAutomation 守卫：
+    /// 1. 仅在 CoInitializeEx 成功时记录 com_inited=true，避免误调 CoUninitialize；
+    /// 2. Drop 时先释放 IUIAutomation 再调 CoUninitialize，保证 COM 对象析构顺序正确。
+    struct ThreadUia {
+        uia: Option<IUIAutomation>,
+        com_inited: bool,
+    }
+
+    impl Drop for ThreadUia {
+        fn drop(&mut self) {
+            self.uia = None;
+            if self.com_inited {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
     thread_local! {
-        /// 每个工作线程自己初始化 COM；主线程 / worker 互不污染
-        static UIA: Option<IUIAutomation> = unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+        /// 每个工作线程自己初始化一次 COM 并缓存 IUIAutomation，退出时有序释放
+        static UIA: ThreadUia = unsafe {
+            let com_inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let uia = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+            ThreadUia { uia, com_inited }
         };
     }
 
@@ -357,7 +376,7 @@ mod win {
         let mut outcome = UiaProbeOutcome::default();
         let mut controls: Vec<UiaControl> = Vec::new();
 
-        let uia = match UIA.with(|cell| cell.clone()) {
+        let uia = match UIA.with(|cell| cell.uia.clone()) {
             Some(u) => u,
             None => {
                 outcome.activity = "UIA 初始化失败".into();
@@ -476,13 +495,71 @@ fn now_ms() -> i64 {
     crate::engine::clock::unix_ms()
 }
 
+/// 常驻 worker 队列容量：满则丢弃重复扫描请求，下一轮 probe 再补。
+const WORKER_QUEUE: usize = 16;
+
+struct UiaReq {
+    keys: Vec<String>,
+    rule: UiaRule,
+}
+
+fn worker_loop(rx: mpsc::Receiver<UiaReq>) {
+    // COM 与 IUIAutomation 统一由 win::UIA 线程本地守卫管理（同线程初始化一次，退出先释放对象再 CoUninitialize）。
+    while let Ok(req) = rx.recv() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            refresh(req.keys, req.rule);
+        }));
+    }
+}
+
+fn worker_sender() -> &'static mpsc::SyncSender<UiaReq> {
+    static SENDER: OnceLock<mpsc::SyncSender<UiaReq>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<UiaReq>(WORKER_QUEUE);
+        std::thread::Builder::new()
+            .name("agent-uia-worker".into())
+            .spawn(move || worker_loop(rx))
+            .expect("agent-uia 常驻 worker 必须启动成功");
+        tx
+    })
+}
+
+fn dispatch(req: UiaReq) -> bool {
+    // 队列满或 worker 退出：返回 false，由调用方复位 scanning，绝不阻塞探测线程。
+    worker_sender().try_send(req).is_ok()
+}
+
+/// 扫描标记守卫：Drop（含 panic unwind）时在锁内清零 scanning，避免标记永久卡死。
+struct ScanningClear {
+    cache: &'static Mutex<HashMap<String, CacheEntry>>,
+    key: String,
+}
+
+impl Drop for ScanningClear {
+    fn drop(&mut self) {
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = g.get_mut(&self.key) {
+            e.scanning = false;
+        }
+    }
+}
+
 fn refresh(keys: Vec<String>, rule: UiaRule) {
+    let key = keys.join(",");
+    // panic 兜底：扫描 / 写回 panic 时，Drop 守卫清零 scanning。
+    let _clear = ScanningClear {
+        cache: cache(),
+        key: key.clone(),
+    };
+
+    // 无锁执行 UIA 扫描（单窗最多 300ms），期间不占缓存锁。
+    let (outcome, snapshot) = win::scan(&keys, &rule);
+
+    // 完成后短锁写回结果并清零 scanning。
     let mut g = match cache().lock() {
         Ok(g) => g,
-        Err(_) => return,
+        Err(e) => e.into_inner(),
     };
-    let key = keys.join(",");
-    let (outcome, snapshot) = win::scan(&keys, &rule);
     let entry = g.entry(key).or_insert(CacheEntry {
         outcome: None,
         snapshot: None,
@@ -495,28 +572,48 @@ fn refresh(keys: Vec<String>, rule: UiaRule) {
     entry.scanning = false;
 }
 
-/// 探测层入口：只读 2.5s 内的缓存；过期则惰性唤醒后台 worker 重扫，本轮返回旧结论。
+/// 探测层入口：只读 2.5s 内的缓存；过期则向常驻 worker 投递重扫请求，本轮返回旧结论。
 pub fn probe(keys: &[String], rule: &UiaRule) -> Option<UiaProbeOutcome> {
     if keys.is_empty() {
         return None;
     }
     let key = keys.join(",");
     let now = now_ms();
-    let mut g = cache().lock().ok()?;
-    let entry = g.entry(key).or_insert(CacheEntry {
-        outcome: None,
-        snapshot: None,
-        cached_ms: 0,
-        scanning: false,
-    });
-    let fresh = entry.cached_ms > 0 && (now - entry.cached_ms) as u64 <= CACHE_TTL_MS;
-    if !fresh && !entry.scanning {
-        entry.scanning = true;
-        let keys = keys.to_vec();
-        let rule = rule.clone();
-        std::thread::spawn(move || refresh(keys, rule));
+    let need_dispatch = {
+        let mut g = match cache().lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let entry = g.entry(key.clone()).or_insert(CacheEntry {
+            outcome: None,
+            snapshot: None,
+            cached_ms: 0,
+            scanning: false,
+        });
+        let fresh = entry.cached_ms > 0 && (now - entry.cached_ms) as u64 <= CACHE_TTL_MS;
+        let need = !fresh && !entry.scanning;
+        if need {
+            entry.scanning = true;
+        }
+        need
+    };
+    if need_dispatch {
+        let sent = dispatch(UiaReq {
+            keys: keys.to_vec(),
+            rule: rule.clone(),
+        });
+        if !sent {
+            let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = g.get_mut(&key) {
+                e.scanning = false;
+            }
+        }
     }
-    entry.outcome.clone()
+    let g = match cache().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    g.get(&key).and_then(|e| e.outcome.clone())
 }
 
 /// 直接抓一份当前快照（侦察 / 差分向导用，不走缓存）

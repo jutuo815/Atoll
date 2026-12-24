@@ -96,7 +96,7 @@ struct Fetcher {
 }
 
 impl Fetcher {
-    fn spawn(m: &Arc<dyn Module>) -> (Self, JoinHandle<()>) {
+    fn spawn(m: &Arc<dyn Module>) -> Result<(Self, JoinHandle<()>), String> {
         let (tx, rx) = mpsc::channel::<Sender<Result<Value, String>>>();
         let busy = Arc::new(AtomicBool::new(false));
         let busy_w = busy.clone();
@@ -112,8 +112,8 @@ impl Fetcher {
                     let _ = reply.send(res);
                 }
             })
-            .expect("起取数线程失败");
-        (Self { tx, busy }, join)
+            .map_err(|e| format!("起取数线程失败：{e}"))?;
+        Ok((Self { tx, busy }, join))
     }
 }
 
@@ -295,7 +295,7 @@ impl Registry {
         }
     }
 
-    /// 优雅退出：停掉全部模块线程并等它们退出。
+    /// 优雅退出：先向所有 worker 广播停止信号，再按共享截止时间统一 join。
     pub fn stop_all(&self) {
         let ids: Vec<&'static str> = self
             .workers
@@ -304,8 +304,38 @@ impl Registry {
             .keys()
             .copied()
             .collect();
-        for id in ids {
-            self.disable(id);
+        let workers: Vec<Worker> = self
+            .workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, w)| w)
+            .collect();
+        if workers.is_empty() {
+            return;
+        }
+        // 广播停止：所有 worker 先置停止位、丢掉取数 tx，再统一等待退出
+        for w in &workers {
+            w.stop.store(true, Ordering::SeqCst);
+        }
+        {
+            let mut enabled = self.enabled.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &ids {
+                enabled.remove(id);
+            }
+        }
+        // 共享截止时间：全部线程共用同一个 500ms 预算，而不是每个线程串行各等 500ms
+        let deadline = Instant::now() + Duration::from_millis(500);
+        for mut w in workers {
+            // 丢掉取数 tx，通知取数线程退出（所有权随循环取得，直接 drop）
+            drop(w.fetcher);
+            if let Some(j) = w.join.take() {
+                join_bounded(j, deadline.saturating_duration_since(Instant::now()));
+            }
+            if let Some(j) = w.fetcher_join.take() {
+                join_bounded(j, deadline.saturating_duration_since(Instant::now()));
+            }
+            w.live.store(0, Ordering::SeqCst);
         }
     }
 
@@ -343,11 +373,21 @@ impl Registry {
         let module = m.clone();
         let stop_t = stop.clone();
         let live_t = live.clone();
-        let (fetcher, fetcher_join) = Fetcher::spawn(&m);
+        let (fetcher, fetcher_join) = match Fetcher::spawn(&m) {
+            Ok(v) => v,
+            Err(e) => {
+                self.enabled
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(m.id());
+                crate::host::log_line(&format!("[module] 模块 {} 取数线程启动失败：{e}", m.id()));
+                return;
+            }
+        };
         let fetcher_t = fetcher.clone();
         let name = format!("atoll-{}", m.id());
 
-        let join = thread::Builder::new()
+        let join = match thread::Builder::new()
             .name(name)
             .spawn(move || {
                 while !stop_t.load(Ordering::Relaxed) {
@@ -380,8 +420,21 @@ impl Registry {
                     }
                 }
                 live_t.store(0, Ordering::SeqCst);
-            })
-            .expect("起模块线程失败");
+            }) {
+            Ok(j) => j,
+            Err(e) => {
+                // 调度线程没起来：停掉刚起的取数线程并回滚 enabled，不留孤儿线程
+                stop.store(true, Ordering::SeqCst);
+                drop(fetcher);
+                let _ = fetcher_join.join();
+                self.enabled
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(m.id());
+                crate::host::log_line(&format!("[module] 模块 {} 调度线程启动失败：{e}", m.id()));
+                return;
+            }
+        };
 
         self.workers
             .lock()
@@ -498,7 +551,13 @@ impl Registry {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                let (fetcher, _temp_handle) = Fetcher::spawn(&m);
+                let (fetcher, _temp_handle) = match Fetcher::spawn(&m) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log_refresh_error(mod_id, &e.to_string());
+                        return;
+                    }
+                };
                 let now = clock::now();
                 if let Some((res, took)) = fetch_with_budget(&m, &fetcher, Some(&stop)) {
                     if stop.load(Ordering::Relaxed) {

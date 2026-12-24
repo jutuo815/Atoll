@@ -224,13 +224,29 @@ pub(crate) fn autostart_get() -> bool {
     rc == ERROR_SUCCESS
 }
 
+/// 注册表键 RAII 守卫：离开作用域（含 early return）自动 RegCloseKey。
+#[cfg(windows)]
+struct RegKeyGuard(windows::Win32::System::Registry::HKEY);
+
+#[cfg(windows)]
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        use windows::Win32::System::Registry::RegCloseKey;
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn autostart_set(on: bool) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_SET_VALUE, REG_SZ,
+        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_SZ,
     };
 
     let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
@@ -249,7 +265,9 @@ pub(crate) fn autostart_set(on: bool) -> Result<(), String> {
         if rc != ERROR_SUCCESS {
             return Err(format!("打开 Run 注册表项失败：{}", rc.0));
         }
-        let result = if on {
+        // 句柄交给 RAII 守卫：后续写值 / 删值任一分支返回都会自动关闭
+        let _guard = RegKeyGuard(hkey);
+        if on {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let cmd = format!("\"{}\"", exe.display());
             let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
@@ -273,10 +291,7 @@ pub(crate) fn autostart_set(on: bool) -> Result<(), String> {
             } else {
                 Err(format!("删 Run 注册表失败：{}", rc.0))
             }
-        };
-        // 有意忽略：句柄关闭失败不影响本次写入结果。
-        let _ = RegCloseKey(hkey);
-        result
+        }
     }
 }
 

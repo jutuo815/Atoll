@@ -221,12 +221,6 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
   margin-top: 2px;
 }
 
-.atoll[data-edge="left"] .bar .clock,
-.atoll[data-edge="right"] .bar .clock {
-  padding: 2px 3px;
-  border-radius: 5px;
-}
-
 .atoll[data-edge="left"] .bar .clock .clk-hm,
 .atoll[data-edge="right"] .bar .clock .clk-hm {
   font-size: 14px;

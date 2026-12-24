@@ -360,6 +360,7 @@
               diagBtn.className = "row-diag";
               diagBtn.dataset.rowAct = "diag";
               diagBtn.title = "查看探针诊断";
+              diagBtn.textContent = "诊断";
               rowNode.insertBefore(diagBtn, more);
             }
             if (diagBtn.dataset.agentDiag !== r.app) diagBtn.dataset.agentDiag = r.app;

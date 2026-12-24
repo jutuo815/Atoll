@@ -275,7 +275,23 @@ fn is_dangerous_executable(p: &std::path::Path) -> bool {
             | "msc"
             | "wsf"
             | "wsh"
+            | "url"
+            | "jar"
+            | "py"
+            | "pyw"
+            | "chm"
+            | "iso"
+            | "msix"
+            | "appx"
+            | "cpl"
+            | "inf"
     )
+}
+
+/// 路径中夹带双引号或 ASCII 控制字符（回车/换行/制表/ESC 等）时拒绝打开：
+/// 这类路径通常用于注入命令行参数或绕过ShellExecute 转义。
+fn has_illegal_path_char(path: &str) -> bool {
+    path.chars().any(|c| c == '"' || c.is_ascii_control())
 }
 
 /// 用系统默认程序打开一个文件 / 在资源管理器里定位它
@@ -290,6 +306,9 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
     }
     if is_unc_path(path) {
         return Err("出于安全原因，禁止直接打开网络 UNC 路径".into());
+    }
+    if has_illegal_path_char(path) {
+        return Err("出于安全原因，路径包含非法字符（双引号或控制字符）".into());
     }
     #[cfg(windows)]
     {
@@ -346,5 +365,43 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
     {
         let _ = (path, reveal);
         Err("这个平台还没接打开文件".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dangerous_extensions_are_blocklisted() {
+        for ext in [
+            "exe", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "msi", "msp", "scr",
+            "com", "pif", "lnk", "hta", "reg", "msc", "wsf", "wsh", "url", "jar", "py",
+            "pyw", "chm", "iso", "msix", "appx", "cpl", "inf",
+        ] {
+            let name = format!("C:\\fake\\file.{ext}");
+            let p = std::path::Path::new(&name);
+            assert!(is_dangerous_executable(p), "{ext} 必须在危险名单");
+        }
+        for ext in ["txt", "png", "jpg", "pdf", "docx", "md", "json", "csv"] {
+            let name = format!("C:\\fake\\file.{ext}");
+            let p = std::path::Path::new(&name);
+            assert!(!is_dangerous_executable(p), "{ext} 不应在危险名单");
+        }
+    }
+
+    #[test]
+    fn hit_rejects_quotes_control_chars_and_unc() {
+        assert!(hit("C:\\fake\\file\"x.txt", false).is_err());
+        assert!(hit("C:\\fake\\file\nx.txt", false).is_err());
+        assert!(hit("C:\\fake\\file\t x.txt", false).is_err());
+        assert!(hit(r"\\evil\share\file.txt", false).is_err());
+    }
+
+    #[test]
+    fn illegal_char_detection_matches_quotes_and_control() {
+        assert!(has_illegal_path_char("a\"b"));
+        assert!(has_illegal_path_char("a\nb"));
+        assert!(!has_illegal_path_char("C:\\fake\\file.txt"));
     }
 }

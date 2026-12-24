@@ -7,6 +7,12 @@
   const loadAgentRegistry = f.loadAgentRegistry;
   const readVal = f.readVal;
 
+  /* UIA 差分回填允许合并的字段白名单：其余表单项（id/app/process/brand_color/图标/IO/标题等）一律不动 */
+  const UIA_MERGE_KEYS = [
+    "busy", "wait", "busy_match", "wait_match", "busy_ids", "wait_ids", "control_types",
+    "region", "wake_chromium", "uwp_corewindow", "busy_when_disabled", "scan_limit",
+  ];
+
   /* ── 实时探测仪轮询：展开才轮询，收起 / 切页 / 重渲染立即停止 ── */
   function stopDiagPoll(key) {
     const t = S.agentAdapters.timers[key];
@@ -343,6 +349,7 @@
 
     /* ── 空闲 vs 生成 · UIA 差分嗅探向导 ── */
     if (name === "agent-uia-idle" || name === "agent-uia-busy") {
+      persistFormInputs();
       const app = (readVal("agApp") || S.agentAdapters.form.app || "").trim();
       if (!app) {
         toast("先填显示名或进程名");
@@ -373,6 +380,8 @@
         renderPage();
         return true;
       }
+      /* 差分前先把当前表单输入存回状态，避免采样 / 异步期间填的内容丢失 */
+      persistFormInputs();
       try {
         const diff = await I.invoke("agent_uia_diff", {
           app,
@@ -381,11 +390,13 @@
         });
         S.agentAdapters.uia.suggestion = (diff && diff.suggestion) || null;
         if (diff && diff.suggestion) {
-          /* 建议规则一键回填高级表单（uia 规则同时进 probes.uia） */
-          S.agentAdapters.form = {
-            ...S.agentAdapters.form,
-            ...RND.formStateFromSpec({ uia: diff.suggestion, probes: { uia: diff.suggestion } }),
-          };
+          /* 建议规则一键回填：只合并 UIA 相关字段，不覆盖 id/app/process/brand_color 等用户已填项 */
+          const suggested = RND.formStateFromSpec({ uia: diff.suggestion, probes: { uia: diff.suggestion } });
+          const uiaPatch = {};
+          UIA_MERGE_KEYS.forEach((k) => {
+            uiaPatch[k] = suggested[k];
+          });
+          S.agentAdapters.form = { ...S.agentAdapters.form, ...uiaPatch };
         }
         const added = ((diff && diff.added) || []).length;
         const removed = ((diff && diff.removed) || []).length;

@@ -13,38 +13,8 @@
   let toastTimer = 0;
   let lastText = "";
 
-  // ── 主题：配置优先，theme=null 跟随系统；无 Tauri 环境静默兜底 ──
-  const media =
-    typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  let cfgTheme = null;
-  function applyTheme(theme) {
-    cfgTheme = theme || null;
-    const root = document.documentElement;
-    if (root) root.dataset.theme = cfgTheme || (media && media.matches ? "ink" : "porcelain");
-  }
-  (async () => {
-    try {
-      const cfg = await invoke("get_config");
-      applyTheme(cfg && cfg.theme);
-    } catch (_) {
-      applyTheme(null);
-    }
-    if (I.listen) {
-      I.listen("atoll://cfg-changed", async () => {
-        try {
-          const cfg = await invoke("get_config");
-          applyTheme(cfg && cfg.theme);
-        } catch (_) {
-          applyTheme(null);
-        }
-      });
-    }
-    if (media) {
-      media.addEventListener("change", () => {
-        if (!cfgTheme) applyTheme(null);
-      });
-    }
-  })();
+  /* ── 主题 + 语言：跟随配置 / 系统同步（共享脚本 win-sync，无 Tauri 环境静默兜底） ── */
+  if (window.AtollWinSync) window.AtollWinSync.boot();
 
   $("#sz").textContent = w && h ? `${w}×${h}` : "";
 

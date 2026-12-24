@@ -1,10 +1,11 @@
 // 「设置 → Agent 接入」后端：自动探测本机 Agent + 安全合并安装/卸载 Hook + 联通自测
 //
 // 安全原则：
-//   · 写任何配置文件前先备份 `<file>.atoll-bak.<时间戳>`；
+//   · 写任何配置文件前先备份 `<file>.atoll-bak.<时间戳>`，备份内容脱敏 `?token=`；
 //   · 只增删带 Atoll 标记（127.0.0.1:<port>/hook/ 或 --hook 或 atoll-hook.ps1）的条目，
 //     绝不破坏用户已有的其它 Hook；
-//   · Claude Code 优先写入原生 `type: "http"` Hook（零进程启动、<5ms 延迟）；
+//   · Claude Code 优先写入极速 CLI Hook（`atoll.exe --hook claude`），token 只留进程内存 /
+//     bridge.json，不写进用户配置文件；
 //   · Cursor / Codex / Gemini CLI / Windsurf 写入 `atoll.exe --hook <agent>`（零 PowerShell 冷启动）。
 
 use std::path::{Path, PathBuf};
@@ -108,11 +109,40 @@ fn file_has_atoll_hook(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// 脱敏 URL 查询参数里的 token：`?token=<secret>` / `&token=<secret>` → `token=***`。
+/// 备份落盘前调用，避免桥接凭据随 `.atoll-bak.*` 明文残留。
+fn mask_token_in_urls(text: &str) -> String {
+    const TOKEN_KEY: &str = "token=";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find(TOKEN_KEY) {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + TOKEN_KEY.len()..];
+        let secret = after
+            .split(['&', '"', ' ', '\\', '<', '>', '\r', '\n'])
+            .next()
+            .unwrap_or("");
+        out.push_str(TOKEN_KEY);
+        out.push_str("***");
+        rest = &after[secret.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn backup_file(p: &Path) {
     if p.is_file() {
         let ts = crate::engine::clock::unix_ms() / 1000;
         let bak = PathBuf::from(format!("{}.atoll-bak.{ts}", p.display()));
-        let _ = std::fs::copy(p, bak);
+        // 备份内容先脱敏 token，避免凭据随备份文件明文落盘。
+        match std::fs::read_to_string(p) {
+            Ok(raw) => {
+                let _ = std::fs::write(&bak, mask_token_in_urls(&raw));
+            }
+            Err(_) => {
+                let _ = std::fs::copy(p, bak);
+            }
+        }
     }
 }
 
@@ -178,7 +208,7 @@ pub fn hooks_status() -> AgentHooksStatus {
             app: "Claude Code".into(),
             installed: claude_dir.is_dir(),
             mode: if claude_hook {
-                "http_hook".into()
+                "cmd_hook".into()
             } else if claude_dir.join("projects").is_dir() {
                 "probe".into()
             } else {
@@ -188,9 +218,9 @@ pub fn hooks_status() -> AgentHooksStatus {
             can_install: true,
             config_path: claude_cfg.display().to_string(),
             note: if claude_hook {
-                "原生 HTTP Hook（零进程开销 + 支持岛内直批）".into()
+                "已接极速 CLI Hook（token 不落盘 + 支持岛内直批）".into()
             } else {
-                "支持原生 HTTP Hook 一键接入（零延迟）".into()
+                "优先推荐 CLI Hook（atoll.exe --hook claude，凭据不写进配置）".into()
             },
         },
         AgentHookInfo {
@@ -405,24 +435,17 @@ fn patch_flat_hooks(
 
 pub fn install_hook(id: &str) -> Result<String, String> {
     let home = home_dir();
-    let port = agentbridge::current_port();
     let exe = self_exe_quoted();
 
     match id {
         "claude" => {
             let p = home.join(".claude").join("settings.json");
             let mut cfg = read_json_or_empty(&p)?;
-            // Claude Code HTTP Hook 无法自定义请求头，token 走查询参数（仅本机回环）。
-            // token 来自进程内 bridge 凭据；为空时回退无参 URL（服务端会 401）。
-            let token = agentbridge::current_token().unwrap_or_default();
-            let url = if token.is_empty() {
-                format!("http://127.0.0.1:{port}/hook/claude")
-            } else {
-                format!("http://127.0.0.1:{port}/hook/claude?token={token}")
-            };
+            // 极速 CLI Hook：`atoll.exe --hook claude` 直连本机桥接。
+            // token 只留在进程内存 / bridge.json，不写进 Claude 配置文件，避免凭据明文暴露。
             let item = json!({
-                "type": "http",
-                "url": url,
+                "type": "command",
+                "command": format!("{exe} --hook claude"),
                 "timeout": 120
             });
             patch_grouped_hooks(
@@ -741,9 +764,7 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
             continue;
         }
         if it.installed {
-            let mode_label = if it.id == "claude" {
-                "原生 HTTP Hook"
-            } else if it.can_install {
+            let mode_label = if it.can_install {
                 "极速 CLI Hook"
             } else {
                 "本地只读探针"
@@ -886,6 +907,53 @@ mod tests {
     #[test]
     fn add_discovered_unknown_id_errors() {
         assert!(add_discovered("not-a-real-agent").is_err());
+    }
+
+    #[test]
+    fn mask_token_masks_query_token_keeps_rest() {
+        let raw = r#"{"url":"http://127.0.0.1:17850/hook/claude?token=abcdef123456&x=1"}"#;
+        let masked = mask_token_in_urls(raw);
+        assert!(masked.contains("token=***"));
+        assert!(!masked.contains("abcdef123456"));
+        assert!(masked.contains("x=1"));
+    }
+
+    #[test]
+    fn mask_token_masks_ampersand_token_too() {
+        let raw = "http://127.0.0.1:1/hook?a=1&token=secret999&b=2";
+        let masked = mask_token_in_urls(raw);
+        assert!(masked.contains("token=***"));
+        assert!(!masked.contains("secret999"));
+        assert!(masked.contains("b=2"));
+    }
+
+    #[test]
+    fn mask_token_leaves_plain_text_without_token() {
+        let raw = r#"{"command": "my-custom-lint.sh"}"#;
+        assert_eq!(mask_token_in_urls(raw), raw);
+    }
+
+    #[test]
+    fn backup_file_writes_masked_copy() {
+        let dir = std::env::temp_dir().join(format!("atoll-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"url":"http://127.0.0.1:17850/hook/claude?token=leaked-token-123"}"#,
+        )
+        .unwrap();
+        backup_file(&p);
+        let bak = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.file_name().to_string_lossy().contains(".atoll-bak."))
+            .expect("备份文件必须生成");
+        let text = std::fs::read_to_string(bak.path()).unwrap();
+        assert!(text.contains("token=***"));
+        assert!(!text.contains("leaked-token-123"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

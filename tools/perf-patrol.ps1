@@ -71,7 +71,7 @@ function Measure-IdleCpu([System.Diagnostics.Process]$p, [int]$Seconds) {
 
 $stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
 $p = Get-AtollProcess
-if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 $log = Join-Path $OutDir "perf-baseline.jsonl"
 
 Write-Host "== Atoll 性能巡检 ==" -ForegroundColor Cyan

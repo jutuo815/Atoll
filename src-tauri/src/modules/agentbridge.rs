@@ -135,6 +135,9 @@ fn write_bridge_file(port: u16, token: &str) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    // 先收紧临时文件 ACL，再 rename 原子落盘（消除 rename 前后 ACL 宽松的时间窗）。
+    #[cfg(any(windows, unix))]
+    lock_down_file(&tmp);
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     #[cfg(any(windows, unix))]
     lock_down_file(&path);
@@ -149,44 +152,7 @@ fn lock_down_file(path: &std::path::Path) {
 
 #[cfg(windows)]
 fn current_user_sid_string() -> Result<String, String> {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
-            .map_err(|e| format!("OpenProcessToken 失败：{e}"))?;
-
-        let mut needed: u32 = 0;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
-            return Err("GetTokenInformation 返回 0 字节".to_string());
-        }
-        let mut buf = vec![0u8; needed as usize];
-        let res = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
-            needed,
-            &mut needed,
-        );
-        let _ = CloseHandle(token);
-        res.map_err(|e| format!("GetTokenInformation(TokenUser) 失败：{e}"))?;
-
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut sid_pwstr = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut sid_pwstr)
-            .map_err(|e| format!("ConvertSidToStringSidW 失败：{e}"))?;
-        let sid_str = sid_pwstr
-            .to_string()
-            .map_err(|e| format!("SID 转 UTF-8 失败：{e}"))?;
-        let _ = LocalFree(HLOCAL(sid_pwstr.0 as *mut core::ffi::c_void));
-        Ok(sid_str)
-    }
+    crate::engine::secret::current_user_sid_string()
 }
 
 #[cfg(windows)]
@@ -705,12 +671,64 @@ fn query_token(raw_path: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some(rest) = pair.strip_prefix("token=") {
             let rest = rest.split('#').next().unwrap_or(rest);
-            if !rest.is_empty() {
+            if !rest.is_empty() && !contains_crlf(rest) {
                 return Some(rest.to_string());
             }
         }
     }
     None
+}
+
+/// 拒绝含 CR / LF 的字符串（防请求头 / 查询参数 / 命令行参数换行注入）。
+fn contains_crlf(s: &str) -> bool {
+    s.contains('\r') || s.contains('\n')
+}
+
+/// Host 头白名单：仅允许本机回环地址，防 DNS Rebinding 探测 /health。
+/// 接受 `127.0.0.1` / `localhost` / `[::1]` 及其可选 `:port` 形式。
+fn host_allowed(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() || contains_crlf(&h) {
+        return false;
+    }
+    // IPv6：`[::1]` 或 `[::1]:port`
+    if let Some(rest) = h.strip_prefix('[') {
+        let Some(close) = rest.find(']') else {
+            return false;
+        };
+        let v6 = &rest[..close];
+        let tail = &rest[close + 1..];
+        let port_ok = tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some();
+        return v6 == "::1" && port_ok;
+    }
+    // IPv4 / localhost：剥离末尾 `:port`
+    let name = match h.rfind(':') {
+        Some(i) => match h[i + 1..].parse::<u16>() {
+            Ok(_) => &h[..i],
+            Err(_) => return false,
+        },
+        None => h.as_str(),
+    };
+    matches!(name, "127.0.0.1" | "localhost")
+}
+
+/// CLI Hook kind 白名单：未知 kind 直接拒绝，防止把路径 / 换行注入请求行。
+fn cli_hook_route(kind: &str) -> Option<&'static str> {
+    if contains_crlf(kind) {
+        return None;
+    }
+    match kind {
+        "claude" => Some("/hook/claude"),
+        "cursor" => Some("/hook/cursor"),
+        "codex" => Some("/hook/codex"),
+        "gemini" => Some("/hook/gemini"),
+        "windsurf" => Some("/hook/windsurf"),
+        _ => None,
+    }
 }
 
 /// 校验请求头 / 查询参数里的 token 是否与内存凭据一致。
@@ -727,6 +745,9 @@ fn authorized(headers: &[(String, String)], raw_path: &str, token: &str) -> bool
         candidates.push(q);
     }
     candidates.iter().any(|c| {
+        if contains_crlf(c) {
+            return false;
+        }
         let bearer = c
             .strip_prefix("Bearer ")
             .or_else(|| c.strip_prefix("bearer "))
@@ -779,6 +800,17 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
     }
     if content_len > MAX_BODY {
         respond(&mut stream, 400, r#"{"ok":false,"error":"内容过大"}"#);
+        return;
+    }
+
+    // Host 头白名单：仅允许本机回环，防 DNS Rebinding 探测 /health 等路由。
+    let host = headers
+        .iter()
+        .find(|(k, _)| k == "host")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    if !host_allowed(host) {
+        respond(&mut stream, 400, r#"{"ok":false,"error":"invalid host"}"#);
         return;
     }
 
@@ -867,20 +899,30 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
     match result {
         Ok(resp_body) => respond(&mut stream, 200, &resp_body),
         Err(e) => {
-            let msg = e.replace('"', "'");
-            respond(&mut stream, 400, &format!(r#"{{"ok":false,"error":"{msg}"}}"#));
+            // 错误体统一走 serde_json 序列化，避免手写拼接时引号 / 换行破坏 JSON。
+            let body = json!({ "ok": false, "error": e }).to_string();
+            respond(&mut stream, 400, &body);
         }
     }
 }
 
-/// 槽位获取：有界排队。槽位满时最多等 `QUEUE_WAIT`，超时仍满返回 false（调用方回 503）。
-fn try_acquire_conn() -> bool {
+/// 连接槽位 RAII 守卫：Drop 时归还计数；spawn 失败或处理线程 panic 都不会泄漏槽位。
+struct ConnGuard;
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// 槽位获取：有界排队。槽位满时最多等 `QUEUE_WAIT`，超时仍满返回 None（调用方回 503）。
+fn try_acquire_conn() -> Option<ConnGuard> {
     let start = Instant::now();
     loop {
         let cur = ACTIVE_CONNS.load(Ordering::Relaxed);
         if cur >= MAX_CONNS {
             if start.elapsed() >= QUEUE_WAIT {
-                return false;
+                return None;
             }
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -889,7 +931,7 @@ fn try_acquire_conn() -> bool {
             .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed)
             .is_ok()
         {
-            return true;
+            return Some(ConnGuard);
         }
     }
 }
@@ -934,17 +976,19 @@ pub fn spawn(app: tauri::AppHandle) {
             crate::log_line(&format!("[agent-bridge] v3 已监听 http://{addr}（鉴权 + 有界排队）"));
             for stream in listener.incoming().flatten() {
                 // 有界排队：审批挂起占住连接时，新信号先排队等槽位；排队超时才 503，避免静默丢信号。
-                if !try_acquire_conn() {
+                let Some(guard) = try_acquire_conn() else {
                     let mut s = stream;
                     respond(&mut s, 503, r#"{"ok":false,"error":"bridge busy"}"#);
                     continue;
-                }
+                };
                 let app_clone = app.clone();
                 let _ = std::thread::Builder::new()
                     .name("agent-bridge-req".into())
                     .spawn(move || {
                         handle(stream, &app_clone);
-                        ACTIVE_CONNS.fetch_sub(1, Ordering::Relaxed);
+                        // guard move 进闭包：线程正常结束 / panic 都会 Drop 归还槽位；
+                        // spawn 失败时 guard 在本线程 Drop，同样归还。
+                        drop(guard);
                     });
             }
         });
@@ -957,18 +1001,25 @@ pub fn maybe_run_cli_hook() -> Option<i32> {
     if args.is_empty() {
         return None;
     }
-    let route = if args[0] == "--hook" {
-        let kind = args.get(1).map(|s| s.as_str()).unwrap_or("signal");
-        format!("/hook/{kind}")
-    } else if args[0] == "--signal" {
-        "/signal".to_string()
-    } else {
-        return None;
+    let route = match args[0].as_str() {
+        "--signal" => "/signal".to_string(),
+        "--hook" => {
+            let kind = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            let Some(route) = cli_hook_route(kind) else {
+                // 未知 kind / 含换行：拒绝转发，静默退出，不卡住 Agent。
+                return Some(0);
+            };
+            route.to_string()
+        }
+        _ => return None,
     };
 
     // 读 stdin（Codex legacy notify 可能是最后一个命令行参数）
     let mut payload = String::new();
     if args.len() >= 3 && args[2].trim_start().starts_with('{') {
+        if contains_crlf(&args[2]) {
+            return Some(0);
+        }
         payload = args[2].clone();
     } else {
         let _ = std::io::stdin().read_to_string(&mut payload);
@@ -981,13 +1032,19 @@ pub fn maybe_run_cli_hook() -> Option<i32> {
     // 端口优先级：环境变量 ATOLL_SIGNAL_PORT > bridge.json 记录端口 > 默认 17850。
     // token 优先级：环境变量 ATOLL_SIGNAL_TOKEN > bridge.json 记录 token；都没有则不带鉴权头。
     let (file_port, file_token) = read_bridge_file().unwrap_or((PORT, String::new()));
+    // 文件 / 环境 token 若含换行（手工篡改或注入），按空凭据处理，拒绝拼进请求头。
+    let file_token = if contains_crlf(&file_token) {
+        String::new()
+    } else {
+        file_token
+    };
     let port = std::env::var("ATOLL_SIGNAL_PORT")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(file_port);
     let token = std::env::var("ATOLL_SIGNAL_TOKEN")
         .ok()
-        .filter(|t| !t.is_empty())
+        .filter(|t| !t.is_empty() && !contains_crlf(t))
         .unwrap_or(file_token);
 
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
@@ -1122,5 +1179,76 @@ mod tests {
             serde_json::from_str(&only_exe).expect("icon_hint 必须是合法 JSON 对象");
         assert_eq!(v.get("exe").and_then(|x| x.as_str()), Some("C:\\a.exe"));
         assert!(v.get("icon").is_none(), "没给图标就不能出现 icon 字段");
+    }
+
+    #[test]
+    fn host_header_whitelist_allows_loopback_only() {
+        // 放行：回环 IPv4 / localhost / IPv6 及其可选端口
+        for ok in [
+            "127.0.0.1",
+            "127.0.0.1:17850",
+            "localhost",
+            "localhost:8080",
+            "[::1]",
+            "[::1]:8080",
+            "LOCALHOST:17850",
+        ] {
+            assert!(host_allowed(ok), "应放行 Host: {ok}");
+        }
+        // 拒绝：DNS Rebinding / 后缀拼接 / 凭据混入 / 换行注入 / 空值
+        for bad in [
+            "",
+            "evil.com",
+            "127.0.0.1.evil.com",
+            "localhost.evil.com",
+            "[::1].evil.com",
+            "127.0.0.1:80@evil.com",
+            "localhost:80@evil.com",
+            "127.0.0.1\r\nX-Forwarded: y",
+            "example.com",
+        ] {
+            assert!(!host_allowed(bad), "必须拒绝 Host: {bad}");
+        }
+    }
+
+    #[test]
+    fn conn_guard_releases_slot_on_drop() {
+        let before = ACTIVE_CONNS.load(Ordering::Relaxed);
+        let guard = try_acquire_conn().expect("槽位未耗尽时必须获取成功");
+        assert_eq!(ACTIVE_CONNS.load(Ordering::Relaxed), before + 1);
+        drop(guard);
+        assert_eq!(ACTIVE_CONNS.load(Ordering::Relaxed), before);
+    }
+
+    #[test]
+    fn cli_hook_route_whitelist_rejects_unknown_and_crlf() {
+        assert_eq!(cli_hook_route("claude"), Some("/hook/claude"));
+        assert_eq!(cli_hook_route("cursor"), Some("/hook/cursor"));
+        assert_eq!(cli_hook_route("codex"), Some("/hook/codex"));
+        assert_eq!(cli_hook_route("gemini"), Some("/hook/gemini"));
+        assert_eq!(cli_hook_route("windsurf"), Some("/hook/windsurf"));
+        for bad in ["signal", "../admin", "claude\r", "claude\n", "", "hook/claude"] {
+            assert!(cli_hook_route(bad).is_none(), "必须拒绝 kind: {bad}");
+        }
+    }
+
+    #[test]
+    fn authorized_rejects_token_with_crlf() {
+        let token = gen_token();
+        let bad = vec![("authorization".to_string(), format!("Bearer {token}\r\nX: 1"))];
+        assert!(!authorized(&bad, "/hook/cursor", &token));
+        let bad_query = format!("/hook/cursor?token={token}\r\n");
+        assert!(!authorized(&[], &bad_query, &token));
+    }
+
+    #[test]
+    fn error_body_is_valid_json_object() {
+        // 模拟错误序列化：错误消息里带引号 / 换行也必须产出合法 JSON
+        let e = r#"JSON 解析失败：unexpected char: '"'
+line 1"#;
+        let body = json!({ "ok": false, "error": e }).to_string();
+        let v: Value = serde_json::from_str(&body).expect("错误体必须是合法 JSON");
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().unwrap().contains("unexpected char"));
     }
 }

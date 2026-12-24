@@ -90,6 +90,13 @@
     return url;
   }
 
+  /** 状态白名单：仅 run/wait/err/idle 合法，其余未知值一律回落 idle，防脏状态串进 class */
+  const STATE_WHITELIST = new Set(["run", "wait", "err", "idle"]);
+  const normState = (row) => {
+    const raw = row && row.state;
+    return STATE_WHITELIST.has(raw) ? raw : "idle";
+  };
+
   /** 归一化首字：优先 row.letter，缺省取 app 首字符大写；再兜底 "?" */
   const letterOf = (row) =>
     (row && (row.letter || (row.app || "?").slice(0, 1).toUpperCase())) || "?";
@@ -125,7 +132,7 @@
 
   /** 单个徽章内层（不含外层 span）：row = { app, letter, icon, brand_color, state, needs_action, online, running, icon_rev } */
   const agentSvg = (row) => {
-    let tone = (row && row.state) || "";
+    let tone = normState(row);
     if (row && row.needs_action) tone = "wait";
     const off =
       row && (row.online === false || (row.online === undefined && row.running === false));
@@ -141,7 +148,7 @@
   };
 
   const agentBadgeClass = (row) => {
-    const state = (row && row.state) || "";
+    const state = normState(row);
     const off =
       row && (row.online === false || (row.online === undefined && row.running === false)) ? " off" : "";
     return `badge agent${state ? " " + state : ""}${off}${row && row.icon ? " has-icon" : ""}`;

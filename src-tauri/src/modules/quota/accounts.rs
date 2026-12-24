@@ -58,12 +58,29 @@ fn open_secret(stored: &str, provider: &str, kind: &str) -> Option<String> {
 
 fn load() -> Accounts {
     let path = crate::engine::paths::quota_accounts_file();
+    let (acc, needs_migration) = load_from(&path);
+    if needs_migration {
+        // 检测到旧版明文凭据：自动加密回写迁移一次
+        if let Err(e) = persist_to(&path, &acc) {
+            eprintln!("[atoll] 凭据迁移为加密存储失败（保留旧文件，下次启动重试）：{e}");
+        }
+    }
+    acc
+}
+
+/// 从指定文件读回账号与中转站配置；返回 (账号, 是否发现需迁移的存量明文凭据)。
+fn load_from(path: &std::path::Path) -> (Accounts, bool) {
     let mut acc = Accounts::default();
-    if let Ok(text) = std::fs::read_to_string(&path) {
+    let mut needs_migration = false;
+    let is_legacy = |s: &str| !s.is_empty() && !s.starts_with(crate::engine::secret::PREFIX);
+    if let Ok(text) = std::fs::read_to_string(path) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
             if let Some(keys) = v.get("keys").and_then(|x| x.as_object()) {
                 for (p, val) in keys {
                     if let Some(s) = val.as_str() {
+                        if cfg!(windows) && is_legacy(s) {
+                            needs_migration = true;
+                        }
                         if let Some(plain) = open_secret(s, p, "API Key") {
                             acc.keys.insert(p.clone(), plain);
                         }
@@ -77,6 +94,9 @@ fn load() -> Accounts {
                         .and_then(|x| x.as_str())
                         .unwrap_or_default();
                     if !cookies.is_empty() {
+                        if cfg!(windows) && is_legacy(cookies) {
+                            needs_migration = true;
+                        }
                         if let Some(plain) = open_secret(cookies, p, "登录 cookie") {
                             acc.login.insert(p.clone(), plain);
                         }
@@ -90,29 +110,45 @@ fn load() -> Accounts {
                 .to_string();
         }
     }
-    acc
+    (acc, needs_migration)
 }
 
-/// 封一条凭据：DPAPI 加密；加密失败则回退明文（避免凭据丢失，下次保存再试）。
-fn seal_secret(plain: &str) -> String {
-    crate::engine::secret::seal(plain).unwrap_or_else(|_| plain.to_string())
+/// 封一条凭据：DPAPI 加密；失败时返回 Err，由调用方拒绝明文落盘（绝不静默回退明文）。
+fn seal_secret(plain: &str) -> Result<String, String> {
+    crate::engine::secret::seal(plain).map_err(|e| format!("凭据 DPAPI 加密失败：{e}"))
 }
 
-fn persist(acc: &Accounts) {
-    let path = crate::engine::paths::quota_accounts_file();
+fn persist(acc: &Accounts) -> Result<(), String> {
+    persist_to(&crate::engine::paths::quota_accounts_file(), acc)
+}
+
+/// 原子写凭据文件：先封全部凭据（任一失败即中止），再写 `.tmp`、收紧 ACL、rename 覆盖。
+fn persist_to(path: &std::path::Path, acc: &Accounts) -> Result<(), String> {
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建凭据目录失败：{e}"))?;
     }
-    let login: Value = Value::Object(
-        acc.login
-            .iter()
-            .map(|(p, c)| (p.clone(), json!({ "cookies": seal_secret(c) })))
-            .collect::<Map<String, Value>>(),
-    );
-    let out = json!({ "keys": Value::Object(
-        acc.keys.iter().map(|(k, v)| (k.clone(), Value::String(seal_secret(v)))).collect::<Map<String, Value>>()
-    ), "login": login, "relay": { "base_url": acc.relay_base } });
-    let _ = std::fs::write(&path, out.to_string());
+    let mut login = Map::new();
+    for (p, c) in &acc.login {
+        login.insert(p.clone(), json!({ "cookies": seal_secret(c)? }));
+    }
+    let mut keys = Map::new();
+    for (k, v) in &acc.keys {
+        keys.insert(k.clone(), Value::String(seal_secret(v)?));
+    }
+    let out = json!({
+        "keys": Value::Object(keys),
+        "login": Value::Object(login),
+        "relay": { "base_url": acc.relay_base }
+    });
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, out.to_string()).map_err(|e| format!("写凭据临时文件失败：{e}"))?;
+    crate::engine::secret::lock_down_file(&tmp);
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换凭据文件失败：{e}"));
+    }
+    crate::engine::secret::lock_down_file(path);
+    Ok(())
 }
 
 // ── 结果缓存（分级 TTL）+ 429 指数退避 ─────────────────────────────────────
@@ -224,7 +260,7 @@ pub fn set_key(provider: &str, key: &str) -> Result<bool, String> {
     }
     let changed = before.as_deref() != Some(key.trim());
     if changed {
-        persist(&acc);
+        persist(&acc)?;
         cache_clear();
     }
     Ok(changed)
@@ -245,7 +281,9 @@ pub fn set_login(provider: &str, cookies: &str) {
     let mut acc = store().lock().unwrap_or_else(|e| e.into_inner());
     acc.login
         .insert(provider.to_string(), cookies.trim().to_string());
-    persist(&acc);
+    if let Err(e) = persist(&acc) {
+        eprintln!("[atoll] 保存 {provider} 登录会话失败：{e}");
+    }
     cache_clear();
 }
 
@@ -254,7 +292,9 @@ pub fn disconnect(provider: &str) -> bool {
     let mut acc = store().lock().unwrap_or_else(|e| e.into_inner());
     let had = acc.keys.remove(provider).is_some() || acc.login.remove(provider).is_some();
     if had {
-        persist(&acc);
+        if let Err(e) = persist(&acc) {
+            eprintln!("[atoll] 清除 {provider} 凭据落盘失败：{e}");
+        }
         cache_clear();
     }
     had
@@ -275,34 +315,25 @@ pub fn relay_base() -> Option<String> {
     }
 }
 
-fn is_loopback_http(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("http://") else {
-        return false;
-    };
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().unwrap_or("").trim_start_matches('[')
+fn validate_relay_base(b: &str) -> Result<(), String> {
+    if b.is_empty() || crate::engine::net::is_https_or_loopback(b) {
+        Ok(())
     } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    host == "localhost" || host == "::1" || host.starts_with("127.")
+        Err("出于安全原因，非本机（localhost / 127.0.0.1 / ::1）中转站地址必须使用 https://".into())
+    }
 }
 
 /// 保存 / 清除中转站 Base URL；非本机回环地址强制要求 https://，防止明文传输 API Key（传空串清除）。
 pub fn set_relay_base(base: &str) -> Result<bool, String> {
     let b = base.trim().trim_end_matches('/').to_string();
     if !b.is_empty() {
-        let lower = b.to_ascii_lowercase();
-        if !lower.starts_with("https://") && !is_loopback_http(&b) {
-            return Err("出于安全原因，非本机（localhost / 127.0.0.1）中转站地址必须使用 https://".into());
-        }
+        validate_relay_base(&b)?;
     }
     let mut acc = store().lock().unwrap_or_else(|e| e.into_inner());
     let changed = acc.relay_base != b;
     if changed {
         acc.relay_base = b;
-        persist(&acc);
+        persist(&acc)?;
         cache_clear();
     }
     Ok(changed)
@@ -345,5 +376,110 @@ pub fn login_hosts(provider: &str) -> &'static [&'static str] {
         "trae" => &["trae.ai", "marscode.com"],
         "trae_cn" => &["trae.cn", "marscode.cn"],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!("atoll-acc-{}-{tag}", std::process::id()))
+            .join("quota-accounts.json")
+    }
+
+    #[test]
+    fn relay_base_validation_blocks_bypass_and_allows_https_or_loopback() {
+        for bad in [
+            "http://localhost.evil.com",
+            "http://127.evil.com",
+            "http://[::1].evil.com",
+            "http://localhost:80@evil.com",
+            "http://relay.example.com",
+        ] {
+            assert!(validate_relay_base(bad).is_err(), "应拒绝：{bad}");
+        }
+        for good in [
+            "https://relay.example.com",
+            "http://localhost:11434",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(validate_relay_base(good).is_ok(), "应放行：{good}");
+        }
+    }
+
+    #[test]
+    fn persist_then_load_round_trips_and_never_writes_plaintext() {
+        let path = temp_path("roundtrip");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let mut acc = Accounts::default();
+        acc.keys.insert("openrouter".into(), "sk-or-secret-123".into());
+        acc.login.insert("claude".into(), "session=abc; sk-ant-xyz".into());
+        acc.relay_base = "https://relay.example.com".into();
+
+        persist_to(&path, &acc).expect("持久化应成功");
+        let text = std::fs::read_to_string(&path).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(text.contains("dpapi:"), "Windows 下落盘必须是 DPAPI 密文");
+            assert!(!text.contains("sk-or-secret-123"), "不得出现明文 Key");
+            assert!(!text.contains("sk-ant-xyz"), "不得出现明文 cookie");
+        }
+        assert!(!path.with_extension("json.tmp").exists(), "临时文件应已 rename 消掉");
+
+        let (back, needs_migration) = load_from(&path);
+        assert!(!needs_migration, "已加密文件不应再触发迁移");
+        assert_eq!(back.keys.get("openrouter").map(String::as_str), Some("sk-or-secret-123"));
+        assert_eq!(back.login.get("claude").map(String::as_str), Some("session=abc; sk-ant-xyz"));
+        assert_eq!(back.relay_base, "https://relay.example.com");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn legacy_plaintext_file_triggers_encrypt_migration() {
+        let path = temp_path("legacy");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let legacy = json!({
+            "keys": { "deepseek": "sk-legacy-plain-key" },
+            "login": { "cursor": { "cookies": "cursor-session=plain" } },
+            "relay": { "base_url": "https://relay.example.com" }
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+
+        let (acc, needs_migration) = load_from(&path);
+        assert_eq!(needs_migration, cfg!(windows), "Windows 下旧明文必须标记迁移");
+        assert_eq!(acc.keys.get("deepseek").map(String::as_str), Some("sk-legacy-plain-key"));
+        assert_eq!(acc.login.get("cursor").map(String::as_str), Some("cursor-session=plain"));
+
+        // 模拟 load() 的自动加密回写
+        persist_to(&path, &acc).expect("迁移回写应成功");
+        let (back, again) = load_from(&path);
+        assert!(!again, "迁移后再次加载不应重复触发");
+        assert_eq!(back.keys.get("deepseek").map(String::as_str), Some("sk-legacy-plain-key"));
+        assert_eq!(back.login.get("cursor").map(String::as_str), Some("cursor-session=plain"));
+        #[cfg(windows)]
+        {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("dpapi:"));
+            assert!(!text.contains("sk-legacy-plain-key"));
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn seal_secret_returns_encrypted_prefix() {
+        #[cfg(windows)]
+        {
+            let sealed = seal_secret("sk-test").expect("加密应成功");
+            assert!(sealed.starts_with(crate::engine::secret::PREFIX));
+            assert_eq!(crate::engine::secret::open(&sealed).unwrap(), "sk-test");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(seal_secret("sk-test").unwrap(), "sk-test");
+        }
     }
 }

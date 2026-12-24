@@ -265,7 +265,7 @@ body {
   font-weight: 600;
 }
 
-/* 长条大数字电子表：等宽数字 + 微凹表盘胶囊 + 高对比微光 */
+/* 长条大数字电子表：等宽数字 + 高对比微光（无胶囊底框） */
 .clock {
   display: inline-flex;
   align-items: baseline;
@@ -274,11 +274,6 @@ body {
   font-weight: 700;
   line-height: 1;
   color: var(--t1);
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--t1) 7%, transparent);
-  border: 1px solid color-mix(in srgb, var(--t1) 14%, transparent);
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--bg) 35%, transparent);
   text-shadow: 0 0 8px color-mix(in srgb, var(--t1) 24%, transparent);
 }
 

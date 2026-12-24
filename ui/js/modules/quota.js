@@ -141,16 +141,16 @@
       const suf = u === "USD" || u === "CNY" ? "" : u ? " " + u : "";
       const rows = [];
       if (c.limit != null) {
-        rows.push(`<span>已用 <b>${fmtMoney(c.used, u)}${suf}</b></span>`);
-        rows.push(`<span>上限 <b>${fmtMoney(c.limit, u)}${suf}</b></span>`);
+        rows.push(`<span>已用 <b>${fmtMoney(c.used, u)}${I.esc(suf)}</b></span>`);
+        rows.push(`<span>上限 <b>${fmtMoney(c.limit, u)}${I.esc(suf)}</b></span>`);
       } else if (c.remaining != null) {
-        rows.push(`<span>剩余 <b>${fmtMoney(c.remaining, u)}${suf}</b></span>`);
+        rows.push(`<span>剩余 <b>${fmtMoney(c.remaining, u)}${I.esc(suf)}</b></span>`);
       }
       if (c.bonus_total != null && c.bonus_total > 0) {
-        rows.push(`<span>赠送 <b>${fmtMoney(c.bonus_total - (c.bonus_used || 0), u)}/${fmtMoney(c.bonus_total, u)}${suf}</b></span>`);
+        rows.push(`<span>赠送 <b>${fmtMoney(c.bonus_total - (c.bonus_used || 0), u)}/${fmtMoney(c.bonus_total, u)}${I.esc(suf)}</b></span>`);
       }
       if (c.overage_used != null && c.overage_used > 0) {
-        rows.push(`<span>超额 <b>${fmtMoney(c.overage_used, u)}${c.overage_limit ? "/" + fmtMoney(c.overage_limit, u) : ""}${suf}</b></span>`);
+        rows.push(`<span>超额 <b>${fmtMoney(c.overage_used, u)}${c.overage_limit ? "/" + fmtMoney(c.overage_limit, u) : ""}${I.esc(suf)}</b></span>`);
       }
       if (c.overage_cost != null && c.overage_cost > 0) {
         rows.push(`<span>超额费 <b>$${Number(c.overage_cost).toFixed(2)}</b></span>`);

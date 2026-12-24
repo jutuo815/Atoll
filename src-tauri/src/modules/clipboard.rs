@@ -462,14 +462,18 @@ mod sys {
             }
             let f2 = reg("CanIncludeInClipboardHistory");
             if f2 != 0 && IsClipboardFormatAvailable(f2).is_ok() {
-                // 这个格式的数据是 DWORD：0 = 不要进历史
+                // 这个格式的数据是 DWORD：0 = 不要进历史。
+                // 先确认块大小 >= 4 再读，避免小块 / 空句柄上越界；并按未对齐读取，不假设内存对齐。
                 if let Ok(h) = GetClipboardData(f2) {
-                    let p = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u32;
-                    if !p.is_null() {
-                        let v = *p;
-                        let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
-                        if v == 0 {
-                            return true;
+                    let hg = HGLOBAL(h.0);
+                    if GlobalSize(hg) as usize >= 4 {
+                        let p = GlobalLock(hg) as *const u32;
+                        if !p.is_null() {
+                            let v = std::ptr::read_unaligned(p);
+                            let _ = GlobalUnlock(hg);
+                            if v == 0 {
+                                return true;
+                            }
                         }
                     }
                 }

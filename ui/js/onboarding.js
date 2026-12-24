@@ -6,38 +6,8 @@
   const $ = (s) => document.querySelector(s);
   const esc = (s) => window.AtollUtil.esc(s);
 
-  // ── 主题：配置优先，theme=null 跟随系统；无 Tauri 环境静默兜底 ──
-  const media =
-    typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  let cfgTheme = null;
-  function applyTheme(theme) {
-    cfgTheme = theme || null;
-    const root = document.documentElement;
-    if (root) root.dataset.theme = cfgTheme || (media && media.matches ? "ink" : "porcelain");
-  }
-  (async () => {
-    try {
-      if (I.cfg && I.cfg.load) await I.cfg.load();
-      applyTheme(I.cfg && I.cfg.get ? I.cfg.get().theme : null);
-    } catch (_) {
-      applyTheme(null);
-    }
-    if (I.listen) {
-      I.listen("atoll://cfg-changed", async () => {
-        try {
-          if (I.cfg && I.cfg.load) await I.cfg.load();
-          applyTheme(I.cfg.get().theme);
-        } catch (_) {
-          applyTheme(null);
-        }
-      });
-    }
-    if (media) {
-      media.addEventListener("change", () => {
-        if (!cfgTheme) applyTheme(null);
-      });
-    }
-  })();
+  // ── 主题 + 语言：跟随配置 / 系统同步（共享脚本 win-sync，无 Tauri 环境静默兜底） ──
+  if (window.AtollWinSync) window.AtollWinSync.boot();
 
   // 默认城市改为中性城市（北京）；其余城市通过顶部搜索框实时检索
   const DEFAULTS = [
@@ -54,6 +24,7 @@
   const searchEl = $("#obCitySearch");
   const msgEl = $("#obCityMsg");
   let searchTimer = 0;
+  let searchSeq = 0;
 
   function renderCityList(items) {
     if (!items.length) {
@@ -87,11 +58,14 @@
     const q = searchEl.value.trim();
     if (!q) return showDefault();
     searchTimer = setTimeout(async () => {
+      const my = ++searchSeq;
       try {
         const rows = (await invoke("onboarding_city_search", { q })) || [];
+        if (my !== searchSeq) return; // 更快的新查询已发出，丢弃过期结果
         if (rows.length) renderCityList(rows);
         else listEl.innerHTML = `<span class="ob-city-empty">没有匹配的城市，换个关键词试试</span>`;
       } catch (e) {
+        if (my !== searchSeq) return;
         listEl.innerHTML = `<span class="ob-city-empty">搜索失败：${esc(e)}</span>`;
       }
     }, 260);

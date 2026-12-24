@@ -79,33 +79,84 @@ function checkHtmlRefs(errors) {
 }
 
 /* ── 3. innerHTML 注入面审计 ─────────────────────────────────── */
+
+/** 提取源码里所有模板字面量（含跨行模板），返回 { text, startLine, endLine } 列表 */
+function extractTemplates(code) {
+  const out = [];
+  let i = 0;
+  let line = 1;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === "\n") {
+      line++;
+      i++;
+      continue;
+    }
+    if (ch === "`") {
+      let j = i + 1;
+      const startLine = line;
+      let buf = "";
+      while (j < code.length) {
+        const c = code[j];
+        if (c === "\\") {
+          buf += code.slice(j, j + 2);
+          j += 2;
+          continue;
+        }
+        if (c === "`") break;
+        if (c === "\n") line++;
+        buf += c;
+        j++;
+      }
+      out.push({ text: buf, startLine, endLine: line });
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
 function checkInnerHtml(errors, warnings, stats) {
   const js = walk(path.join(UI, "js"), (p) => p.endsWith(".js"));
   let hits = 0;
   let unsafeUrl = 0;
   const rawInterp = [];
-  const urlAttrRe = /(src|href)\s*=\s"\$\{([^}]+)\}"/g;
+  /* 裸 src/href 插值：双 / 单引号都要匹配，表达式里不得含 } */
+  const urlAttrRe = /(src|href)\s*=\s*["']\$\{([^}]+)\}["']/g;
   const interpRe = /\$\{([^}]+)\}/g;
 
   for (const f of js) {
-    const lines = fs.readFileSync(f, "utf8").split(/\r?\n/);
-    lines.forEach((line, i) => {
-      if (!/innerHTML|insertAdjacentHTML/.test(line)) return;
+    const code = fs.readFileSync(f, "utf8");
+    const lines = code.split(/\r?\n/);
+    const templates = extractTemplates(code);
+
+    lines.forEach((lineText, i) => {
+      if (!/innerHTML|insertAdjacentHTML/.test(lineText)) return;
       hits++;
+      const ln = i + 1;
+      /* 命中注入语句时，若它落在某个跨行模板里，整段模板一起扫，避免漏扫续行上的 src/href 插值 */
+      const tpl = templates.find((t) => ln >= t.startLine && ln <= t.endLine);
+      const text = tpl ? tpl.text : lineText;
+      const label = tpl ? tpl.startLine : ln;
+
       let um;
       urlAttrRe.lastIndex = 0;
-      while ((um = urlAttrRe.exec(line))) {
+      while ((um = urlAttrRe.exec(text))) {
+        const expr = um[2].trim();
+        // HTML 属性插值必须走 attrUrl（safeUrl 不做实体转义，只用于 DOM 属性赋值如 img.src = ...）
+        if (/attrUrl/.test(expr)) continue;
         unsafeUrl++;
-        errors.push(`${rel(f)}:${i + 1} ${um[1]} 插值未走 attrUrl：${line.trim()}`);
+        errors.push(`${rel(f)}:${label} ${um[1]} 插值未走 attrUrl：${um[0]}`);
       }
-      // 收集未转义插值（表达式里不含 esc/attrUrl/tee/数字/常量）
+      // 未转义插值复核清单：按注入语句所在行收集（续行里的片段变量由构造处的 esc 负责）
       let im;
       interpRe.lastIndex = 0;
-      while ((im = interpRe.exec(line))) {
+      while ((im = interpRe.exec(lineText))) {
         const expr = im[1].trim();
         if (!expr) continue;
-        if (/I\.esc|I\.attrUrl|esc\(|attrUrl\(|I\.t\(|t\(|hhmm|relTime|Number\(|String\(|Math\.|JSON\.|""|''|`/.test(expr)) continue;
-        rawInterp.push(`${rel(f)}:${i + 1} \${${expr}}`);
+        if (/I\.esc|I\.attrUrl|I\.safeUrl|esc\(|attrUrl\(|safeUrl\(|I\.t\(|t\(|hhmm|relTime|Number\(|String\(|Math\.|JSON\.|""|''|`/.test(expr)) continue;
+        rawInterp.push(`${rel(f)}:${ln} \${${expr}}`);
       }
     });
   }

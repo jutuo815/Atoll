@@ -58,6 +58,9 @@ jobs:
       #   3) tauri.conf.json / Cargo.toml / package.json / 扩展 manifest 四处版本必须与 tag 一致
       - name: Tag & version consistency
         shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $conf = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
@@ -67,12 +70,12 @@ jobs:
             throw "项目内版本号不一致：tauri.conf=$conf Cargo=$cargo package.json=$pkg ext=$ext"
           }
 
-          if ("${{ github.ref_type }}" -ne "tag") {
+          if ($env:REF_TYPE -ne "tag") {
             Write-Host "workflow_dispatch: 跳过 tag 校验（当前版本 $conf）"
             exit 0
           }
 
-          $refName = "${{ github.ref_name }}"
+          $refName = $env:REF_NAME
           if ($refName -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
             throw "非法发布标签：$refName（需符合 vX.Y.Z 或 vX.Y.Z-prerelease）"
           }
@@ -81,7 +84,7 @@ jobs:
             throw "版本不一致：tag=$tag 仓库版本=$conf"
           }
 
-          git fetch origin master --depth=200
+          git fetch origin master
           git merge-base --is-ancestor HEAD origin/master
           if ($LASTEXITCODE -ne 0) {
             throw "拒绝发版：tag $refName 指向的提交不在 origin/master 祖先链上"
@@ -110,7 +113,7 @@ jobs:
 
       - name: Build Windows installers (NSIS + MSI)
         working-directory: src-tauri
-        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi
+        run: npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis,msi
 
       - name: Collect bundles & generate SHA256SUMS
         shell: pwsh

@@ -15,3 +15,7 @@ _*.png
 _*.txt
 _*.json
 !docs/*.png
+
+# 工作区临时产物与交付物（不入源码库）
+.workbuddy-ai/
+deliverables/

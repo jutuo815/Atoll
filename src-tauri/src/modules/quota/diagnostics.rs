@@ -101,10 +101,12 @@ pub fn redact_text(s: &str) -> String {
     }
     // 3) 邮箱
     if let Some(at) = out.find('@') {
-        // 仅处理简单 email 片段：前后取非空白串
+        // 仅处理简单 email 片段：前后取非空白串。
+        // 按字符边界定位分隔符：全角空格等多字节字符不能用 i + 1 直接切字节，否则落在字符中间。
         let start = out[..at]
-            .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '(' | '['))
-            .map(|i| i + 1)
+            .rmatch_indices(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '(' | '['))
+            .next()
+            .map(|(i, m)| i + m.len())
             .unwrap_or(0);
         let end = out[at..]
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '>' | ')' | ']' | ','))
@@ -216,6 +218,21 @@ mod tests {
         assert!(!red.contains("sk-or-v1-abcdef1234567890abcdef"));
         assert!(!red.contains("alice@example.com"));
         assert!(!red.contains("abc123"));
+    }
+
+    #[test]
+    fn redact_text_masks_email_with_full_width_space_and_chinese() {
+        // 全角空格（多字节 UTF-8）分隔符不得让切片落在字符中间而 panic
+        let raw = "请联系　alice@example.com　核对账单";
+        let red = redact_text(raw);
+        assert!(!red.contains("alice@example.com"));
+        assert!(red.contains("[email]"));
+        // 含尖括号 / 中文本地段 / 非法邮箱形态也不应 panic
+        let _ = redact_text("抄送 张三<zhangsan@example.cn>");
+        let _ = redact_text("联系 张三@example.com 或 中文@example.org 核实");
+        // 64 位 sha256 形态夹杂中文，脱敏路径不得 panic
+        let hashish = "校验 7a2f9c1d4e6b80af123456789abcdef0123456789abcdef0123456789abcdef0 失败";
+        let _ = redact_text(hashish);
     }
 
     #[test]

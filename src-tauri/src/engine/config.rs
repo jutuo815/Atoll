@@ -463,6 +463,27 @@ impl Config {
         changed
     }
 
+    /// 代理 URL 是否带认证信息（`user:pass@host`）——带认证信息时落盘必须加密。
+    fn proxy_has_auth(url: &str) -> bool {
+        url.contains('@')
+    }
+
+    /// UI 展示用脱敏：把 `scheme://user:pass@host:port` 的认证段替换为 `***`。
+    fn mask_proxy_url(url: &str) -> String {
+        if !url.contains('@') {
+            return url.to_string();
+        }
+        let Some(at) = url.rfind('@') else {
+            return url.to_string();
+        };
+        let rest = &url[at + 1..];
+        if let Some(scheme_end) = url.find("://") {
+            format!("{}://***@{}", &url[..scheme_end], rest)
+        } else {
+            format!("***@{rest}")
+        }
+    }
+
     /// 把落盘的 DPAPI 密文凭据解密回内存明文；旧明文原样保留。解密失败的字段留空。
     /// 返回是否发现需要迁移为密文的存量明文凭据（Windows 平台）。
     fn unseal_secrets(&mut self) -> bool {
@@ -476,6 +497,11 @@ impl Config {
             }
             if !self.clip.api_key.is_empty()
                 && !self.clip.api_key.starts_with(crate::engine::secret::PREFIX)
+            {
+                needs_migration = true;
+            }
+            if Self::proxy_has_auth(&self.proxy_url)
+                && !self.proxy_url.starts_with(crate::engine::secret::PREFIX)
             {
                 needs_migration = true;
             }
@@ -494,6 +520,13 @@ impl Config {
                 self.clip.api_key = String::new();
             }
         }
+        match crate::engine::secret::open(&self.proxy_url) {
+            Ok(plain) => self.proxy_url = plain,
+            Err(e) => {
+                eprintln!("[atoll] proxy_url 解密失败，已置空：{e}");
+                self.proxy_url = String::new();
+            }
+        }
         needs_migration
     }
 
@@ -508,10 +541,16 @@ impl Config {
             c.clip.api_key = crate::engine::secret::seal(&c.clip.api_key)
                 .map_err(|e| format!("api_key 加密失败，拒绝明文落盘：{e}"))?;
         }
+        // 代理 URL 含认证信息（@）时落盘走 DPAPI，避免明文密码留在 config.json
+        if Self::proxy_has_auth(&c.proxy_url) && !c.proxy_url.starts_with(crate::engine::secret::PREFIX) {
+            c.proxy_url = crate::engine::secret::seal(&c.proxy_url)
+                .map_err(|e| format!("proxy_url 加密失败，拒绝明文落盘：{e}"))?;
+        }
         Ok(c)
     }
 
-    /// 生成返回给前端 UI 的脱敏副本：非空密钥替换为 `SECRET_MASK`，不下发明文。
+    /// 生成返回给前端 UI 的脱敏副本：非空密钥替换为 `SECRET_MASK`，不下发明文；
+    /// 代理 URL 的认证段脱敏为 `scheme://***@host:port`。
     pub fn masked_for_ui(&self) -> Self {
         let mut c = self.clone();
         if !c.clip.zen_key.is_empty() {
@@ -520,16 +559,20 @@ impl Config {
         if !c.clip.api_key.is_empty() {
             c.clip.api_key = SECRET_MASK.to_string();
         }
+        c.proxy_url = Self::mask_proxy_url(&c.proxy_url);
         c
     }
 
-    /// 把前端回传配置中的占位符还原为内存里的真实密钥。
+    /// 把前端回传配置中的占位符还原为内存里的真实密钥（含脱敏过的代理 URL）。
     pub fn restore_masked_secrets(&mut self, current: &Config) {
         if self.clip.zen_key == SECRET_MASK {
             self.clip.zen_key = current.clip.zen_key.clone();
         }
         if self.clip.api_key == SECRET_MASK {
             self.clip.api_key = current.clip.api_key.clone();
+        }
+        if !current.proxy_url.is_empty() && self.proxy_url == Self::mask_proxy_url(&current.proxy_url) {
+            self.proxy_url = current.proxy_url.clone();
         }
     }
 
@@ -722,6 +765,60 @@ mod tests {
         // 存量明文触发迁移标记（Windows 下）
         let mut legacy = Config::default();
         legacy.clip.api_key = "sk-legacy-plain".into();
+        let migrated = legacy.unseal_secrets();
+        #[cfg(windows)]
+        assert!(migrated);
+        let _ = migrated;
+    }
+
+    #[test]
+    fn proxy_url_with_auth_is_sealed_masked_and_restored() {
+        let c = Config {
+            proxy_url: "http://alice:s3cret-pass@127.0.0.1:7890".into(),
+            ..Config::default()
+        };
+
+        let sealed = c.sealed_clone().expect("加密应成功");
+        #[cfg(windows)]
+        {
+            assert!(sealed.proxy_url.starts_with("dpapi:"), "带认证的代理 URL 落盘必须加密");
+            assert!(!sealed.proxy_url.contains("s3cret-pass"), "不得出现明文密码");
+        }
+        let mut opened = sealed;
+        assert!(!opened.unseal_secrets() || cfg!(not(windows)));
+        assert_eq!(opened.proxy_url, "http://alice:s3cret-pass@127.0.0.1:7890");
+
+        // UI 脱敏：密码段不得下发
+        let masked = opened.masked_for_ui();
+        assert_eq!(masked.proxy_url, "http://***@127.0.0.1:7890");
+        assert!(!masked.proxy_url.contains("s3cret"));
+        assert!(!masked.proxy_url.contains("alice"));
+        // 回传脱敏值时可还原为真实代理地址
+        let mut incoming = masked;
+        incoming.restore_masked_secrets(&opened);
+        assert_eq!(incoming.proxy_url, "http://alice:s3cret-pass@127.0.0.1:7890");
+        // 用户主动改填新值时不覆盖
+        let mut custom = Config {
+            proxy_url: "http://10.0.0.2:8080".into(),
+            ..Config::default()
+        };
+        custom.restore_masked_secrets(&opened);
+        assert_eq!(custom.proxy_url, "http://10.0.0.2:8080");
+
+        // 无认证信息的代理 URL 不加密、不脱敏
+        let plain = Config {
+            proxy_url: "http://127.0.0.1:7890".into(),
+            ..Config::default()
+        };
+        let sealed_plain = plain.sealed_clone().unwrap();
+        assert_eq!(sealed_plain.proxy_url, "http://127.0.0.1:7890");
+        assert_eq!(plain.masked_for_ui().proxy_url, "http://127.0.0.1:7890");
+
+        // 存量明文带认证代理触发迁移标记（Windows）
+        let mut legacy = Config {
+            proxy_url: "http://user:pw@proxy.example.com:8080".into(),
+            ..Config::default()
+        };
         let migrated = legacy.unseal_secrets();
         #[cfg(windows)]
         assert!(migrated);

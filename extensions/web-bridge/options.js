@@ -70,7 +70,7 @@ function renderStatus(st) {
     ? '<span class="status-ok">✓ 已连接本机宿主</span>'
     : '<span class="status-bad">✗ 未连接宿主</span>';
   const detail = st.lastState
-    ? `最近：${st.lastApp || st.lastSite} · ${st.lastState} · ${fmtTs(st.lastTs)} · 累计 ${st.count} 条`
+    ? `最近：${escapeHtml(st.lastApp || st.lastSite)} · ${escapeHtml(st.lastState)} · ${escapeHtml(fmtTs(st.lastTs))} · 累计 ${escapeHtml(String(st.count))} 条`
     : '尚未收到事件';
   const err = st.lastError
     ? `<div class="muted">错误：${escapeHtml(st.lastError)}</div>`

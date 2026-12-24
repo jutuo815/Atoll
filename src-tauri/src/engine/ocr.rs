@@ -6,6 +6,21 @@
 /// 缺语言包时返回给前端的可操作指引（OCR = 可选能力，提示要告诉用户怎么装）
 pub const MISSING_LANG_PACK: &str = "本机缺 OCR 语言包：打开 Windows 设置 → 时间和语言 → 语言和区域 → 中文(简体) → 语言选项 → 安装「光学字符识别」，装完重启 Atoll 即可识别中文；英文可从「English (United States)」添加同一项";
 
+/// WinRT 初始化 RAII 守卫：RoInitialize 成功（S_OK / S_FALSE）时，离开作用域配对 RoUninitialize。
+#[cfg(windows)]
+struct RoInitGuard(bool);
+
+#[cfg(windows)]
+impl Drop for RoInitGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                windows::Win32::System::WinRT::RoUninitialize();
+            }
+        }
+    }
+}
+
 /// 对一张本地图片（PNG / JPG 等 BitmapDecoder 认得的格式）做 OCR，返回按行拼好的文字。
 #[cfg(windows)]
 pub fn recognize_file(path: &std::path::Path) -> Result<String, String> {
@@ -19,10 +34,10 @@ pub fn recognize_file(path: &std::path::Path) -> Result<String, String> {
     if !path.is_file() {
         return Err("图片文件不在了".into());
     }
-    unsafe {
-        // 已经初始化过（别的线程类型）时这里会返回错误，忽略即可
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
-    }
+    // 已经初始化过（别的线程类型）时这里会返回错误，忽略即可；
+    // 成功的初始化必须配对一次 RoUninitialize，交给守卫在所有分支退出时释放。
+    let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+    let _ro = RoInitGuard(ro_ok);
 
     let p = path.display().to_string();
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(p.as_str()))

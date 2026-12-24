@@ -1,6 +1,22 @@
 use super::parse::*;
 use super::qweather::*;
 use super::*;
+/// 把本次刷新得到的条目按子接口 fetched_at 较新者合并进目标缓存：
+/// 写回前与磁盘上并发刷新期间写入的新数据合并，互不覆盖其他子接口 / 其他城市。
+fn merge_cache(base: &mut WeatherCacheFile, ours: &WeatherCacheFile) {
+    for (k, our_loc) in &ours.locations {
+        let fresh_loc = base.locations.entry(k.clone()).or_default();
+        for (part, v) in &our_loc.data {
+            let our_at = our_loc.fetched_at.get(part).copied().unwrap_or(0);
+            let old_at = fresh_loc.fetched_at.get(part).copied().unwrap_or(0);
+            if our_at >= old_at {
+                fresh_loc.data.insert(part.clone(), v.clone());
+                fresh_loc.fetched_at.insert(part.clone(), our_at);
+            }
+        }
+    }
+}
+
 pub(crate) fn fetch_qweather(wx: &WxCfg) -> Result<Value, String> {
     require_qweather(wx)?;
     let qw = &wx.qweather;
@@ -167,7 +183,14 @@ pub(crate) fn fetch_qweather(wx: &WxCfg) -> Result<Value, String> {
     }
     if changed {
         let _g = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        save_cache_at(&cache_path, &file);
+        // 写回前在锁内重新从盘上加载：并发刷新期间别的线程可能已写入新条目，
+        // 按子接口 fetched_at 较新者合并，避免整份启动时的内存快照覆盖磁盘上的新数据。
+        let mut fresh = load_cache_at(&cache_path);
+        merge_cache(&mut fresh, &file);
+        if file.aqi_endpoint != aqi_before {
+            fresh.aqi_endpoint = file.aqi_endpoint.clone();
+        }
+        save_cache_at(&cache_path, &fresh);
     }
     let count_after = {
         let _g = QUOTA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -419,4 +442,54 @@ pub(crate) fn fetch_qweather(wx: &WxCfg) -> Result<Value, String> {
             "和风天气 · 中国气象台官方预警"
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_newer_disk_parts_and_preserves_other_locations() {
+        let mut base = WeatherCacheFile::default();
+        let mut loc_a = LocCache::default();
+        loc_a.data.insert("now".into(), json!({"now": {"temp": "10"}}));
+        loc_a.fetched_at.insert("now".into(), 1_000);
+        base.locations.insert("a,0".into(), loc_a);
+        let mut loc_b = LocCache::default();
+        loc_b.data.insert("now".into(), json!({"now": {"temp": "20"}}));
+        loc_b.fetched_at.insert("now".into(), 2_000);
+        base.locations.insert("b,0".into(), loc_b);
+
+        let mut ours = WeatherCacheFile::default();
+        let mut loc_a2 = LocCache::default();
+        loc_a2.data.insert("now".into(), json!({"now": {"temp": "11"}}));
+        loc_a2.fetched_at.insert("now".into(), 3_000);
+        loc_a2.data.insert("daily".into(), json!({"daily": []}));
+        loc_a2.fetched_at.insert("daily".into(), 3_000);
+        ours.locations.insert("a,0".into(), loc_a2);
+
+        merge_cache(&mut base, &ours);
+        // a 城市 now 被更新、daily 新增；b 城市保持不动
+        assert_eq!(base.locations["a,0"].data["now"]["now"]["temp"], "11");
+        assert!(base.locations["a,0"].data.contains_key("daily"));
+        assert_eq!(base.locations["b,0"].data["now"]["now"]["temp"], "20");
+    }
+
+    #[test]
+    fn merge_does_not_overwrite_newer_disk_part() {
+        let mut base = WeatherCacheFile::default();
+        let mut loc = LocCache::default();
+        loc.data.insert("now".into(), json!({"now": {"temp": "20"}}));
+        loc.fetched_at.insert("now".into(), 5_000);
+        base.locations.insert("a,0".into(), loc);
+
+        let mut ours = WeatherCacheFile::default();
+        let mut loc2 = LocCache::default();
+        loc2.data.insert("now".into(), json!({"now": {"temp": "11"}}));
+        loc2.fetched_at.insert("now".into(), 1_000);
+        ours.locations.insert("a,0".into(), loc2);
+
+        merge_cache(&mut base, &ours);
+        assert_eq!(base.locations["a,0"].data["now"]["now"]["temp"], "20");
+    }
 }

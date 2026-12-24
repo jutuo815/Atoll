@@ -618,14 +618,8 @@ fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
             return Err("翻译通道选了 OpenAI 兼容接口，但 Base URL 或模型名为空（设置 → 热键与翻译）".into());
         }
         let key = cfg.clip.api_key.trim().to_string();
-        if !key.is_empty() {
-            let lower = base.to_ascii_lowercase();
-            let loopback_http = lower.starts_with("http://localhost")
-                || lower.starts_with("http://127.")
-                || lower.starts_with("http://[::1]");
-            if !lower.starts_with("https://") && !loopback_http {
-                return Err("出于安全原因，携带 API Key 的非本机翻译接口必须使用 https://".into());
-            }
+        if !key.is_empty() && !crate::engine::net::is_https_or_loopback(&base) {
+            return Err("出于安全原因，携带 API Key 的非本机翻译接口必须使用 https://".into());
         }
         return Ok(Route {
             url: format!("{base}/chat/completions"),
@@ -776,6 +770,37 @@ pub fn translate(name: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compat_route_rejects_key_over_cleartext_non_loopback() {
+        let mut cfg = crate::engine::config::Config::default();
+        cfg.clip.route = "compat".into();
+        cfg.clip.gw_model = "gpt-test".into();
+        cfg.clip.api_key = "sk-clip-secret".into();
+        for bad in [
+            "http://localhost.evil.com",
+            "http://127.evil.com",
+            "http://[::1].evil.com",
+            "http://localhost:80@evil.com",
+            "http://evil.example.com/v1",
+        ] {
+            cfg.clip.gw_base = bad.into();
+            assert!(route_of(&cfg).is_err(), "携带 Key 时必须拒绝：{bad}");
+        }
+        for good in [
+            "https://api.example.com/v1",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://[::1]:8080/v1",
+        ] {
+            cfg.clip.gw_base = good.into();
+            assert!(route_of(&cfg).is_ok(), "应放行：{good}");
+        }
+        // 不带 Key 时不做 https 限制（沿用原行为）
+        cfg.clip.api_key.clear();
+        cfg.clip.gw_base = "http://192.168.1.2:8080/v1".into();
+        assert!(route_of(&cfg).is_ok());
+    }
 
     #[test]
     fn sanitize_blocks_traversal_and_foreign_types() {

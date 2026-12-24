@@ -177,7 +177,7 @@
     try {
       const msg = await invoke("search_hit", { path: it.path, reveal: !!reveal });
       console.log(msg);
-      if (!reveal) invoke("search_close");
+      if (!reveal) invoke("search_close").catch(() => {});
     } catch (e) {
       listEl.insertAdjacentHTML(
         "afterbegin",
@@ -210,7 +210,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      invoke("search_close");
+      invoke("search_close").catch(() => {});
       return;
     }
     if (e.altKey && (e.key === "b" || e.key === "B")) {
@@ -251,7 +251,7 @@
     }
   });
 
-  closeBtn.addEventListener("click", () => invoke("search_close"));
+  closeBtn.addEventListener("click", () => invoke("search_close").catch(() => {}));
 
   async function fromClip() {
     try {
@@ -276,37 +276,13 @@
       }
       qEl.focus();
       qEl.select();
-    });
-
-    // 设置窗/岛上改了主题或配置 → 后端广播 → 搜索窗主题跟着换
-    listen("atoll://cfg-changed", async () => {
-      try {
-        const cfg = await invoke("get_config");
-        applyTheme(cfg && cfg.theme);
-      } catch (e) {
-        /* 读不到就保持当前主题 */
-      }
-    });
+    }).catch(() => {});
   }
 
-  // 主题跟配置走；配置 theme=null 时跟随系统（同一套口径：ink/porcelain）
-  let cfgTheme = null;
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme(theme) {
-    cfgTheme = theme || null;
-    document.documentElement.dataset.theme = cfgTheme || (media.matches ? "ink" : "porcelain");
-  }
-  media.addEventListener("change", () => {
-    if (!cfgTheme) applyTheme(null);
-  });
+  /* 主题 + 语言跟随配置 / 系统同步（共享脚本 win-sync） */
+  if (window.AtollWinSync) window.AtollWinSync.boot();
 
   (async () => {
-    try {
-      const cfg = await invoke("get_config");
-      applyTheme(cfg && cfg.theme);
-    } catch (e) {
-      applyTheme(null);
-    }
     try {
       const seed = await invoke("search_seed");
       if (seed) {

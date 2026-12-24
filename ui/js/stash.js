@@ -16,11 +16,13 @@
   const closeBtn = document.getElementById("close");
 
   const KIND = { text: "文本", files: "文件", image: "图片" };
+  const THUMB_CACHE_MAX = 64;
   const thumbs = new Map();
   let items = [];
   let sel = 0;
   let debounce = 0;
   let reqSeq = 0;
+  let sideSeq = 0;
 
   /* 共享小工具：转义 / 相对时间口径统一走 shared/util.js */
   const esc = (s) => window.AtollUtil.esc(s);
@@ -62,6 +64,10 @@
     try {
       const url = await invoke("stash_thumb", { id });
       thumbs.set(id, url);
+      /* FIFO 淘汰：超出上限时丢掉最早入缓存的一条，防长会话内存膨胀 */
+      if (thumbs.size > THUMB_CACHE_MAX) {
+        thumbs.delete(thumbs.keys().next().value);
+      }
       return url;
     } catch (e) {
       return "";
@@ -73,7 +79,7 @@
       if (img.dataset.filled === "1") continue;
       const url = await thumbOf(Number(img.dataset.id));
       if (url) {
-        img.src = window.AtollUtil.attrUrl(url);
+        img.src = window.AtollUtil.safeUrl(url);
         img.dataset.filled = "1";
       }
     }
@@ -97,6 +103,7 @@
 
   async function paintSide() {
     const it = items[sel];
+    const seq = ++sideSeq;
     if (!it) {
       sideEl.innerHTML = "";
       return;
@@ -106,6 +113,8 @@
     let acts = `<button class="t-btn main" data-act="copy">复制回剪贴板</button>`;
     if (it.kind === "image") {
       const url = await thumbOf(it.id);
+      /* 竞态防护：await 期间选中项已变（或条目已被删），丢弃这次过期绘制 */
+      if (seq !== sideSeq || items[sel] !== it) return;
       body =
         (url ? `<img class="t-side-img" data-act="open" src="${window.AtollUtil.attrUrl(url)}" alt="" title="点一下看大图" />` : "") +
         (it.ocr
@@ -176,7 +185,7 @@
     try {
       await invoke("stash_copy", { id: it.id });
       countEl.textContent = "已复制 ✓";
-      setTimeout(() => invoke("stash_close"), 160);
+      setTimeout(() => invoke("stash_close").catch(() => {}), 160);
     } catch (e) {
       countEl.textContent = "复制失败";
       setTimeout(() => (countEl.textContent = items.length ? `${items.length} 条` : ""), 1500);
@@ -191,7 +200,7 @@
   qEl.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.preventDefault();
-      invoke("stash_close");
+      invoke("stash_close").catch(() => {});
       return;
     }
     if (ev.key === "ArrowDown") {
@@ -283,12 +292,12 @@
     }
   });
 
-  closeBtn.addEventListener("click", () => invoke("stash_close"));
+  closeBtn.addEventListener("click", () => invoke("stash_close").catch(() => {}));
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.preventDefault();
-      invoke("stash_close");
+      invoke("stash_close").catch(() => {});
     }
   });
 
@@ -298,8 +307,11 @@
       sel = 0;
       load("");
       setTimeout(() => qEl.focus(), 0);
-    });
+    }).catch(() => {});
   }
+
+  /* 主题 + 语言跟随配置 / 系统同步（共享脚本） */
+  if (window.AtollWinSync) window.AtollWinSync.boot();
 
   window.addEventListener("focus", () => setTimeout(() => qEl.focus(), 0));
   qEl.focus();

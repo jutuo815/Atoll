@@ -142,7 +142,9 @@ where
                     return;
                 }
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                // GetMessageW 返回 0 = WM_QUIT，-1 = 出错；只有 >0 才继续取消息，
+                // 错误返回也必须退出，避免 -1 不死循环。
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == id {
                         on_hotkey();
                     }
@@ -186,6 +188,9 @@ where
 pub fn unregister_all() {
     #[cfg(windows)]
     {
+        use std::sync::mpsc::channel;
+        use std::thread::sleep;
+        use std::time::Duration;
         use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
         let list: Vec<Registered> = HOTKEYS
             .lock()
@@ -194,11 +199,30 @@ pub fn unregister_all() {
             .collect();
         for mut reg in list {
             let _ = reg.id;
-            unsafe {
-                let _ = PostThreadMessageW(reg.tid, WM_QUIT, None, None);
+            // 线程可能还没进入消息循环 / 正在退出：PostThreadMessageW 失败短暂重试，最多 3 次、间隔 20ms。
+            let mut posted = false;
+            for attempt in 0..3 {
+                posted = unsafe { PostThreadMessageW(reg.tid, WM_QUIT, None, None) }.is_ok();
+                if posted {
+                    break;
+                }
+                if attempt < 2 {
+                    sleep(Duration::from_millis(20));
+                }
             }
+            let _ = posted;
             if let Some(j) = reg.join.take() {
-                let _ = j.join();
+                // 有界 join：最多等 500ms，超时放手让线程自然退出，避免卡死配置保存或应用退出。
+                let (tx, rx) = channel::<()>();
+                let wait = std::thread::Builder::new()
+                    .name("hotkey-join-wait".into())
+                    .spawn(move || {
+                        let _ = j.join();
+                        let _ = tx.send(());
+                    });
+                if wait.is_ok() {
+                    let _ = rx.recv_timeout(Duration::from_millis(500));
+                }
             }
         }
     }

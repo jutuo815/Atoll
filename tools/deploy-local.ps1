@@ -74,7 +74,7 @@ if (-not $NoBuild) {
 } else {
   Write-Host "[2/4] 跳过编译（-NoBuild）" -ForegroundColor DarkGray
 }
-if (-not (Test-Path $exe)) { throw "找不到发布产物：$exe" }
+if (-not (Test-Path -LiteralPath $exe)) { throw "找不到发布产物：$exe" }
 Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
 $ver = (Get-Item $exe).VersionInfo.FileVersion
 Write-Host ("      产物：" + $exe + "  " + [math]::Round((Get-Item $exe).Length / 1MB, 1) + " MB  v" + $ver)

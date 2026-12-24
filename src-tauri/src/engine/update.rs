@@ -12,7 +12,8 @@
 // 不含 signature 字段；签名用发布私钥签发，公钥内嵌（构建期 env 可覆盖）。
 // 缺签名 / 签名不符 / 公钥未配置一律拒绝更新；之后再校验下载包 sha256。
 //
-// 一键更新：下载到 %TEMP%\Atoll-update\，校验 sha256，静默启动安装包后退出自己。
+// 一键更新：下载到 %LOCALAPPDATA%\atoll\updates\（私有目录 + 受保护 DACL），
+// 校验 sha256，静默启动安装包后退出自己。
 // 没有配置 manifest / 当前已是最新 / 校验失败时都直说，不假装更新成功。
 
 use base64::Engine as _;
@@ -240,14 +241,54 @@ fn verify_manifest(raw: &Value) -> Result<(), String> {
     verify_manifest_with_pk(raw, &pk)
 }
 
+/// 校验 URL 必须走 https://：拒绝 http:// 明文降级与内网 SSRF。
+/// 测试构建（cfg(test)）额外放行回环 http://（localhost / 127.0.0.1 / [::1]），便于本地单测。
+fn require_https(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    #[cfg(not(test))]
+    {
+        if u.starts_with("https://") {
+            Ok(())
+        } else {
+            Err("更新源 URL 必须使用 https://（拒绝 http:// 明文降级）".into())
+        }
+    }
+    #[cfg(test)]
+    {
+        if u.starts_with("https://") {
+            return Ok(());
+        }
+        if u.starts_with("http://") && is_loopback_host(u) {
+            return Ok(());
+        }
+        Err("更新源 URL 必须使用 https://（测试构建仅放行回环 http://）".into())
+    }
+}
+
+/// 从 `http://host[:port]/...` 里取出主机名（仅测试构建的回环放行用）。
+#[cfg(test)]
+fn is_loopback_host(u: &str) -> bool {
+    let host = u
+        .strip_prefix("http://")
+        .unwrap_or(u)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    //  bracketed IPv6：`[::1]:8080`，括号内不能再按冒号切
+    let host = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
 fn fetch_manifest(url: &str) -> Result<Value, String> {
     let u = url.trim();
     if u.is_empty() {
         return Err("还没配置更新源：在 设置 → 更新 里填更新清单 URL（一个静态 JSON 地址）".into());
     }
-    if !(u.starts_with("http://") || u.starts_with("https://")) {
-        return Err("更新清单 URL 必须以 http:// 或 https:// 开头".into());
-    }
+    require_https(u)?;
     const MAX_MANIFEST_BYTES: u64 = 1024 * 1024; // 1 MiB：防异常源用超大 body 撑爆内存
     let resp = ureq::get(u)
         .timeout(Duration::from_secs(8))
@@ -305,8 +346,9 @@ fn sha256_file(path: &std::path::Path) -> Result<String, String> {
 /// 比对下载包 sha256（大小写不敏感），不符返回 Err。
 fn verify_sha256(actual: &str, want: &str) -> Result<(), String> {
     if !actual.eq_ignore_ascii_case(want) {
-        let a = &actual[..12.min(actual.len())];
-        let w = &want[..12.min(want.len())];
+        // 截断摘要必须按字符（char）取，不能按字节切片：多字节 / 全角字符会切坏 UTF-8 panic。
+        let a: String = actual.chars().take(12).collect();
+        let w: String = want.chars().take(12).collect();
         return Err(format!("安装包校验失败（sha256 不匹配）：期望 {w}…，实际 {a}…"));
     }
     Ok(())
@@ -328,12 +370,179 @@ fn safe_file_version(v: &str) -> String {
     }
 }
 
-/// 清理更新临时目录里上次失败/中断遗留的 .part 文件。
-fn clean_stale_parts(dir: &std::path::Path) {
+/// 更新包私有下载目录：`%LOCALAPPDATA%\atoll\updates\`。
+///
+/// 不用 `%TEMP%`：那里普通用户也可写，存在目录联接（symlink/junction）与残留包被替换的
+/// TOCTOU 风险；私有目录创建后再套一层受保护 DACL（仅当前用户 + SYSTEM + Administrators）。
+fn updates_dir() -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("atoll"));
+    let dir = base.join("atoll").join("updates");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建更新目录失败：{e}"))?;
+    lock_down_dir(&dir);
+    Ok(dir)
+}
+
+/// 本地诊断日志：更新器独立成模块（examples/sign_manifest 也编译本文件），
+/// 不依赖 crate::host；非 Windows / 示例构建下降级到 stderr。
+fn log_warn(msg: &str) {
+    eprintln!("[update] {msg}");
+}
+
+/// 收紧目录 ACL：仅当前用户 SID、SYSTEM（SY）与本地管理员组（BA）完全控制，阻断继承。
+#[cfg(windows)]
+fn current_user_sid_string() -> Result<String, String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct TokenGuard(HANDLE);
+    impl Drop for TokenGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+    struct LocalStringGuard(*mut core::ffi::c_void);
+    impl Drop for LocalStringGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = LocalFree(HLOCAL(self.0));
+                }
+            }
+        }
+    }
+
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| format!("OpenProcessToken 失败：{e}"))?;
+        let _token_guard = TokenGuard(token);
+
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        let min_size = std::mem::size_of::<TOKEN_USER>();
+        if (needed as usize) < min_size {
+            return Err("GetTokenInformation 返回长度不足".to_string());
+        }
+        let word_len = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; word_len];
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            needed,
+            &mut needed,
+        )
+        .map_err(|e| format!("GetTokenInformation(TokenUser) 失败：{e}"))?;
+
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_pwstr = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid_pwstr)
+            .map_err(|e| format!("ConvertSidToStringSidW 失败：{e}"))?;
+        let _sid_guard = LocalStringGuard(sid_pwstr.0 as *mut core::ffi::c_void);
+        sid_pwstr
+            .to_string()
+            .map_err(|e| format!("SID 转 UTF-8 失败：{e}"))
+    }
+}
+
+/// 收紧目录 ACL（Windows 实现）；失败只记日志，不阻断下载主流程。
+#[cfg(windows)]
+fn lock_down_dir(path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{BOOL, HLOCAL, LocalFree};
+    use windows::Win32::Security::ACL;
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    };
+
+    let sid = match current_user_sid_string() {
+        Ok(s) => s,
+        Err(e) => {
+            log_warn(&format!("获取当前用户 SID 失败，更新目录 ACL 未收紧：{e}"));
+            return;
+        }
+    };
+    // D:P = 显式保护型 DACL（阻断继承）；(A;;FA;;;sid) 等三条 ACE 完全控制。
+    let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)");
+    unsafe {
+        let sddl_w: Vec<u16> = sddl.encode_utf16().chain([0u16]).collect();
+        let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_w.as_ptr()),
+            1,
+            &mut sd,
+            None,
+        )
+        .is_err()
+        {
+            log_warn("解析 SDDL 失败，更新目录 ACL 未收紧");
+            return;
+        }
+        let mut present = BOOL(0);
+        let mut defaulted = BOOL(0);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted).is_err() {
+            let _ = LocalFree(HLOCAL(sd.0));
+            log_warn("提取 DACL 失败，更新目录 ACL 未收紧");
+            return;
+        }
+        let path_w: Vec<u16> = path.as_os_str().encode_wide().chain([0u16]).collect();
+        let r = SetNamedSecurityInfoW(
+            PCWSTR(path_w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl as *const ACL),
+            None,
+        );
+        let _ = LocalFree(HLOCAL(sd.0));
+        if r.0 != 0 {
+            log_warn(&format!("更新目录 ACL 收紧失败（Win32 错误 {}）", r.0));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn lock_down_dir(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+/// OsRng 生成随机十六进制文件名（12 字节 = 24 位十六进制），避免可预测临时文件名被抢注。
+fn random_name() -> String {
+    use rand_core::{OsRng, RngCore};
+    let mut bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// 清理更新目录里上次失败/中断遗留的 `.part` 文件，以及除 `keep` 之外的旧版本安装包。
+fn clean_residue(dir: &std::path::Path, keep: Option<&std::path::Path>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for ent in rd.flatten() {
             let p = ent.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("part") {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let name = ent.file_name().to_string_lossy().into_owned();
+            let is_stale_part = ext == "part";
+            let is_old_pkg = matches!(ext, "exe" | "msi")
+                && name.starts_with("Atoll-")
+                && keep.map_or(true, |k| p != k);
+            if is_stale_part || is_old_pkg {
                 let _ = std::fs::remove_file(p);
             }
         }
@@ -343,24 +552,23 @@ fn clean_stale_parts(dir: &std::path::Path) {
 /// 下载并校验安装包，返回本地文件路径
 fn download_verified(m: &Value) -> Result<std::path::PathBuf, String> {
     let url = m["url"].as_str().unwrap_or("");
-    if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+    if url.is_empty() {
         return Err("更新清单里没有可下载的安装包 url".into());
     }
+    require_https(url)?;
     let want = m["sha256"].as_str().unwrap_or("").to_lowercase();
     if want.len() != 64 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("更新清单缺少合法的 sha256 校验值：拒绝执行未校验的安装包".into());
     }
     let kind = m["kind"].as_str().unwrap_or("nsis");
     let ext = if kind == "msi" { "msi" } else { "exe" };
-    let dir = std::env::temp_dir().join("Atoll-update");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
-    clean_stale_parts(&dir);
-    let path = dir.join(format!(
-        "Atoll-{}.{}",
-        safe_file_version(m["version"].as_str().unwrap_or("new")),
-        ext
-    ));
-    let tmp = path.with_extension(format!("{ext}.part"));
+    let dir = updates_dir()?;
+    // 启动前清理历史残留：上次中断的 .part 与旧版本安装包（本次下载成功后再清一遍）
+    clean_residue(&dir, None);
+    let stamp = safe_file_version(m["version"].as_str().unwrap_or("new"));
+    let rand = random_name();
+    let path = dir.join(format!("Atoll-{stamp}-{rand}.{ext}"));
+    let tmp = dir.join(format!("{rand}.{ext}.part"));
     // 任意下载/写入/校验错误都统一清理 .part，避免半截文件长期残留
     let result: Result<(), String> = (|| {
         let resp = ureq::get(url)
@@ -392,20 +600,8 @@ fn download_verified(m: &Value) -> Result<std::path::PathBuf, String> {
         return Err(e);
     }
     std::fs::rename(&tmp, &path).map_err(|e| format!("保存安装包失败：{e}"))?;
-    // 顺手清理更新目录里旧版本安装包（只动本工具命名的 Atoll-* 安装包）
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for ent in rd.flatten() {
-            let p = ent.path();
-            if p != path
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("Atoll-"))
-                && matches!(p.extension().and_then(|e| e.to_str()), Some("exe" | "msi"))
-            {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-    }
+    // 清理目录里旧版本安装包与残留 .part（保留本次刚落盘的包）
+    clean_residue(&dir, Some(&path));
     Ok(path)
 }
 
@@ -626,5 +822,44 @@ mod tests {
         assert!(verify_sha256(&want, &want).is_ok());
         // 大小写不敏感
         assert!(verify_sha256(&want.to_lowercase(), &want).is_ok());
+    }
+
+    #[test]
+    fn sha256_error_message_handles_multibyte_without_panic() {
+        // 含中文 / 全角字符的摘要：截断必须按字符走，不能按字节切片（否则 UTF-8 截断 panic）
+        let want = "这不是合法摘要，全角：ｑｗｅｒｔｙ".to_string();
+        let got = "另外一段中文，aaaaaa".to_string();
+        let err = verify_sha256(&got, &want).expect_err("不匹配必须报错");
+        assert!(err.contains("期望"), "{err}");
+        assert!(err.contains("实际"), "{err}");
+        // 字符数远小于 12 也不能 panic
+        let short = "短";
+        let err2 = verify_sha256(short, &want).expect_err("不匹配必须报错");
+        assert!(err2.contains("实际"), "{err2}");
+    }
+
+    #[test]
+    fn https_only_url_validation() {
+        // 正式构建：只放行 https；测试构建额外放行回环 http（本测试即跑在 cfg(test) 下）
+        assert!(require_https("https://example.com/Atoll.exe").is_ok());
+        assert!(require_https("https://127.0.0.1/a.exe").is_ok());
+        assert!(require_https("http://example.com/Atoll.exe").is_err(), "明文 http 必须拒绝");
+        assert!(require_https("ftp://example.com/a.exe").is_err(), "非 http(s) 必须拒绝");
+        assert!(require_https("http://localhost:8080/a.exe").is_ok(), "回环 http 测试构建放行");
+        assert!(require_https("http://127.0.0.1:8080/a.exe").is_ok());
+        assert!(require_https("http://[::1]:8080/a.exe").is_ok());
+        // 回环前缀不能被伪造：localhost.evil.com 不算回环
+        assert!(require_https("http://localhost.evil.com/a.exe").is_err());
+        assert!(require_https("http://127.0.0.1.evil.com/a.exe").is_err());
+        assert!(require_https("").is_err());
+    }
+
+    #[test]
+    fn random_name_is_hex_and_unique() {
+        let a = random_name();
+        let b = random_name();
+        assert_eq!(a.len(), 24);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b, "随机名不应重复");
     }
 }

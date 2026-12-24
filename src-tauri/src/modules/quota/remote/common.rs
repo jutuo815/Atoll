@@ -579,16 +579,16 @@ fn form_urlencode(s: &str) -> String {
 }
 
 pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() < 19 {
+    // 入口强制 ASCII + 长度校验：含中文等多字节字符时直接返回 None，避免字节切片落在字符中间。
+    if !s.is_ascii() || s.len() < 19 {
         return None;
     }
-    let y: i64 = s[0..4].parse().ok()?;
-    let m: i64 = s[5..7].parse().ok()?;
-    let d: i64 = s[8..10].parse().ok()?;
-    let hh: i64 = s[11..13].parse().ok()?;
-    let mm: i64 = s[14..16].parse().ok()?;
-    let ss: i64 = s[17..19].parse().ok()?;
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    let m: i64 = s.get(5..7)?.parse().ok()?;
+    let d: i64 = s.get(8..10)?.parse().ok()?;
+    let hh: i64 = s.get(11..13)?.parse().ok()?;
+    let mm: i64 = s.get(14..16)?.parse().ok()?;
+    let ss: i64 = s.get(17..19)?.parse().ok()?;
     let days = crate::engine::clock::days_from_civil(y, m, d)
         - crate::engine::clock::days_from_civil(1970, 1, 1);
     Some(days * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1_000)
@@ -635,10 +635,10 @@ pub(crate) fn f64_at(v: &Value, ptr: &str) -> Option<f64> {
 }
 
 pub(crate) fn short_day(s: &str) -> String {
-    let b = s.as_bytes();
-    if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' {
-        let m = &s[5..7];
-        let d = &s[8..10];
+    // 仅 ASCII 日期形态才走字节位取月/日；多字节字符用 get() 按字符边界取段，取不到就回落空串。
+    if s.is_ascii() && s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
+        let Some(m) = s.get(5..7) else { return String::new(); };
+        let Some(d) = s.get(8..10) else { return String::new(); };
         let mi: u32 = m.parse().unwrap_or(0);
         let di: u32 = d.parse().unwrap_or(0);
         if mi > 0 && di > 0 {
@@ -951,5 +951,39 @@ mod proxy_tests {
         assert_eq!(classify_error("JSON 解析失败：eof"), "schema_changed");
         assert_eq!(classify_error("连接超时"), "proxy_or_timeout");
         assert_eq!(classify_error("HTTP 404"), "schema_changed");
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_rejects_non_ascii_and_short_inputs() {
+        let ok = parse_rfc3339_ms("2026-12-22T10:00:00Z").expect("合法 RFC3339 应解析成功");
+        assert!(ok > 0);
+        // 含中文的非法时间戳：返回 None，不得 panic
+        assert!(parse_rfc3339_ms("2026-12-22T10:00:00中文").is_none());
+        assert!(parse_rfc3339_ms("2026年12月22日").is_none());
+        assert!(parse_rfc3339_ms("2026-12-22").is_none());
+        // 64 位哈希形态夹杂中文，解析路径不得 panic
+        let _ = parse_rfc3339_ms(
+            "7a2f9c1d4e6b80af123456789abcdef0123456789abcdef0123456789abcdef0 中文",
+        );
+    }
+
+    #[test]
+    fn short_day_and_countdown_never_panic_on_chinese() {
+        assert_eq!(short_day("2026-12-22"), "12/22");
+        assert_eq!(short_day("2026年12月22日"), "");
+        assert_eq!(short_day("2026-12-22T10:00:00Z"), "12/22");
+        // 含中文 / 哈希字符串：回落短日期或空串，不 panic
+        let now = 1_900_000_000_000i64;
+        let _ = format_countdown("2026-12-22T10:00:00中文", now);
+        let _ = format_countdown(
+            "7a2f9c1d4e6b80af123456789abcdef0123456789abcdef0123456789abcdef0",
+            now,
+        );
+        let _ = format_countdown("中文时间戳", now);
     }
 }

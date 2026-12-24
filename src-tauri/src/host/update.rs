@@ -27,6 +27,43 @@ impl Drop for BusyGuard {
     }
 }
 
+/// 校验前端覆盖传入的更新 URL：非测试构建严格要求 https://，拒绝 http:// 明文降级。
+/// 测试构建（cfg(test)）额外放行回环 http://，便于本地单测。
+fn require_https_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    #[cfg(not(test))]
+    {
+        if u.starts_with("https://") {
+            Ok(())
+        } else {
+            Err("更新源 URL 必须使用 https://（拒绝 http:// 明文）".into())
+        }
+    }
+    #[cfg(test)]
+    {
+        if u.starts_with("https://") {
+            return Ok(());
+        }
+        let host = u
+            .strip_prefix("http://")
+            .unwrap_or(u)
+            .split('/')
+            .next()
+            .unwrap_or("");
+        // bracketed IPv6：`[::1]:8080`，括号内不能再按冒号切
+        let host = if let Some(rest) = host.strip_prefix('[') {
+            rest.split(']').next().unwrap_or(rest)
+        } else {
+            host.split(':').next().unwrap_or(host)
+        };
+        let loopback = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
+        if u.starts_with("http://") && loopback {
+            return Ok(());
+        }
+        Err("更新源 URL 必须使用 https://（测试构建仅放行回环 http://）".into())
+    }
+}
+
 #[tauri::command]
 pub async fn update_check(
     state: State<'_, AtollState>,
@@ -39,6 +76,7 @@ pub async fn update_check(
             cfg.updates.manifest_url.clone()
         }
     };
+    require_https_url(&manifest)?;
     // 同步 ureq 请求最长可达 8s，必须离开 Tauri 主线程执行，否则卡死整个岛
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = BusyGuard::acquire(&UPDATE_CHECK_BUSY)?;
@@ -61,6 +99,7 @@ pub async fn update_apply(
             cfg.updates.manifest_url.clone()
         }
     };
+    require_https_url(&manifest)?;
     let msg = tauri::async_runtime::spawn_blocking(move || {
         let guard = BusyGuard::acquire(&UPDATE_APPLY_BUSY)?;
         let r = crate::engine::update::download_and_launch(&manifest);
@@ -81,4 +120,21 @@ pub async fn update_apply(
         });
     }
     Ok(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frontend_url_must_be_https() {
+        assert!(require_https_url("https://example.com/manifest.json").is_ok());
+        assert!(require_https_url("http://example.com/manifest.json").is_err(), "明文 http 必须拒绝");
+        assert!(require_https_url("ftp://example.com/a.json").is_err());
+        assert!(require_https_url("http://localhost:8080/manifest.json").is_ok(), "测试构建放行回环");
+        assert!(require_https_url("http://127.0.0.1:8080/manifest.json").is_ok());
+        assert!(require_https_url("http://[::1]:8080/manifest.json").is_ok());
+        assert!(require_https_url("http://localhost.evil.com/a.json").is_err(), "回环域名不能被前缀伪造");
+        assert!(require_https_url("   ").is_err());
+    }
 }

@@ -229,15 +229,47 @@ const PIPELINE_VERSION: &str = "v3";
 /// 徽章最终画布边长（24/26px 与高 DPI 下都干净）
 const ICON_SIZE: u32 = 128;
 
+/// data URL 允许的图像 MIME 白名单（仅 png / jpeg / webp）。
+const DATA_URL_MAX_BYTES: usize = 256 * 1024; // 256 KiB：防前端塞超大 base64 撑爆内存
+
+/// 校验显式图标 data URL：仅放行 `data:image/(png|jpeg|webp);base64,...`，
+/// 限 256 KiB，校验严格 base64 字符集。合法时返回去首尾空白后的 URL。
+fn validate_icon_data_url(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > DATA_URL_MAX_BYTES {
+        return None;
+    }
+    // 严格要求以 data:image/ 开头（天然排除 UNC `\\` / 协议相对 `//` / 非法协议）；
+    // 不对整串禁 `//`，因为合法 base64 字节（如连续 0xFF）中会自然出现 `//`。
+    let rest = s.strip_prefix("data:image/")?;
+    let (mime, b64) = rest.split_once(";base64,")?;
+    let mime = mime.to_ascii_lowercase();
+    if !matches!(mime.as_str(), "png" | "jpeg" | "webp") {
+        return None;
+    }
+    if b64.is_empty() {
+        return None;
+    }
+    if !b64
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
+        return None;
+    }
+    Some(s)
+}
+
 /// 同步真抽（可慢）：按管线顺序逐级尝试，全部失败返回 `None`。
 pub fn resolve(req: &IconRequest) -> Option<IconResult> {
-    // 1. 显式 data URL 直接用，不再落盘缓存
+    // 1. 显式 data URL 直接用，不再落盘缓存；白名单 / 尺寸 / 协议校验不过则回落后续管线
     if let Some(url) = req.icon_data_url.as_deref().filter(|s| !s.trim().is_empty()) {
-        return Some(IconResult {
-            rev: rev_of(url.as_bytes()),
-            data_url: url.trim().to_string(),
-            source: "custom",
-        });
+        if let Some(ok) = validate_icon_data_url(url) {
+            return Some(IconResult {
+                rev: rev_of(ok.as_bytes()),
+                data_url: ok.to_string(),
+                source: "custom",
+            });
+        }
     }
 
     // 2. 显式本地路径（png 解码裁剪；ico/jpg 走 shell；svg 无栅格化依赖，退 None）
@@ -256,7 +288,10 @@ pub fn resolve(req: &IconRequest) -> Option<IconResult> {
             req.exe
                 .as_deref()
                 .map(expand_env_path)
-                .filter(|p| Path::new(p).is_file())
+                .filter(|p| {
+                    let t = p.trim();
+                    !t.is_empty() && !t.starts_with("\\\\") && !t.starts_with("//") && Path::new(t).is_file()
+                })
                 .map(PathBuf::from)
         });
 
@@ -613,6 +648,11 @@ fn prune_old_slug(dir: &Path, slug: &str, keep: &Path) {
 
 fn from_icon_path(raw: &str) -> Option<IconResult> {
     let expanded = expand_env_path(raw);
+    let trimmed = expanded.trim();
+    // 拒绝 UNC 网络路径（`\\server\share` 与协议相对 `//server/share`），防路径穿越到网络位置
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return None;
+    }
     let p = Path::new(&expanded);
     if !p.is_file() {
         return None;
@@ -1088,28 +1128,61 @@ fn shell_hicon(wide: &[u16]) -> Option<windows::Win32::UI::WindowsAndMessaging::
     }
 }
 
+/// GDI 位图 RAII 守卫：离开作用域（含 early return / panic 路径）时自动 DeleteObject。
+#[cfg(windows)]
+struct BmpGuard(windows::Win32::Graphics::Gdi::HGDIOBJ, bool);
+
+#[cfg(windows)]
+impl Drop for BmpGuard {
+    fn drop(&mut self) {
+        if self.1 {
+            use windows::Win32::Graphics::Gdi::DeleteObject;
+            unsafe {
+                let _ = DeleteObject(self.0);
+            }
+        }
+    }
+}
+
+/// 屏幕 DC RAII 守卫：取像素结束后自动 ReleaseDC。
+#[cfg(windows)]
+struct DcGuard(windows::Win32::Graphics::Gdi::HDC);
+
+#[cfg(windows)]
+impl Drop for DcGuard {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::ReleaseDC;
+        unsafe {
+            let _ = ReleaseDC(None, self.0);
+        }
+    }
+}
+
 /// HICON → PNG 字节（走颜色位图的 32bpp BGRA；内含包围盒裁剪 + 居中归一化）
 #[cfg(windows)]
 fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+        GetDC, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HGDIOBJ,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
 
     let mut info = ICONINFO::default();
     unsafe { GetIconInfo(hicon, &mut info) }.map_err(|e| format!("GetIconInfo：{e}"))?;
 
+    // 两个位图句柄都交给 RAII 守卫：后续任一分支 early return 也不会泄漏
+    let color = BmpGuard(HGDIOBJ(info.hbmColor.0), !info.hbmColor.is_invalid());
+    let mask = BmpGuard(HGDIOBJ(info.hbmMask.0), !info.hbmMask.is_invalid());
+
     let pixels = (|| -> Result<(Vec<u8>, i32, i32), String> {
-        let bmp = info.hbmColor;
-        if bmp.is_invalid() {
+        if color.0.is_invalid() {
             return Err("图标没有颜色位图".into());
         }
 
         let mut bm = BITMAP::default();
         let got = unsafe {
             GetObjectW(
-                HGDIOBJ(bmp.0),
+                color.0,
                 std::mem::size_of::<BITMAP>() as i32,
                 Some(&mut bm as *mut _ as *mut _),
             )
@@ -1118,6 +1191,13 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result
             return Err("GetObject 拿不到位图尺寸".into());
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+        if w <= 0 || h <= 0 || w > MAX_ICON_DIM as i32 || h > MAX_ICON_DIM as i32 {
+            return Err(format!("图标位图尺寸非法（{w}×{h}）"));
+        }
+        let pixel_bytes = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "图标像素字节数溢出".to_string())?;
 
         let mut bi = BITMAPINFO::default();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -1127,12 +1207,16 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB.0;
 
-        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut buf = vec![0u8; pixel_bytes];
         let hdc = unsafe { GetDC(None) };
+        if hdc.is_invalid() {
+            return Err("GetDC 取不到屏幕 DC".into());
+        }
+        let _dc = DcGuard(hdc);
         let lines = unsafe {
             GetDIBits(
                 hdc,
-                bmp,
+                info.hbmColor,
                 0,
                 h as u32,
                 Some(buf.as_mut_ptr() as *mut _),
@@ -1140,7 +1224,6 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result
                 DIB_RGB_COLORS,
             )
         };
-        unsafe { ReleaseDC(None, hdc) };
         if lines == 0 {
             return Err("GetDIBits 取不到像素".into());
         }
@@ -1158,15 +1241,9 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Result
         Ok((rgba, w, h))
     })();
 
-    // 位图句柄要还回去（不管像素取没取到）
-    unsafe {
-        if !info.hbmColor.is_invalid() {
-            let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
-        }
-        if !info.hbmMask.is_invalid() {
-            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
-        }
-    }
+    // 守卫在函数返回时自动释放 color / mask 位图；这里显式 drop 让顺序可读
+    drop(color);
+    drop(mask);
 
     let (rgba, w, h) = pixels?;
     // 包围盒裁剪 + 84% 安全占比居中归一化到 128×128（Lanczos 在 crop_and_fit 内完成）
@@ -1187,14 +1264,86 @@ fn process_logo(png: &Path, source: &'static str) -> Result<(Vec<u8>, &'static s
     process_png_bytes(&bytes).map(|b| (b, source))
 }
 
+/// 图标位图最大边长（0 或超限直接拒绝，防异常尺寸 / 整数溢出打爆内存）。
+const MAX_ICON_DIM: u32 = 4096;
+
+/// 校验图标位图尺寸：必须在 1..=MAX_ICON_DIM 之间。
+fn validate_dimensions(w: u32, h: u32) -> Result<(), String> {
+    if w == 0 || h == 0 || w > MAX_ICON_DIM || h > MAX_ICON_DIM {
+        return Err(format!("图标分辨率非法（{w}×{h}）：必须在 1..={MAX_ICON_DIM} 之间"));
+    }
+    Ok(())
+}
+
+/// 解码 PNG 字节 → 8-bit RGBA（4 通道）。
+///
+/// 非 RGBA 输入（24-bit RGB、灰度、灰度 Alpha、调色板）经 EXPAND 变换后按 color type
+/// 显式展开成 4 通道；字节数一律 `checked_mul`，不假设 `buf.len() >= w*h*4`。
+fn decode_png_to_rgba(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    use png::Transformations;
+
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(raw));
+    // EXPAND：调色板 / 灰度 / 低位深展开到 8-bit RGB(A)；STRIP_16：16-bit 压到 8-bit。
+    decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+
+    let (width, height) = {
+        let info = reader.info();
+        validate_dimensions(info.width, info.height)?;
+        (info.width, info.height)
+    };
+
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+
+    let channels = match reader.output_color_type().0 {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return Err("不支持的调色板 PNG".into()),
+    };
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels as usize))
+        .ok_or_else(|| "图标像素字节数溢出".to_string())?;
+    if buf.len() < pixel_bytes {
+        return Err("图标像素字节不足，PNG 帧被截断".into());
+    }
+    let src = &buf[..pixel_bytes];
+
+    let rgba = match reader.output_color_type().0 {
+        png::ColorType::Rgba => src.to_vec(),
+        png::ColorType::Rgb => {
+            let mut v = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for p in src.chunks_exact(3) {
+                v.extend_from_slice(&[p[0], p[1], p[2], 255]);
+            }
+            v
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut v = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for p in src.chunks_exact(2) {
+                v.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+            }
+            v
+        }
+        png::ColorType::Grayscale => {
+            let mut v = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for &g in src {
+                v.extend_from_slice(&[g, g, g, 255]);
+            }
+            v
+        }
+        png::ColorType::Indexed => unreachable!(),
+    };
+    Ok((rgba, width, height))
+}
+
 /// 解码 PNG 字节 → RGBA，走包围盒裁剪 + 居中归一化 → 重新编码。
 fn process_png_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(raw));
-    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let rgba = &buf[..(info.width * info.height * 4) as usize];
-    let (out, w, h) = crop_and_fit(rgba, info.width, info.height);
+    let (rgba, w, h) = decode_png_to_rgba(raw)?;
+    let (out, w, h) = crop_and_fit(&rgba, w, h);
     encode_png(&out, w, h)
 }
 
@@ -1521,5 +1670,108 @@ mod tests {
     fn empty_request_resolves_to_none() {
         let req = IconRequest::default();
         assert!(resolve(&req).is_none());
+    }
+
+    /* ── 1.4 / 3.1：图标管线解码与协议白名单回归 ─────────────────────────────── */
+
+    #[test]
+    fn dimension_guard_rejects_zero_and_huge() {
+        assert!(validate_dimensions(2, 2).is_ok());
+        assert!(validate_dimensions(0, 2).is_err(), "宽 0 必须拒绝");
+        assert!(validate_dimensions(2, 0).is_err(), "高 0 必须拒绝");
+        assert!(validate_dimensions(5000, 2).is_err(), "超 4096 必须拒绝");
+        assert!(validate_dimensions(2, 5000).is_err());
+    }
+
+    #[test]
+    fn decode_rgb_png_expands_to_rgba() {
+        // 2×2 24-bit RGB：红、绿、蓝、黑
+        let rgb = [255u8, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0];
+        let mut buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut buf, 2, 2);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().expect("写 PNG 头失败");
+            w.write_image_data(&rgb).expect("写 RGB 帧失败");
+        }
+        let (rgba, w, h) = decode_png_to_rgba(&buf).expect("24-bit RGB PNG 必须能解码");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba.len(), 16);
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&rgba[12..16], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn decode_indexed_png_expands_to_rgba() {
+        // 调色板：0=红 1=绿 2=蓝；2×2 索引帧 [0,1,2,0]
+        let palette = [255u8, 0, 0, 0, 255, 0, 0, 0, 255];
+        let indices = [0u8, 1, 2, 0];
+        let mut buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut buf, 2, 2);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette(palette.to_vec());
+            let mut w = enc.write_header().expect("写 PNG 头失败");
+            w.write_image_data(&indices).expect("写索引帧失败");
+        }
+        let (rgba, w, h) = decode_png_to_rgba(&buf).expect("调色板 PNG 必须能解码");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba.len(), 16);
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&rgba[12..16], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn decode_grayscale_png_expands_to_rgba() {
+        let gray = [200u8, 100, 50, 0];
+        let mut buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut buf, 2, 2);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().expect("写 PNG 头失败");
+            w.write_image_data(&gray).expect("写灰度帧失败");
+        }
+        let (rgba, w, h) = decode_png_to_rgba(&buf).expect("灰度 PNG 必须能解码");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&rgba[0..4], &[200, 200, 200, 255]);
+        assert_eq!(&rgba[4..8], &[100, 100, 100, 255]);
+    }
+
+    #[test]
+    fn decode_rejects_garbage_bytes() {
+        assert!(decode_png_to_rgba(b"not a png").is_err());
+        assert!(decode_png_to_rgba(&[]).is_err());
+    }
+
+    #[test]
+    fn data_url_whitelist_blocks_non_image_and_unc() {
+        assert!(validate_icon_data_url("data:image/png;base64,iVBORw0KGgo=").is_some());
+        assert!(validate_icon_data_url("data:image/jpeg;base64,/9j/4AA").is_some());
+        assert!(validate_icon_data_url("data:image/webp;base64,UklGRg==").is_some());
+        // 合法 base64 负载中出现连续 `//`（如连续 0xFF 像素）必须放行，不能被误杀
+        assert!(validate_icon_data_url("data:image/png;base64,////AAAA").is_some());
+        // 非白名单 MIME
+        assert!(validate_icon_data_url("data:image/gif;base64,AAAA").is_none());
+        assert!(validate_icon_data_url("data:text/plain;base64,AAAA").is_none());
+        // UNC / 协议相对路径伪装
+        assert!(validate_icon_data_url("\\\\evil\\share\\icon.png").is_none());
+        assert!(validate_icon_data_url("//evil/share/icon.png").is_none());
+        assert!(validate_icon_data_url("data:image/png;base64,\\\\evil\\share").is_none());
+        // 非法 base64 字符 / 空 base64
+        assert!(validate_icon_data_url("data:image/png;base64,!!!").is_none());
+        assert!(validate_icon_data_url("data:image/png;base64,").is_none());
+        // 超 256 KiB
+        let big = format!("data:image/png;base64,{}", "A".repeat(256 * 1024));
+        assert!(validate_icon_data_url(&big).is_none());
+        // 非 data URL / 空串
+        assert!(validate_icon_data_url("https://example.com/a.png").is_none());
+        assert!(validate_icon_data_url("").is_none());
     }
 }

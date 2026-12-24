@@ -14,6 +14,7 @@
 //! 单次采样增量 > 2MB 视为大文件下载 / 更新尖峰，不计入脉冲。
 
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
 /// 单次 >2MB 的传输视为尖峰（大文件下载 / 模型更新），不算流式生成
@@ -240,10 +241,11 @@ mod win {
 
     /// TCP 表：统计进程树内已建连连接的 e-stats 累计下行字节（拿不到则返回 0）
     fn tree_tcp_bytes(pids: &[u32]) -> u64 {
+        const AF_INET: u32 = 2;
         let pid_set: HashSet<u32> = pids.iter().copied().collect();
         let mut size = 0u32;
-        // 第一次调用拿需要的缓冲区大小
-        let _ = unsafe { GetExtendedTcpTable(None, &mut size, false, 0, TCP_TABLE_OWNER_PID_ALL, 0) };
+        // 第一次调用拿需要的缓冲区大小（地址族 AF_INET）
+        let _ = unsafe { GetExtendedTcpTable(None, &mut size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) };
         if size == 0 {
             return 0;
         }
@@ -253,7 +255,7 @@ mod win {
                 Some(buf.as_mut_ptr() as *mut _),
                 &mut size,
                 false,
-                0,
+                AF_INET,
                 TCP_TABLE_OWNER_PID_ALL,
                 0,
             )
@@ -261,7 +263,10 @@ mod win {
         if res != 0 {
             return 0;
         }
-        // 表首是 DWORD 条目数，随后是连续的 MIB_TCPROW_OWNER_PID 数组
+        // 表首是 DWORD 条目数，随后是连续的 MIB_TCPROW_OWNER_PID 数组；缓冲不足 4 字节直接退出。
+        if buf.len() < 4 {
+            return 0;
+        }
         let count = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
         let row_size = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
         let mut total = 0u64;
@@ -270,7 +275,10 @@ mod win {
             if off + row_size > buf.len() {
                 break;
             }
-            let row = unsafe { &*(buf.as_ptr().add(off) as *const MIB_TCPROW_OWNER_PID) };
+            // 行结构可能未按字段对齐，用 read_unaligned 读取避免 UB。
+            let row = unsafe {
+                std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MIB_TCPROW_OWNER_PID)
+            };
             if !pid_set.contains(&row.dwOwningPid) {
                 continue;
             }
@@ -374,47 +382,139 @@ fn now_ms() -> i64 {
     crate::engine::clock::unix_ms()
 }
 
-/// 后台线程：采样一轮并推进状态机，写回缓存。任何 Win32 失败都降级为空样本。
-fn refresh(keys: Vec<String>, rule: super::agent_adapters::IoStreamRule) {
-    let mut g = match cache().lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
-    let key = keys.join(",");
-    let entry = g.entry(key.clone()).or_insert(CacheEntry {
-        state: IoStreamState::default(),
-        last: None,
-        sample_ms: 0,
-        scanning: false,
-    });
-    let sample = win::sample(&keys, rule.include_child_processes, &mut entry.state);
-    entry.last = Some(evaluate(&mut entry.state, &sample, &rule));
-    entry.sample_ms = now_ms();
-    entry.scanning = false;
+/// 常驻 worker 队列容量：满则丢弃重复刷新请求，下一轮 probe 再补。
+const WORKER_QUEUE: usize = 16;
+
+struct ScanReq {
+    keys: Vec<String>,
+    rule: super::agent_adapters::IoStreamRule,
 }
 
-/// 供探测层调用：只读缓存；缓存过期则惰性唤醒后台线程刷新，本轮仍返回上一次结论。
-pub fn probe(keys: &[String], rule: &super::agent_adapters::IoStreamRule) -> Option<IoOutcome> {
-    if !rule.enabled || keys.is_empty() {
-        return None;
+fn worker_sender() -> &'static mpsc::SyncSender<ScanReq> {
+    static SENDER: OnceLock<mpsc::SyncSender<ScanReq>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<ScanReq>(WORKER_QUEUE);
+        std::thread::Builder::new()
+            .name("agent-io-worker".into())
+            .spawn(move || {
+                while let Ok(req) = rx.recv() {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        refresh(req.keys, req.rule);
+                    }));
+                }
+            })
+            .expect("agent-io 常驻 worker 必须启动成功");
+        tx
+    })
+}
+
+fn dispatch(req: ScanReq) -> bool {
+    // 队列满或 worker 退出：返回 false，由调用方复位 scanning，绝不阻塞探测线程。
+    worker_sender().try_send(req).is_ok()
+}
+
+/// 扫描标记守卫：Drop（含 panic unwind）时在锁内清零 scanning，避免标记永久卡死。
+struct ScanningClear {
+    cache: &'static Mutex<HashMap<String, CacheEntry>>,
+    key: String,
+}
+
+impl Drop for ScanningClear {
+    fn drop(&mut self) {
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = g.get_mut(&self.key) {
+            e.scanning = false;
+        }
     }
+}
+
+/// 后台一轮采样：短锁取状态 → 无锁执行 win::sample → 短锁写回结果。
+/// 任何 Win32 失败都降级为空样本；panic 由 ScanningClear 兜底清零 scanning。
+fn refresh(keys: Vec<String>, rule: super::agent_adapters::IoStreamRule) {
     let key = keys.join(",");
-    let now = now_ms();
-    let mut g = cache().lock().ok()?;
+    // 短锁：取出状态快照，立即释放锁，采样期间不占缓存锁。
+    let mut state: IoStreamState = {
+        let mut g = match cache().lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        g.entry(key.clone())
+            .or_insert(CacheEntry {
+                state: IoStreamState::default(),
+                last: None,
+                sample_ms: 0,
+                scanning: false,
+            })
+            .state
+            .clone()
+    };
+    // panic 兜底：采样 / 状态推进 panic 时，Drop 守卫清零 scanning。
+    let _clear = ScanningClear {
+        cache: cache(),
+        key: key.clone(),
+    };
+
+    let sample = win::sample(&keys, rule.include_child_processes, &mut state);
+    let outcome = evaluate(&mut state, &sample, &rule);
+
+    // 完成后短锁写回结果并清零 scanning。
+    let mut g = match cache().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
     let entry = g.entry(key).or_insert(CacheEntry {
         state: IoStreamState::default(),
         last: None,
         sample_ms: 0,
         scanning: false,
     });
-    if now - entry.sample_ms > SAMPLE_INTERVAL_MS && !entry.scanning {
-        entry.scanning = true;
-        let keys = keys.to_vec();
-        let rule = rule.clone();
-        // 惰性守护线程：失败不影响主进程；下一轮采样再补
-        std::thread::spawn(move || refresh(keys, rule));
+    entry.state = state;
+    entry.last = Some(outcome);
+    entry.sample_ms = now_ms();
+    entry.scanning = false;
+}
+
+/// 供探测层调用：只读缓存；缓存过期则向常驻 worker 投递刷新请求，本轮仍返回上一次结论。
+pub fn probe(keys: &[String], rule: &super::agent_adapters::IoStreamRule) -> Option<IoOutcome> {
+    if !rule.enabled || keys.is_empty() {
+        return None;
     }
-    entry.last.clone()
+    let key = keys.join(",");
+    let now = now_ms();
+    let need_dispatch = {
+        let mut g = match cache().lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let entry = g.entry(key.clone()).or_insert(CacheEntry {
+            state: IoStreamState::default(),
+            last: None,
+            sample_ms: 0,
+            scanning: false,
+        });
+        let need = now - entry.sample_ms > SAMPLE_INTERVAL_MS && !entry.scanning;
+        if need {
+            entry.scanning = true;
+        }
+        need
+    };
+    if need_dispatch {
+        let sent = dispatch(ScanReq {
+            keys: keys.to_vec(),
+            rule: rule.clone(),
+        });
+        if !sent {
+            let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = g.get_mut(&key) {
+                e.scanning = false;
+            }
+        }
+    }
+    let g = match cache().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    g.get(&key).and_then(|e| e.last.clone())
 }
 
 /// 侦察（--inspect）用：返回当前缓存的 (字节/秒, 操作/秒)，无缓存时给 None

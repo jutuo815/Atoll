@@ -25,3 +25,12 @@ test("attrUrl：放行 Agent logo 的位图 data:image/png;base64，其余 data:
   assert.equal(I.attrUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
   assert.equal(I.attrUrl("data:text/html;base64,PHNjcmlwdD4="), "");
 });
+
+test("I.safeUrl：属性赋值口径不实体转义，控制字符剔除后拦截危险协议", () => {
+  const sb = makeSandbox();
+  const I = load(sb, "js/core/ns.js");
+  assert.equal(I.safeUrl("https://x/y?a=1&b=2"), "https://x/y?a=1&b=2");
+  assert.equal(I.safeUrl("https://x/\u0000y"), "https://x/y");
+  assert.equal(I.safeUrl("java\u0000script:alert(1)"), "");
+  assert.equal(I.attrUrl("https://x/\u001fy"), "https://x/y");
+});

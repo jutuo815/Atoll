@@ -15,6 +15,19 @@ use crate::modules::quota::schema::level_of;
 const GRPC_PATH: &str =
     "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
 
+/// 拒绝含 CR / LF 的凭据 / 参数（防请求头换行注入）。
+fn contains_crlf(s: &str) -> bool {
+    s.contains('\r') || s.contains('\n')
+}
+
+fn reject_crlf(token: &str) -> Result<(), String> {
+    if contains_crlf(token) {
+        Err("csrf token 含非法换行字符".into())
+    } else {
+        Ok(())
+    }
+}
+
 // ── 极简 protobuf 线格式解析 ────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -270,7 +283,7 @@ pub fn discover_endpoints(home: &Path) -> Vec<LsEndpoint> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
-        if port > 0 && !token.is_empty() {
+        if port > 0 && !token.is_empty() && !contains_crlf(&token) {
             out.push(LsEndpoint { port, csrf_token: token });
         }
     }
@@ -288,12 +301,16 @@ fn decode_chunked(mut b: &[u8]) -> Vec<u8> {
             break;
         }
         let start = pos + 2;
-        if start + size > b.len() {
+        // start + size 用 checked_add，避免超大分块长度溢出导致越界读。
+        let Some(end) = start.checked_add(size) else {
+            break;
+        };
+        if end > b.len() {
             out.extend_from_slice(&b[start..]);
             break;
         }
-        out.extend_from_slice(&b[start..start + size]);
-        b = &b[start + size..];
+        out.extend_from_slice(&b[start..end]);
+        b = &b[end..];
         if b.starts_with(b"\r\n") {
             b = &b[2..];
         }
@@ -304,6 +321,7 @@ fn decode_chunked(mut b: &[u8]) -> Vec<u8> {
 /// 本机回环 raw HTTP/1.1 POST：不走 ureq（其 chunked 解码器对 language_server 的非标准分块响应会报错）。
 fn raw_local_post(port: u16, token: &str) -> Result<Vec<u8>, String> {
     use std::io::{Read, Write};
+    reject_crlf(token)?;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300))
         .map_err(|e| format!("端口 {port} 未监听：{e}"))?;
@@ -452,6 +470,33 @@ mod tests {
         let body = vec![0, 0, 0, 0, 3, 10, 20, 30];
         assert_eq!(grpc_first_message(&body).unwrap(), &[10, 20, 30]);
         assert!(grpc_first_message(&[0, 0]).is_none());
+    }
+
+    #[test]
+    fn chunked_decode_reassembles_blocks() {
+        let body = b"3\r\nabc\r\n2\r\nde\r\n0\r\n";
+        assert_eq!(decode_chunked(body), b"abcde");
+    }
+
+    #[test]
+    fn chunked_decode_overflow_does_not_panic() {
+        // 分块长度接近 usize::MAX：checked_add 溢出必须安全退出，不越界读。
+        let body = b"ffffffffffffffff\r\nabc";
+        assert!(decode_chunked(body).is_empty());
+    }
+
+    #[test]
+    fn chunked_decode_truncates_when_size_exceeds_body() {
+        let body = b"100\r\nab";
+        let out = decode_chunked(body);
+        assert_eq!(out, b"ab");
+    }
+
+    #[test]
+    fn csrf_token_rejects_crlf() {
+        assert!(reject_crlf("abc123").is_ok());
+        assert!(reject_crlf("abc\r").is_err());
+        assert!(reject_crlf("abc\ndef").is_err());
     }
 
     /// 本机若正在运行 Antigravity 桌面端，真实查询一次 language_server（未运行则跳过）。

@@ -139,7 +139,7 @@
       const nc = data.nowcast;
       const ncSoon = nc && nc.text && nc.start_min >= 0 && nc.start_min <= 60;
       const tag = ncSoon
-        ? `${I.esc(nc.text.replace(/^正在[下雨雪]+，?/, "").replace(/^约 /, "").slice(0, 6))}`
+        ? `${nc.text.replace(/^正在[下雨雪]+，?/, "").replace(/^约 /, "").slice(0, 6)}`
         : r
         ? r.start_h === 0
           ? r.snow
@@ -166,7 +166,7 @@
         ncSoon && !strong
           ? `<i class="wx-drop l${nc.kind === "snow" ? "snow" : ""}">${I.esc(tag)}</i>`
           : wet && !strong
-          ? `<i class="wx-drop l${r.level}${r.snow ? " snow" : ""}">${tag}</i>`
+          ? `<i class="wx-drop l${r.level}${r.snow ? " snow" : ""}">${I.esc(tag)}</i>`
           : ""
       }</span>`;
     },

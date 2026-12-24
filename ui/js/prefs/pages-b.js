@@ -514,7 +514,7 @@
         </div>
         <div class="set-row" style="flex-direction:column;align-items:stretch;gap:8px;padding-top:8px">
           <div class="set-form">
-            <select id="agPick" class="set-in grow" data-in="ag-pick">
+            <select id="agPick" class="set-in grow" data-change="ag-pick">
               <option value="">从当前运行窗口快选…</option>
               ${runOpts}
             </select>

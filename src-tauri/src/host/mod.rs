@@ -116,19 +116,33 @@ pub fn log_emit_err(label: &str, res: Result<(), tauri::Error>) {
 
 // ── 单实例 ───────────────────────────────────────────────────────────────
 
+/// 事件 HANDLE RAII 守卫：离开作用域（含 early return / panic 路径）自动 CloseHandle。
+#[cfg(windows)]
+struct HandleGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 /// 第二实例：触发命名事件叫醒已有实例（替代靠窗口标题匹配的 focus_app，托盘隐藏 / 多显示器时也必达）。
 #[cfg(windows)]
 pub fn signal_existing_instance() -> bool {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{CreateEventW, SetEvent};
     let wide: Vec<u16> = "Local\\AtollWakeEvent".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         match CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) {
             Ok(ev) => {
-                let ok = SetEvent(ev).is_ok();
-                let _ = CloseHandle(ev);
-                ok
+                let _guard = HandleGuard(ev);
+                SetEvent(ev).is_ok()
             }
             Err(_) => false,
         }
@@ -140,7 +154,7 @@ pub fn signal_existing_instance() -> bool {
 pub fn spawn_wake_listener(app: tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     let wide: Vec<u16> = "Local\\AtollWakeEvent".encode_utf16().chain(std::iter::once(0)).collect();
     let ev = unsafe { CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) };
@@ -148,24 +162,33 @@ pub fn spawn_wake_listener(app: tauri::AppHandle) {
         log_line("[single-instance] 创建唤醒事件失败");
         return;
     };
-    // HANDLE 不是 Send：转成 usize 再在线程里还原
+    // HANDLE 不是 Send：转成 usize 再在线程里还原；线程内由守卫负责关闭
     let ev_raw = ev.0 as usize;
-    let _ = std::thread::Builder::new().name("atoll-wake".into()).spawn(move || unsafe {
-        let ev = windows::Win32::Foundation::HANDLE(ev_raw as *mut core::ffi::c_void);
-        loop {
-            if WaitForSingleObject(ev, u32::MAX) != WAIT_OBJECT_0 {
-                break;
+    let spawned = std::thread::Builder::new()
+        .name("atoll-wake".into())
+        .spawn(move || unsafe {
+            let ev = windows::Win32::Foundation::HANDLE(ev_raw as *mut core::ffi::c_void);
+            let _guard = HandleGuard(ev);
+            loop {
+                if WaitForSingleObject(ev, u32::MAX) != WAIT_OBJECT_0 {
+                    break;
+                }
+                log_line("[single-instance] 收到第二实例唤醒信号，显示岛窗口");
+                if let Some(win) = app.get_webview_window("atoll") {
+                    let _ = win.show();
+                    let _ = win.set_always_on_top(true);
+                    let _ = win.set_focus();
+                }
+                log_emit_err("wake", app.emit("atoll://wake", ()));
             }
-            log_line("[single-instance] 收到第二实例唤醒信号，显示岛窗口");
-            if let Some(win) = app.get_webview_window("atoll") {
-                let _ = win.show();
-                let _ = win.set_always_on_top(true);
-                let _ = win.set_focus();
-            }
-            log_emit_err("wake", app.emit("atoll://wake", ()));
+        });
+    if spawned.is_err() {
+        // 线程没起来：主线程这里把事件句柄关掉，避免泄漏
+        unsafe {
+            let _ = CloseHandle(ev);
         }
-        let _ = windows::Win32::Foundation::CloseHandle(ev);
-    });
+        log_line("[single-instance] 唤醒监听线程启动失败");
+    }
 }
 
 /// 命名互斥锁：同一会话里只允许一个 Atoll。第二个实例不再静默退出，而是

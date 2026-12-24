@@ -38,7 +38,7 @@
     if (document.hidden) {
       stop();
       I.log("clockbus pause（窗口不可见）");
-    } else {
+    } else if (subs.size > 0) {
       start();
       I.log("clockbus resume");
     }
