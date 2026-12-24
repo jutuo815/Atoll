@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+#[cfg(windows)]
 use std::time::Instant;
 
 use super::agent_adapters::UiaRule;

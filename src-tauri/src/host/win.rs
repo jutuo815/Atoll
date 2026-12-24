@@ -6,9 +6,10 @@ use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, State};
 
 use crate::engine::config::normalize_edge;
 use crate::engine::window_pos::{dock_position, rail_position, Work};
+#[cfg(windows)]
+use crate::host::debug_enabled;
 use crate::host::{
-    config_snapshot, debug_enabled, is_fullscreen_now, log_emit_err, log_line, set_fullscreen,
-    AtollState,
+    config_snapshot, is_fullscreen_now, log_emit_err, log_line, set_fullscreen, AtollState,
 };
 
 // ───────────────────────────── 工作区（WorkArea）─────────────────────────────
@@ -506,6 +507,11 @@ pub(crate) fn apply_no_activate(win: &tauri::WebviewWindow) -> Result<(), String
             );
         }
     }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn apply_no_activate(_win: &tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 

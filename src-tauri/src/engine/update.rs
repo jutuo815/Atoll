@@ -436,13 +436,13 @@ pub fn download_and_launch(manifest_url: &str) -> Result<String, String> {
                 .spawn()
                 .map_err(|e| format!("启动安装包失败：{e}"))?;
         }
+        Ok(format!("已下载并校验 Atoll v{latest}，正在静默安装…"))
     }
     #[cfg(not(windows))]
     {
-        let _ = kind;
-        return Err("一键更新目前只支持 Windows 安装包".into());
+        let _ = (path, kind);
+        Err("一键更新目前只支持 Windows 安装包".into())
     }
-    Ok(format!("已下载并校验 Atoll v{latest}，正在静默安装…"))
 }
 
 #[cfg(test)]

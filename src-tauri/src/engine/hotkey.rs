@@ -4,8 +4,11 @@
 // 绑定的解析支持修饰键 Alt/Ctrl/Shift/Win + 字母 a–z、数字 0–9、f1–f12、` . space tab 等。
 // 认不出来的写法直接返回 Err —— 以前静默回退到 0xC0 会和别的热键撞 ID/键位，注册必然失败。
 
+#[cfg(windows)]
 use std::sync::atomic::{AtomicI32, Ordering};
+#[cfg(windows)]
 use std::sync::Mutex;
+#[cfg(windows)]
 use std::thread;
 
 /// 当前绑定的解析结果：修饰键 + 虚拟键码
@@ -86,13 +89,16 @@ pub fn parse(spec: &str) -> Result<Binding, String> {
 }
 
 /// 已注册热键的 (id, 注册线程 tid, join handle)，退出或重注册时确保旧线程先退出再释放
+#[cfg(windows)]
 struct Registered {
     id: i32,
     tid: u32,
     join: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 static HOTKEYS: Mutex<Vec<Registered>> = Mutex::new(Vec::new());
+#[cfg(windows)]
 static NEXT_ID: AtomicI32 = AtomicI32::new(0x15);
 
 /// 启动热键线程。`on_hotkey` 在热键线程里被调用，别在里面干重活。
@@ -171,7 +177,7 @@ where
     }
     #[cfg(not(windows))]
     {
-        let _ = on_hotkey;
+        let _ = (binding, spec_own, on_hotkey);
         Err("只有 Windows 有全局热键".into())
     }
 }
