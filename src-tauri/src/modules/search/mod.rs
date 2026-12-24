@@ -16,7 +16,7 @@
 mod apps;
 mod files;
 
-pub(crate) use files::{copy_result, hit, query_async};
+pub(crate) use files::{copy_result, hit_with_action, query_async};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,11 +25,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::engine::clock;
+use crate::engine::config::Config;
 use crate::engine::module::{Cost, Module};
+use crate::modules::CfgHandle;
 
 /// 每次 fetch 最多扫这么久（模块默认硬超时 800ms，留足余量）
 const CHUNK: Duration = Duration::from_millis(300);
@@ -82,10 +84,122 @@ enum Job {
     Resume(PathBuf, usize),
 }
 
-struct Search {
+struct Inner {
     state: Mutex<State>,
     /// 建完后让调度器降频
     done: AtomicBool,
+    cfg: CfgHandle,
+}
+
+struct Search {
+    inner: Arc<Mutex<Inner>>,
+}
+
+/// 全局句柄：host 命令（索引状态 / 重建）能拿到模块实例；`module()` 装配时写入。
+fn global_slot() -> &'static OnceLock<Arc<Mutex<Inner>>> {
+    static G: OnceLock<Arc<Mutex<Inner>>> = OnceLock::new();
+    &G
+}
+
+fn global() -> Arc<Mutex<Inner>> {
+    global_slot()
+        .get_or_init(|| {
+            Arc::new(Mutex::new(Inner {
+                state: Mutex::new(State::new()),
+                done: AtomicBool::new(false),
+                cfg: Arc::new(Mutex::new(Config::default())),
+            }))
+        })
+        .clone()
+}
+
+/// 索引范围 / 结果上限（来自全局配置；配置还没注册时按全开 + 20 条兜底）
+pub(crate) struct ScopeInfo {
+    pub apps: bool,
+    pub files: bool,
+    pub stash: bool,
+    pub ocr: bool,
+    pub max_results: usize,
+}
+
+pub(crate) fn read_scope() -> ScopeInfo {
+    match crate::host::config_snapshot() {
+        Some(c) => {
+            let on = |key: &str| {
+                c.search.scope.is_empty()
+                    || c.search
+                        .scope
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(key))
+            };
+            ScopeInfo {
+                apps: on("apps"),
+                files: on("files"),
+                stash: on("stash"),
+                ocr: on("ocr"),
+                max_results: c.search.max_results.clamp(5, 50) as usize,
+            }
+        }
+        None => ScopeInfo {
+            apps: true,
+            files: true,
+            stash: true,
+            ocr: true,
+            max_results: 20,
+        },
+    }
+}
+
+/// 展开串里的 `%VAR%` 环境变量；变量取不到就原样保留。
+pub(crate) fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) => {
+                let var = &after[..j];
+                match std::env::var(var) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => {
+                        out.push('%');
+                        out.push_str(var);
+                        out.push('%');
+                    }
+                }
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push('%');
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 配置里要求排除的目录（已展开环境变量、去空白）。
+pub(crate) fn excludes() -> Vec<String> {
+    crate::host::config_snapshot()
+        .map(|c| {
+            c.search
+                .exclude_dirs
+                .iter()
+                .map(|s| expand_env(s.trim()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 路径是否命中排除目录（大小写不敏感的前缀匹配；目录分隔符不参与比较）。
+pub(crate) fn path_excluded(full: &str, excludes: &[String]) -> bool {
+    let low = full.to_ascii_lowercase();
+    excludes.iter().any(|e| {
+        let e = e.trim_end_matches(['/', '\\']);
+        !e.is_empty() && low.starts_with(&e.to_ascii_lowercase())
+    })
 }
 
 /// 索引完成时落盘的元数据（下次启动直接复用）
@@ -382,7 +496,8 @@ impl State {
             };
             if ft.is_dir() {
                 let full_s = full.display().to_string();
-                if skip_dir(&name, &full_s) {
+                let excludes = excludes();
+                if skip_dir(&name, &full_s) || path_excluded(&full_s, &excludes) {
                     self.skipped += 1;
                 } else {
                     self.queue.push_back(Job::Dir(full));
@@ -429,29 +544,7 @@ impl State {
     }
 }
 
-impl Module for Search {
-    fn id(&self) -> &'static str {
-        "search"
-    }
-    fn title(&self) -> &'static str {
-        "本地搜索"
-    }
-    fn interval(&self) -> Duration {
-        // 边建边报：500ms 一次；扫完以后降到 60s（只是读内存，不需要高频）
-        if self.done.load(Ordering::Relaxed) {
-            Duration::from_secs(60)
-        } else {
-            Duration::from_millis(500)
-        }
-    }
-    fn cost(&self) -> Cost {
-        Cost::THREAD
-    }
-    fn budget(&self) -> Duration {
-        // 单次只扫 300ms，给 900ms 足够（留 IO 抖动余量）
-        Duration::from_millis(900)
-    }
-
+impl Inner {
     fn fetch(&self) -> Result<Value, String> {
         let mut st = self
             .state
@@ -507,6 +600,7 @@ impl Module for Search {
 
         Ok(json!({
             "building": !st.finished,
+            "state": if st.finished { "ready" } else { "building" },
             "total": total,
             "dirs": st.dirs,
             "queued": st.queue.len(),
@@ -526,11 +620,80 @@ impl Module for Search {
     }
 }
 
-pub fn module() -> Box<dyn Module> {
-    Box::new(Search {
+impl Module for Search {
+    fn id(&self) -> &'static str {
+        "search"
+    }
+    fn title(&self) -> &'static str {
+        "本地搜索"
+    }
+    fn interval(&self) -> Duration {
+        // 边建边报：500ms 一次；扫完以后降到 60s（只是读内存，不需要高频）
+        let done = self
+            .inner
+            .lock()
+            .map(|g| g.done.load(Ordering::Relaxed))
+            .unwrap_or(false);
+        if done {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_millis(500)
+        }
+    }
+    fn cost(&self) -> Cost {
+        Cost::THREAD
+    }
+    fn budget(&self) -> Duration {
+        // 单次只扫 300ms，给 900ms 足够（留 IO 抖动余量）
+        Duration::from_millis(900)
+    }
+
+    fn fetch(&self) -> Result<Value, String> {
+        self.inner
+            .lock()
+            .map_err(|_| "索引状态锁坏了".to_string())?
+            .fetch()
+    }
+}
+
+pub fn module(cfg: CfgHandle) -> Box<dyn Module> {
+    let inner = Arc::new(Mutex::new(Inner {
         state: Mutex::new(State::new()),
         done: AtomicBool::new(false),
-    })
+        cfg,
+    }));
+    let _ = global_slot().set(inner.clone());
+    Box::new(Search { inner })
+}
+
+/// 索引状态快照（host 命令 `search_index_status` 调用）：复用模块自己的 snapshot 逻辑。
+pub fn index_status() -> Value {
+    let g = global().clone();
+    match g.lock().map_err(|_| "索引状态锁坏了".to_string()).and_then(|i| i.fetch()) {
+        Ok(v) => v,
+        Err(e) => json!({
+            "state": "error",
+            "building": false,
+            "total": 0,
+            "error": e,
+        }),
+    }
+}
+
+/// 清空索引目录与 meta，重新全量建索引（host 命令 `search_rebuild` 调用）。
+pub fn rebuild_index() -> Result<String, String> {
+    let g = global().clone();
+    let dir = index_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let mut guard = g.lock().map_err(|_| "索引状态锁坏了".to_string())?;
+    let cfg = guard.cfg.clone();
+    *guard = Inner {
+        state: Mutex::new(State::new_in(dir, roots())),
+        done: AtomicBool::new(false),
+        cfg,
+    };
+    Ok("索引已清空并重新开始建".to_string())
 }
 
 // ── 可激活搜索小窗要用的东西 ────────────────────────────────────────────────
@@ -787,8 +950,11 @@ mod tests {
         st.started_ms = now_ms() - INDEX_TTL_MS - 1_000;
         assert!(st.expired(now_ms()));
         let search = Search {
-            state: Mutex::new(st),
-            done: AtomicBool::new(true),
+            inner: Arc::new(Mutex::new(Inner {
+                state: Mutex::new(st),
+                done: AtomicBool::new(true),
+                cfg: Arc::new(Mutex::new(Config::default())),
+            })),
         };
         let v = search.fetch().expect("fetch 应成功");
         let since = v["since"].as_i64().unwrap_or(0);

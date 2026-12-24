@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{Emitter, Manager, State};
 
-use crate::engine::config::normalize_edge;
 use crate::host::{log_emit_err, log_line, AtollState, MODULE_AGENTS, SnapshotBundle};
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -55,35 +54,19 @@ pub async fn save_config(
     state: State<'_, AtollState>,
     mut next: crate::engine::config::Config,
 ) -> Result<(), String> {
-    // 配置值边界兜底（前端坏了也不会写出离谱的配置）
-    next.window.edge = normalize_edge(&next.window.edge);
-    next.window.anchor = if next.window.anchor.is_finite() {
-        next.window.anchor.clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    next.appearance.font_size = next.appearance.font_size.clamp(11.0, 18.0);
-    next.appearance.scale = next.appearance.scale.clamp(0.8, 1.3);
-    next.appearance.radius = match next.appearance.radius.as_str() {
-        "square" => "square".into(),
-        _ => "round".into(),
-    };
-    next.ui.hover_close_ms = next.ui.hover_close_ms.clamp(200, 10_000);
-    next.ui.hover_expand_ms = next.ui.hover_expand_ms.clamp(0, 1000);
-    next.ui.hover_switch_ms = next.ui.hover_switch_ms.clamp(0, 600);
-    next.ui.lang = match next.ui.lang.as_str() {
-        "en" | "system" => next.ui.lang.clone(),
-        _ => "zh".into(),
-    };
-
     let cfg_handle = state.cfg.clone();
     let registry = state.registry.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let (hotkeys_changed, layout_changed) = {
             let mut cfg = cfg_handle.lock().map_err(|_| "配置锁坏了".to_string())?;
-            let hk = cfg.clip.hotkey != next.clip.hotkey
-                || cfg.search.hotkey != next.search.hotkey
-                || cfg.stash.hotkey != next.stash.hotkey;
+
+            // 统一热键表六项：截图 / 搜索窗 / 中转站 / 显隐岛 / 暂停恢复 / 打开设置
+            let hk = cfg.hotkeys.clip != next.hotkeys.clip
+                || cfg.hotkeys.search != next.hotkeys.search
+                || cfg.hotkeys.stash != next.hotkeys.stash
+                || cfg.hotkeys.toggle_island != next.hotkeys.toggle_island
+                || cfg.hotkeys.toggle_pause != next.hotkeys.toggle_pause
+                || cfg.hotkeys.open_prefs != next.hotkeys.open_prefs;
             let auto = cfg.ui.autostart != next.ui.autostart;
             let layout = cfg.window.edge != next.window.edge
                 || (cfg.window.anchor - next.window.anchor).abs() > 1e-6
@@ -104,6 +87,8 @@ pub async fn save_config(
 
             // 还原前端脱敏占位符，防止保存其他字段时把内存里的真实密钥覆盖掉
             next.restore_masked_secrets(&cfg);
+            // 归一化：字段范围 / 枚举 / 开关 / 热键表一起收敛（合并原先散落的逐项清理）
+            next.normalize();
 
             // 先落盘成功再改内存：落盘失败时内存配置与磁盘保持一致
             next.save()?;
@@ -191,7 +176,10 @@ pub fn refresh_module(state: State<'_, AtollState>, id: String) -> Result<(), St
 
 #[tauri::command]
 pub fn dbg_log(msg: String) {
-    if crate::host::debug_enabled() {
+    let level_debug = crate::host::config_snapshot()
+        .map(|c| c.log_level == "debug")
+        .unwrap_or(false);
+    if crate::host::debug_enabled() || level_debug {
         log_line(&format!("[ui] {msg}"));
     }
 }

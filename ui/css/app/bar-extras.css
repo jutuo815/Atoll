@@ -32,3 +32,31 @@
   color: var(--t3);
 }
 
+/* ── 暂停 / 勿扰指示：长条上的轻量 pill，恢复后隐藏 ─────────── */
+.pause-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  font-size: var(--fs-2xs, 11px);
+  line-height: 1.6;
+  color: var(--st-wait);
+  border: 1px solid color-mix(in srgb, var(--st-wait) 35%, transparent);
+  border-radius: var(--r-ctrl, 999px);
+  background: color-mix(in srgb, var(--st-wait) 10%, transparent);
+  white-space: nowrap;
+}
+
+.pause-pill::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--st-wait);
+}
+
+.pause-pill[hidden] {
+  display: none;
+}
+

@@ -411,7 +411,7 @@ pub fn show_atoll(window: tauri::WebviewWindow, state: State<'_, AtollState>) ->
         && state
             .cfg
             .lock()
-            .map(|c| c.ui.fullscreen_avoid)
+            .map(|c| c.ui.fullscreen_avoid.blocks_hover())
             .unwrap_or(true)
     {
         return Ok(());
@@ -590,27 +590,31 @@ pub fn spawn_fullscreen_watcher(app: tauri::AppHandle, cfg: crate::modules::CfgH
         .spawn(move || {
             let mut hidden_by_us = false;
             let mut last_fs = false;
-            let mut last_avoid = true;
+            let mut last_avoid = crate::engine::config::FullscreenMode::Hide;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(700));
                 let avoid = cfg
                     .lock()
                     .map(|c| c.ui.fullscreen_avoid)
-                    .unwrap_or(true);
+                    .unwrap_or(crate::engine::config::FullscreenMode::Hide);
                 let fs = detect_fullscreen();
-                set_fullscreen(fs);
+                let dropped = fs && avoid.enabled();
+                // 只有 hide 档才停用悬停 / 托盘唤出；off 档连信号都不发
+                set_fullscreen(fs && avoid.blocks_hover());
 
                 if fs != last_fs || avoid != last_avoid {
                     last_fs = fs;
                     last_avoid = avoid;
-                    log_emit_err(
-                        "fullscreen",
-                        app.emit(
-                            "atoll://fullscreen",
-                            serde_json::json!({ "on": fs, "avoided": fs && avoid }),
-                        ),
-                    );
-                    if fs && avoid {
+                    if avoid.enabled() {
+                        log_emit_err(
+                            "fullscreen",
+                            app.emit(
+                                "atoll://fullscreen",
+                                serde_json::json!({ "on": fs, "avoided": fs && avoid.blocks_hover() }),
+                            ),
+                        );
+                    }
+                    if fs && avoid.blocks_hover() {
                         log_line("[fullscreen] 检测到全屏应用/游戏 → 自动隐藏岛、停用边缘悬停");
                     } else if !fs {
                         log_line("[fullscreen] 已退出全屏 → 恢复岛");
@@ -620,7 +624,7 @@ pub fn spawn_fullscreen_watcher(app: tauri::AppHandle, cfg: crate::modules::CfgH
                 let Some(win) = app.get_webview_window("atoll") else {
                     continue;
                 };
-                if fs && avoid {
+                if dropped && avoid.blocks_hover() {
                     if !hidden_by_us && win.is_visible().unwrap_or(false) {
                         if let Err(e) = win.hide() {
                             log_line(&format!("[fullscreen] 隐藏岛失败：{e}"));

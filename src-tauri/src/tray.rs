@@ -5,11 +5,11 @@
 // 方块底会糊成一坨）。包给了白环和深环两套：任务栏是深色就上白环，
 // 浅色任务栏上深环；启动时挑一份，运行中系统深浅色切换也会实时换。
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Listener, Manager};
 
 use crate::engine::resample::resize_rgba;
 
@@ -100,11 +100,36 @@ pub fn refresh_icon(app: &AppHandle) -> bool {
     }
 }
 
+/// 暂停 / 恢复菜单项句柄：文案随暂停状态刷新（热键 / 托盘 / cfg-changed 都会走 refresh_pause_item）。
+static PAUSE_ITEM: OnceLock<MenuItem<tauri::Wry>> = OnceLock::new();
+
+fn pause_label(paused: bool) -> &'static str {
+    if paused {
+        "恢复 Island"
+    } else {
+        "暂停 Island"
+    }
+}
+
+/// 按当前暂停状态刷新暂停菜单项文案（未绑定句柄时静默忽略）。
+pub fn refresh_pause_item(_app: &AppHandle) {
+    let Some(item) = PAUSE_ITEM.get() else {
+        return;
+    };
+    if let Err(e) = item.set_text(pause_label(crate::host::paused_now())) {
+        crate::log_line(&format!("[tray] 刷新暂停菜单项失败：{e}"));
+    }
+}
+
 fn toggle_window(app: &AppHandle) {
     let Some(win) = app.get_webview_window("atoll") else {
         return;
     };
-    if crate::is_fullscreen_now() && crate::config_snapshot().map(|c| c.ui.fullscreen_avoid).unwrap_or(true) {
+    if crate::is_fullscreen_now()
+        && crate::config_snapshot()
+            .map(|c| c.ui.fullscreen_avoid.blocks_hover())
+            .unwrap_or(true)
+    {
         // 全屏应用 / 游戏里不打扰：托盘点了也不抢焦点
         crate::log_line("[tray] 全屏避让中，忽略显示/隐藏");
         return;
@@ -131,11 +156,17 @@ fn toggle_window(app: &AppHandle) {
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItemBuilder::with_id("toggle", "显示 / 隐藏").build(app)?;
+    let pause = MenuItemBuilder::with_id("pause", pause_label(crate::host::paused_now())).build(app)?;
+    let _ = PAUSE_ITEM.set(pause.clone());
     let prefs = MenuItemBuilder::with_id("prefs", "设置…").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "退出").build(app)?;
     let menu = MenuBuilder::new(app)
-        .items(&[&toggle, &prefs, &quit])
+        .items(&[&toggle, &pause, &prefs, &quit])
         .build()?;
+
+    // 配置变更（含热键暂停 / 导入重置）后同步刷新暂停菜单项文案
+    let app_listen = app.clone();
+    app.listen("atoll://cfg-changed", move |_| refresh_pause_item(&app_listen));
 
     TrayIconBuilder::with_id("atoll-tray")
         .icon(tray_image(if taskbar_is_dark() {
@@ -150,6 +181,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => crate::request_shutdown(app),
             "toggle" => toggle_window(app),
+            "pause" => match crate::host::set_paused(!crate::host::paused_now()) {
+                Ok(_) => refresh_pause_item(app),
+                Err(e) => crate::log_line(&format!("[tray] 切换暂停失败：{e}")),
+            },
             "prefs" => {
                 // 设置是独立窗口（可激活、能打字），不再往面板里跳页
                 if let Err(e) = crate::open_prefs(app) {

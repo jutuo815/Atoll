@@ -1151,8 +1151,13 @@ mod tests {
         end_session("TestInferApp", "sess-infer");
     }
 
+    /// 三个改写全局 store 路径的测试共用一把锁：否则 cargo test 并行时会互相覆盖路径，
+    /// 导致 flush_now 后 path.exists() 偶发失败（基线已存在的 flaky）。
+    static STORE_PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn persisted_sessions_history_round_trip() {
+        let _guard = STORE_PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("atoll-agent-store-rt-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1472,6 +1477,7 @@ mod tests {
 
     #[test]
     fn throttled_upsert_persists_only_on_flush() {
+        let _guard = STORE_PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("atoll-agent-store-throttle-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1515,6 +1521,7 @@ mod tests {
 
     #[test]
     fn failed_persist_keeps_dirty_flag() {
+        let _guard = STORE_PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("atoll-agent-store-fail-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

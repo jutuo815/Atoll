@@ -1,4 +1,4 @@
-/* Atoll 中转站浮层（ui/stash.html，Alt+V 叫出）
+/* Atoll 中转站浮层（ui/stash.html，中转站热键叫出；热键见 cfg.hotkeys.stash）
  *
  * 左边是剪贴板历史（前 9 条带数字标），右边是当前条目的预览。
  * 留空时按 1–9 直接取对应条目；打字是搜索；回车复制当前选中并关闭；Esc 关。

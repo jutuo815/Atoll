@@ -86,7 +86,7 @@ impl Module for Clipboard {
     }
 
     fn fetch(&self) -> Result<Value, String> {
-        let (auto_capture, max_items, max_days, blacklist, hotkey) = {
+        let (auto_capture, max_items, max_days, blacklist, hotkey, capture_types, max_text_mb, max_image_mb, max_storage_gb) = {
             let c = self
                 .cfg
                 .lock()
@@ -97,8 +97,22 @@ impl Module for Clipboard {
                 c.stash.max_days.max(1),
                 c.stash.blacklist.clone(),
                 c.stash.hotkey.clone(),
+                c.stash.capture_types.clone(),
+                c.stash.max_text_mb,
+                c.stash.max_image_mb,
+                c.stash.max_storage_gb,
             )
         };
+
+        let type_on = |kind: &str| {
+            capture_types.is_empty()
+                || capture_types
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(kind))
+        };
+        let text_limit = (max_text_mb.max(1) as u64) * 1024 * 1024;
+        let image_limit = (max_image_mb.max(1) as u64) * 1024 * 1024;
+        let storage_limit = (max_storage_gb.max(1) as u64) * 1024 * 1024 * 1024;
 
         let mut st = self
             .state
@@ -113,7 +127,17 @@ impl Module for Clipboard {
                 match sys::sniff(seq) {
                     Sniff::Item(cap) => {
                         st.last_seq = seq;
-                        if auto_capture && !source_blacklisted(&cap.source, &blacklist) {
+                        // 按配置的收录类型 / 单条大小上限过滤；没勾选的类型直接不收录
+                        let kind_key = match cap.kind {
+                            "files" => "file",
+                            other => other,
+                        };
+                        let size_ok = match cap.kind {
+                            "text" => cap.text.as_deref().map(|t| t.len() as u64 <= text_limit).unwrap_or(false),
+                            "image" => cap.dib.as_deref().map(|d| d.len() as u64 <= image_limit).unwrap_or(false),
+                            _ => true,
+                        };
+                        if auto_capture && !source_blacklisted(&cap.source, &blacklist) && type_on(kind_key) && size_ok {
                             // 文件条目：复制在全局锁外完成（见 stash::insert_into），锁内只做登记与清理
                             let res = if cap.kind == "files" {
                                 stash::insert_into(&cap.files, &cap.source).and_then(|_| {
@@ -130,6 +154,8 @@ impl Module for Clipboard {
                             if let Err(e) = res {
                                 crate::log_line(&format!("[clipboard] 收录失败：{e}"));
                             }
+                            // 收录后按总存储上限清理（钉住的不动）
+                            stash::enforce_storage_quota(storage_limit);
                         }
                     }
                     Sniff::Skip => st.last_seq = seq,

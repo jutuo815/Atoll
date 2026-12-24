@@ -9,14 +9,74 @@
   background: transparent;
 }
 
+.pw-rail {
+  flex: 0 0 176px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px 6px 14px 10px;
+  box-sizing: border-box;
+}
+
+.pw-search {
+  flex: none;
+  padding: 2px 4px 10px;
+}
+
+.pw-search .set-in {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .pw-nav {
-  flex: 0 0 150px;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 4px 6px 14px 10px;
+  padding: 0 0 14px;
   overflow-y: auto;
   scrollbar-width: none;
+}
+
+.pw-nav-groups {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.pw-nav-group-title {
+  font-size: var(--fs-xs);
+  color: var(--t3);
+  padding: 6px 10px 4px;
+  letter-spacing: 0.02em;
+}
+
+.pw-nav-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px;
+  cursor: pointer;
+  color: var(--t3);
+}
+
+.pw-ver {
+  font-size: var(--fs-xs);
+}
+
+.pw-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--t3);
+}
+
+.pw-dot.on {
+  background: var(--st-run);
 }
 
 .pw-nav::-webkit-scrollbar {
@@ -385,4 +445,72 @@
 .pw-about span {
   color: var(--t3);
   font-size: var(--fs-sm);
+}
+
+/* ── 搜索过滤 / 命中高亮 ─────────────────────────────────────── */
+.hidden-row {
+  display: none !important;
+}
+
+.set-hit {
+  background: color-mix(in srgb, var(--active-pill) 45%, transparent);
+  border-radius: var(--r-row);
+}
+
+.set-empty-state {
+  padding: 24px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.set-empty-title {
+  font-weight: 600;
+}
+
+/* ── 危险按钮 ───────────────────────────────────────────────── */
+.chip.danger {
+  color: var(--st-err);
+}
+
+.chip.danger:hover {
+  background: color-mix(in srgb, var(--st-err) 12%, transparent);
+}
+
+/* ── 热键行 ─────────────────────────────────────────────────── */
+.hk-row {
+  gap: 8px;
+}
+
+.hk-key {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  padding: 2px 6px;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-ctrl);
+}
+
+.hk-key.recording {
+  outline: 1px solid var(--active-pill);
+}
+
+/* ── 日志预览 ────────────────────────────────────────────────── */
+.set-log {
+  max-height: 180px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+
+/* ── 页底默认值 / 折叠区 ─────────────────────────────────────── */
+.pw-page-defaults {
+  padding: 12px 4px 0;
+}
+
+details.set-card summary {
+  cursor: pointer;
+  list-style: none;
 }

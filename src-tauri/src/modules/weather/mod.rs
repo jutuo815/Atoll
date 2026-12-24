@@ -536,7 +536,17 @@ impl Module for Weather {
     }
     fn interval(&self) -> Duration {
         match fault() {
-            Fault::None => Duration::from_secs(15 * 60),
+            Fault::None => {
+                // 刷新节奏参考配置的 refresh_min（分钟）；取不到或越界时按 60 分钟兜底
+                let mins = self
+                    .cfg
+                    .lock()
+                    .ok()
+                    .map(|c| c.weather.refresh_min)
+                    .filter(|&m| (5..=1440).contains(&m))
+                    .unwrap_or(60);
+                Duration::from_secs(mins as u64 * 60)
+            }
             _ => Duration::from_secs(4),
         }
     }
@@ -578,7 +588,7 @@ impl Module for Weather {
                 ));
             } else {
                 match fetch_qweather(&wx) {
-                    Ok(v) => return Ok(v),
+                    Ok(v) => return Ok(attach_prefs(v, &wx)),
                     Err(e) => {
                         crate::log_line(&format!("[weather] 和风天气不可用，回退 Open-Meteo：{e}"));
                         fallback_reason = Some(e);
@@ -594,8 +604,16 @@ impl Module for Weather {
                 "Open-Meteo 兜底（和风：{reason}）· 预警按气温/降水/风速推算"
             ));
         }
-        Ok(v)
+        Ok(attach_prefs(v, &wx))
     }
+}
+
+/// 把天气模块自身的偏好（单位 / 预警提醒 / 刷新间隔）并进快照，供前端与提醒逻辑使用。
+fn attach_prefs(mut v: Value, wx: &WxCfg) -> Value {
+    v["unit"] = json!(wx.unit);
+    v["alert_notify"] = json!(wx.alert_notify);
+    v["refresh_min"] = json!(wx.refresh_min);
+    v
 }
 
 pub fn module(cfg: CfgHandle) -> Box<dyn Module> {

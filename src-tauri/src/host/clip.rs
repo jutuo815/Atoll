@@ -113,7 +113,16 @@ pub fn clip_open_shot(name: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn clip_open_dir() -> Result<String, String> {
-    crate::modules::clip::open_dir()
+    // 优先打开配置的截图目录；未配置时回退模块默认 shots 目录
+    let custom = crate::host::config_snapshot()
+        .map(|c| c.clip.save_dir.trim().to_string())
+        .unwrap_or_default();
+    if custom.is_empty() {
+        return crate::modules::clip::open_dir();
+    }
+    let dir = std::path::PathBuf::from(custom);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
+    crate::modules::clip::open_path(&dir)
 }
 
 #[tauri::command]

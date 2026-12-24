@@ -66,21 +66,56 @@
     } catch (_) {}
   }
 
-  /** 检测状态跃迁并触发提示音（非全屏 + 开启提示音） */
+  /* Agent 通知配置：事件勾选 / 静默时段 / 暂停（cfg 实时读取） */
+  const acfg = () => ((I.cfg && I.cfg.get && I.cfg.get().agents) || {});
+  const toMin = (s) => {
+    const [h, m] = String(s || "00:00").split(":").map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+
+  /** 本地时间是否落在静默时段 [start, end)，支持跨午夜（22:00–08:00） */
+  function inQuietHours() {
+    const a = acfg();
+    if (!a.quiet_hours) return false;
+    const s = toMin(a.quiet_start);
+    const e = toMin(a.quiet_end);
+    if (s === e) return false;
+    const now = new Date();
+    const cur = now.getHours() * 60 + now.getMinutes();
+    return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+  }
+
+  /** 状态跃迁 → 通知事件类型（waiting/needs_action→wait，err/failed→error，low_quota→low_quota，run→空→done） */
+  function eventKind(cur, prev, r) {
+    if (r.needs_action || cur === "waiting" || cur === "wait") return "wait";
+    if (cur === "err" || cur === "failed" || cur === "error") return "error";
+    if (cur === "low_quota") return "low_quota";
+    if (prev === "run" && cur === "") return "done";
+    return "";
+  }
+
+  /** 检测状态跃迁并触发提示音（暂停 / 全屏 / 静默时段 / 未勾选事件均不提示；sound_min_secs 维持现状） */
   function checkTransitions(data) {
     const prefs = (data && data.prefs) || {};
+    const a = acfg();
+    const ui = (I.cfg && I.cfg.get && I.cfg.get().ui) || {};
     const rows = rowsOf(data);
-    const canSound = !!prefs.sound_notify && !prefs.fullscreen;
-    const minMs = Math.max(5, Number(prefs.sound_min_secs || 30)) * 1000;
+    const enabled = Array.isArray(a.notify_events) ? a.notify_events : [];
+    const canSound =
+      !!a.sound_notify && !ui.paused && !prefs.fullscreen && !inQuietHours();
+    const minMs = Math.max(5, Number(a.sound_min_secs || prefs.sound_min_secs || 30)) * 1000;
     for (const r of rows) {
       const cur = r.needs_action ? "wait" : r.state || "";
       const prev = prevStateByApp.get(r.app);
       if (prev !== undefined && prev !== cur && canSound) {
-        if (cur === "wait") {
+        const kind = eventKind(cur, prev, r);
+        if (kind === "wait" && enabled.includes("wait")) {
           playChime("wait");
-        } else if (cur === "err") {
+        } else if (kind === "error" && enabled.includes("error")) {
           playChime("err");
-        } else if (prev === "run" && cur === "" && (r.elapsed_ms || 0) >= minMs) {
+        } else if (kind === "low_quota" && enabled.includes("low_quota")) {
+          playChime("err");
+        } else if (kind === "done" && enabled.includes("done") && (r.elapsed_ms || 0) >= minMs) {
           playChime("done");
         }
       }

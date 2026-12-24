@@ -38,11 +38,11 @@ pub type CfgHandle = Arc<Mutex<Config>>;
 
 pub fn build(cfg: CfgHandle) -> Vec<Arc<dyn Module>> {
     let mut list: Vec<Arc<dyn Module>> = vec![
-        Arc::from(calendar::module()),
+        Arc::from(calendar::module(cfg.clone())),
         Arc::from(agents::module(cfg.clone())),
         Arc::from(quota::module(cfg.clone())),
         Arc::from(weather::module(cfg.clone())),
-        Arc::from(search::module()),
+        Arc::from(search::module(cfg.clone())),
         Arc::from(clipboard::module(cfg.clone())),
         Arc::from(clip::module(cfg.clone())),
     ];

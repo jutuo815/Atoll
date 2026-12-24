@@ -103,10 +103,15 @@
     render: ({ data }) => {
       const d = data || {};
       const shots = d.shots || [];
-      const hot = d.hotkey || "Alt+Shift+S";
+      const cfg = (I.cfg && I.cfg.get && I.cfg.get()) || {};
+      const hot =
+        d.hotkey ||
+        (cfg.hotkeys && cfg.hotkeys.clip) ||
+        (cfg.clip && cfg.clip.hotkey) ||
+        "";
 
-      const btn = `<button class="sh-new" data-shot-new title="框选一块区域（${I.esc(hot)}）">
-        <b>截一张</b><span>${I.esc(hot)}</span></button>`;
+      const btn = `<button class="sh-new" data-shot-new title="${hot ? `框选一块区域（${I.esc(hot)}）` : "框选一块区域"}">
+        <b>截一张</b>${hot ? `<span>${I.esc(hot)}</span>` : ""}</button>`;
       const dirBtn = `<button class="sh-dir" data-shot-dir title="打开截图保存目录">打开目录</button>`;
 
       if (!shots.length) {
@@ -198,7 +203,9 @@
           t.disabled = true;
           try {
             const msg = await I.invoke("clip_to_stash", { name: t.dataset.shotStash });
-            toast(`${msg} · 按 Alt+V 查看`);
+            const cfg = (I.cfg && I.cfg.get && I.cfg.get()) || {};
+            const stashHot = (cfg.hotkeys && cfg.hotkeys.stash) || (cfg.stash && cfg.stash.hotkey) || "";
+            toast(stashHot ? `${msg} · 按 ${stashHot} 查看` : msg);
             I.store.refresh("clipboard");
           } catch (e) {
             toast(`没存进去：${e}`);

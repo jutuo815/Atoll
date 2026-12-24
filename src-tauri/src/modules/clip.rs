@@ -65,7 +65,18 @@ impl Module for Clip {
                 ),
                 _ => ("未配置".to_string(), String::new(), false),
             };
-            (c.clip.hotkey.clone(), c.clip.to.clone(), ch, model, ok)
+            (
+                c.clip.hotkey.clone(),
+                c.clip.to.clone(),
+                ch,
+                model,
+                ok,
+                c.clip.save_dir.clone(),
+                c.clip.format.clone(),
+                c.clip.auto_save,
+                c.clip.keep_count,
+                c.clip.ocr_lang.clone(),
+            )
         };
         // 每张截图带一句 OCR 文字（后台识别完才有）：面板上能看到「图里认出了什么」
         let ocr_map: std::collections::HashMap<String, String> =
@@ -84,6 +95,11 @@ impl Module for Clip {
             "channel": hotkey.2,
             "model": hotkey.3,
             "can_translate": hotkey.4,
+            "save_dir": hotkey.5,
+            "format": hotkey.6,
+            "auto_save": hotkey.7,
+            "keep_count": hotkey.8,
+            "ocr_lang": hotkey.9,
             "shots": shots.iter().map(|s| json!({
                 "name": s.name,
                 "w": s.w,

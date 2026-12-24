@@ -186,60 +186,74 @@ pub(crate) fn query_all(dir: &Path, needle: &str, limit: usize, apps_ttl_secs: u
     if q.is_empty() {
         return Vec::new();
     }
+    let scope = super::read_scope();
+    // 配置上限：host 传入的 limit 为 None 或更大时用配置上限；两者都不在文件/应用范围就直接返回空
+    let limit = limit.min(scope.max_results);
     let mut out: Vec<Value> = Vec::new();
-    // 应用排最前：搜「chrome」「wx」时快捷方式最可能是要打开的东西
-    let apps = query_apps(dir, &q, 6.min(limit), apps_ttl_secs);
-    out.extend(apps);
 
-    let files = query_in(dir, needle, limit);
-    out.extend(files);
+    if scope.apps {
+        // 应用排最前：搜「chrome」「wx」时快捷方式最可能是要打开的东西
+        let apps = query_apps(dir, &q, 6.min(limit), apps_ttl_secs);
+        out.extend(apps);
+    }
 
-    // 剪贴板中转站历史（文字 / 文件名 / 图片 OCR 文字）
-    if let Ok(entries) = stash::with_store(|store| {
-        let kind_label = |k: &str| match k {
-            "text" => "文本",
-            "image" => "图片",
-            "files" => "文件",
-            _ => "内容",
-        };
-        let mut entries: Vec<Value> = Vec::new();
-        for it in store.find(&q, 8) {
-            let id = it["id"].as_i64().unwrap_or(0);
-            if id == 0 {
-                continue;
-            }
-            let kind = it["kind"].as_str().unwrap_or("");
-            let source = it["source"].as_str().unwrap_or("");
-            let dir_s = if source.is_empty() {
-                format!("剪贴板中转站 · {}", kind_label(kind))
-            } else {
-                format!("剪贴板中转站 · {} · 来自 {}", kind_label(kind), source)
+    if scope.files {
+        let files = query_in(dir, needle, limit);
+        out.extend(files);
+    }
+
+    if scope.stash || scope.ocr {
+        // 剪贴板中转站历史（文字 / 文件名 / 图片 OCR 文字）
+        if let Ok(entries) = stash::with_store(|store| {
+            let kind_label = |k: &str| match k {
+                "text" => "文本",
+                "image" => "图片",
+                "files" => "文件",
+                _ => "内容",
             };
-            entries.push(json!({
-                "name": it["preview"],
-                "path": format!("atoll-clip://{id}"),
-                "dir": dir_s,
-                "size": 0,
-                "mtime": it["at"],
-                "kind": "clip",
-                "clip_id": id,
-            }));
+            let mut entries: Vec<Value> = Vec::new();
+            if scope.stash {
+                for it in store.find(&q, 8) {
+                    let id = it["id"].as_i64().unwrap_or(0);
+                    if id == 0 {
+                        continue;
+                    }
+                    let kind = it["kind"].as_str().unwrap_or("");
+                    let source = it["source"].as_str().unwrap_or("");
+                    let dir_s = if source.is_empty() {
+                        format!("剪贴板中转站 · {}", kind_label(kind))
+                    } else {
+                        format!("剪贴板中转站 · {} · 来自 {}", kind_label(kind), source)
+                    };
+                    entries.push(json!({
+                        "name": it["preview"],
+                        "path": format!("atoll-clip://{id}"),
+                        "dir": dir_s,
+                        "size": 0,
+                        "mtime": it["at"],
+                        "kind": "clip",
+                        "clip_id": id,
+                    }));
+                }
+            }
+            if scope.ocr {
+                // 截图里 OCR 认出来的文字
+                for sh in store.shot_ocr_find(&q, 6) {
+                    let name = sh["name"].as_str().unwrap_or("");
+                    entries.push(json!({
+                        "name": format!("截图文字：{}", sh["text"].as_str().unwrap_or("")),
+                        "path": format!("atoll-shot://{name}"),
+                        "dir": "截图 · OCR 识别出的文字",
+                        "size": 0,
+                        "mtime": sh["at"],
+                        "kind": "shot",
+                    }));
+                }
+            }
+            Ok(entries)
+        }) {
+            out.extend(entries);
         }
-        // 截图里 OCR 认出来的文字
-        for sh in store.shot_ocr_find(&q, 6) {
-            let name = sh["name"].as_str().unwrap_or("");
-            entries.push(json!({
-                "name": format!("截图文字：{}", sh["text"].as_str().unwrap_or("")),
-                "path": format!("atoll-shot://{name}"),
-                "dir": "截图 · OCR 识别出的文字",
-                "size": 0,
-                "mtime": sh["at"],
-                "kind": "shot",
-            }));
-        }
-        Ok(entries)
-    }) {
-        out.extend(entries);
     }
     out.truncate(limit);
     out
@@ -294,8 +308,21 @@ fn has_illegal_path_char(path: &str) -> bool {
     path.chars().any(|c| c == '"' || c.is_ascii_control())
 }
 
-/// 用系统默认程序打开一个文件 / 在资源管理器里定位它
+/// 用系统默认程序打开一个文件 / 在资源管理器里定位它（仅测试用便捷包装）
+#[cfg(test)]
 pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
+    hit_with_action(path, reveal, None)
+}
+
+/// 带「应用打开方式」的命中：
+/// - action = "focus"：先尝试把同名应用已在运行的窗口提到前台，没在跑再正常启动；
+/// - action = "new"：显式要求启动新实例，直接 ShellExecute 打开快捷方式/程序；
+/// - 其它（含 None）：沿用原有安全策略（可执行/脚本类只在资源管理器里定位）。
+pub(crate) fn hit_with_action(
+    path: &str,
+    reveal: bool,
+    app_action: Option<&str>,
+) -> Result<String, String> {
     // 搜索结果里的中转站条目 / 截图条目：不是文件系统路径
     if let Some(rest) = path.strip_prefix("atoll-clip://") {
         let id = rest.parse::<i64>().map_err(|_| "条目编号不对".to_string())?;
@@ -320,8 +347,28 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
         if !p.exists() {
             return Err("这个文件已经不在了（索引可能已过期，过期后会自动重建，请稍后再搜）".into());
         }
-        // 可执行程序或脚本文件默认仅在资源管理器中定位，避免搜索接口被滥用为任意命令执行
-        let effective_reveal = reveal || is_dangerous_executable(p);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let action = app_action.unwrap_or("").trim();
+        let app_intent = !reveal
+            && matches!(action, "focus" | "new")
+            && matches!(ext.as_str(), "lnk" | "exe" | "bat" | "cmd" | "url");
+        if app_intent && action == "focus" {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if !stem.trim().is_empty() {
+                    if let Ok(msg) = crate::engine::activate::focus_agent(stem, None, None) {
+                        return Ok(msg);
+                    }
+                }
+            }
+            // 没在跑 → 继续往下走正常启动
+        }
+        // 可执行程序或脚本文件默认仅在资源管理器中定位，避免搜索接口被滥用为任意命令执行；
+        // 但用户显式选择了「应用打开方式」且命中应用类路径时，允许直接启动。
+        let effective_reveal = reveal || (is_dangerous_executable(p) && !app_intent);
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
         let (file, params, verb) = if effective_reveal {

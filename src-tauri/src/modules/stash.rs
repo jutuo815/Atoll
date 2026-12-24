@@ -574,6 +574,74 @@ impl StashStore {
         Ok(ids.len())
     }
 
+    /// 一条条目在磁盘上占用的字节数：文本按 UTF-8 字节，图片 / 文件按副本文件大小（meta 里记的 size）。
+    fn entry_size(kind: &str, body: &str, meta: &str, dir: &Path) -> u64 {
+        if kind == "text" {
+            return body.len() as u64;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(meta) else {
+            return 0;
+        };
+        let mut size: u64 = 0;
+        if let Some(arr) = v["files"].as_array() {
+            for f in arr {
+                size += f["size"].as_u64().unwrap_or(0);
+            }
+        }
+        if let Some(file) = v["image"]["file"].as_str() {
+            if safe_stored_name(file) {
+                if let Ok(m) = std::fs::metadata(dir.join("files").join(file)) {
+                    size += m.len();
+                }
+            }
+        }
+        size
+    }
+
+    /// 总占用超限时，从最旧的非钉住条目开始删（连同磁盘副本），直到不超限。返回删掉的条数。
+    pub fn enforce_quota(&self, max_bytes: u64) -> usize {
+        if max_bytes == 0 {
+            return 0;
+        }
+        let mut stmt = match self.conn.prepare(
+            "SELECT id, kind, body, meta FROM items WHERE pinned = 0 ORDER BY created_at ASC, id ASC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        };
+        let rows: Vec<(i64, String, String, String)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+
+        let mut sized: Vec<(i64, u64)> = Vec::new();
+        let mut total: u64 = 0;
+        for (id, kind, body, meta) in &rows {
+            let size = Self::entry_size(kind, body, meta, &self.dir);
+            total += size;
+            sized.push((*id, size));
+        }
+
+        let mut removed = 0usize;
+        for (id, size) in sized {
+            if total <= max_bytes {
+                break;
+            }
+            if self.delete(id).is_ok() {
+                total = total.saturating_sub(size);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// 保留策略：钉住的不动；非钉住的按条数 / 天数清理
     pub fn prune(&self, max_items: u32, max_days: u32) {
         let cutoff = now_ms() - (max_days.max(1) as i64) * 86_400_000;
@@ -729,7 +797,14 @@ pub fn insert_into(paths: &[String], source: &str) -> Result<String, String> {
     }
     let n = prep.entries.len();
     match with_store(|s| s.commit_files(&prep, source)) {
-        Ok(id) => Ok(format!("已存入中转站（条目 #{id}，{n} 个文件）{skipped_note}")),
+        Ok(id) => {
+            // 收录后按总存储上限清理（钉住的不动）；上限来自全局配置
+            let limit = crate::host::config_snapshot()
+                .map(|c| (c.stash.max_storage_gb.max(1) as u64) * 1024 * 1024 * 1024)
+                .unwrap_or(0);
+            enforce_storage_quota(limit);
+            Ok(format!("已存入中转站（条目 #{id}，{n} 个文件）{skipped_note}"))
+        }
         Err(e) => {
             prep.cleanup();
             Err(format!("{e}{skipped_note}"))
@@ -744,6 +819,18 @@ pub fn prune_limits(max_items: u32, max_days: u32) {
         Ok(())
     }) {
         crate::host::log_line(&format!("[stash] 清理旧条目失败：{e}"));
+    }
+}
+
+/// 按总存储上限清理：超限时从最旧的非钉住条目开始删（连同磁盘副本）。返回删掉的条数。
+/// `max_bytes` 由调用方按 `stash.max_storage_gb * 1024^3` 换算；0 表示不限制。
+pub fn enforce_storage_quota(max_bytes: u64) -> usize {
+    match with_store(|s| Ok(s.enforce_quota(max_bytes))) {
+        Ok(n) => n,
+        Err(e) => {
+            crate::host::log_line(&format!("[stash] 存储上限清理失败：{e}"));
+            0
+        }
     }
 }
 

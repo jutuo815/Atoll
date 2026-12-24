@@ -23,12 +23,12 @@
   }
 
   function scheduleHoverExpand(id, agent) {
-    if (S.expanded || S.fullscreen) return;
+    if (S.expanded || S.fullscreen || f.paused()) return;
     if (Date.now() < S.hoverSuppressUntil) return;
     clearTimeout(S.hoverTimer);
     S.hoverTimer = setTimeout(() => {
       S.hoverTimer = 0;
-      if (S.expanded || B.flags.drag || S.fullscreen) return;
+      if (S.expanded || B.flags.drag || S.fullscreen || f.paused()) return;
       if (id) {
         const i = f.idxOf(id);
         if (i >= 0) {
@@ -70,9 +70,25 @@
     }, wait);
   }
 
+  /* ── 暂停 / 勿扰指示：长条上挂一个轻量 pill，恢复后消失 ── */
+  let pausePill = null;
+  function syncPaused() {
+    const paused = f.paused();
+    island.classList.toggle("paused", paused);
+    if (!pausePill) {
+      pausePill = document.createElement("span");
+      pausePill.className = "pause-pill";
+      pausePill.textContent = "已暂停";
+      bar.appendChild(pausePill);
+    }
+    pausePill.hidden = !paused;
+    pausePill.title = paused ? "已暂停 · 不自动展开与提醒" : "";
+    if (paused && S.expanded) f.setExpanded(false, "paused");
+  }
+
   bar.addEventListener("pointerenter", () => {
     clearTimeout(S.leaveTimer);
-    if (B.flags.drag || S.suppressHover || S.fullscreen) return;
+    if (B.flags.drag || S.suppressHover || S.fullscreen || f.paused()) return;
     if (!S.expanded) {
       if (S.hoverKey) return;
       scheduleHoverExpand(null);
@@ -80,7 +96,7 @@
   });
 
   bar.addEventListener("pointerover", (e) => {
-    if (B.flags.drag || S.fullscreen) return;
+    if (B.flags.drag || S.fullscreen || f.paused()) return;
     const tg = hoverTarget(e);
     if (!tg) {
       if (S.suppressHover) return;
@@ -181,6 +197,7 @@
     if (!Number.isFinite(i)) return;
     if (!S.expanded) {
       S.idx = i;
+      f.persistPage(S.mods[i] && S.mods[i].id);
       f.setExpanded(true, "dot");
       return;
     }
@@ -197,7 +214,8 @@
       if (!d) return;
       e.preventDefault();
       const now = Date.now();
-      if (now - wheelAt < 140) return;
+      const gap = 140 * f.wheelFactor();
+      if (now - wheelAt < gap) return;
       wheelAt = now;
       f.goto(S.idx + (d > 0 ? 1 : -1));
     },
@@ -216,11 +234,10 @@
     }
   }, { signal: B.ac.signal });
 
-  // NOACTIVATE 下拿不到键盘焦点，右键先顶替主题开关（设置窗有正式入口）
+  // 岛右键菜单：暂停 / 恢复 Island + 切换主题（菜单项在 menus.js 注册）
   bar.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    I.theme.toggle();
-    f.renderPanel();
+    f.openIslandMenu(e);
   });
 
   /* ── 快照变化 → 重绘 ─────────────────────────────────── */
@@ -346,7 +363,8 @@
         try {
           const msg = await I.invoke("stash_add_files", { paths, source: "拖入" });
           I.log(`拖入中转站：${msg}`);
-          if (I.toast) I.toast(`${msg} · 按 Alt+V 查看`);
+          const stashHot = f.hotkey("stash");
+          if (I.toast) I.toast(stashHot ? `${msg} · 按 ${stashHot} 查看` : msg);
           I.store.refresh("clipboard");
         } catch (err) {
           I.log(`拖入中转站失败：${err}`);
@@ -373,12 +391,22 @@
       I.listen("atoll://cfg-changed", () => applyConfig("cfg"));
 
       I.listen("atoll://fullscreen", (ev) => {
-        S.fullscreen = !!(ev.payload && ev.payload.on);
-        if (S.fullscreen && S.expanded) f.setExpanded(false, "fullscreen");
+        const on = !!(ev.payload && ev.payload.on);
+        const avoided = !!(ev.payload && ev.payload.avoided);
+        if (on && avoided) {
+          // hide 档：收起并屏蔽悬停（既有逻辑）
+          S.fullscreen = true;
+          if (S.expanded) f.setExpanded(false, "fullscreen");
+        } else {
+          // keep 档：只收起已展开面板，不设置屏蔽悬停的 fullscreen 标志；off 档后端不发事件
+          S.fullscreen = false;
+          if (on && S.expanded) f.setExpanded(false, "fullscreen-keep");
+        }
       });
     }
     setupDrop();
     I.cfg.subscribe(() => {
+      syncPaused();
       if (I.i18n) I.i18n.refresh();
       if (I.appearance) I.appearance.apply();
     });
@@ -390,6 +418,16 @@
     }
 
     S.mods = f.activeModules();
+    if (f.rememberLastPage()) {
+      try {
+        const last = localStorage.getItem("atoll.lastPage");
+        if (last) {
+          const li = f.idxOf(last);
+          if (li >= 0) S.idx = li;
+        }
+      } catch (_) {}
+    }
+    syncPaused();
     I.log(`模块 ${S.mods.map((m) => m.id).join(",")}`);
     I.log(`edge=${e0} 长条左 ${JSON.stringify(I.cfg.get().bar.left)} 右 ${JSON.stringify(I.cfg.get().bar.right)}`);
 
@@ -480,6 +518,7 @@
   f.scheduleCollapse = scheduleCollapse;
   f.applyConfig = applyConfig;
   f.boot = boot;
+  f.syncPaused = syncPaused;
 
   boot();
 })(window.Atoll);

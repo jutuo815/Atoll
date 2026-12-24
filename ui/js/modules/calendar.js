@@ -8,7 +8,16 @@
  */
 (function (I) {
   const WD = ["一", "二", "三", "四", "五", "六", "日"];
+  const WD_SUN = ["日", "一", "二", "三", "四", "五", "六"];
   const TKEY = "atoll.timer.v2";
+
+  /* 日历显示配置（读最新 cfg，渲染时取值；字段缺失走默认开） */
+  const ccfg = () => ((I.cfg && I.cfg.get && I.cfg.get().calendar) || {});
+  const showLunar = () => ccfg().show_lunar !== false;
+  const showTerms = () => ccfg().show_terms !== false;
+  const showHolidays = () => ccfg().show_holidays !== false;
+  const weekSun = () => ccfg().week_start === "sun";
+  const isListView = () => ccfg().view === "list";
   const POMO_WORK = 25 * 60;
   const POMO_BREAK = 5 * 60;
 
@@ -54,6 +63,8 @@
   }
   function beep() {
     try {
+      const ui = (I.cfg && I.cfg.get && I.cfg.get().ui) || {};
+      if (ui.paused) return;
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       const ac = new AC();
@@ -174,52 +185,10 @@
     render: ({ data }) => {
       const now = new Date();
       settle(now.getTime());
-      const cells = data.cells || [];
-      const cellsHtml = cells
-        .map((c) => {
-          const cls = [
-            "cal-cell",
-            c.out ? "out" : "",
-            c.today ? "today" : "",
-            c.mark === "休" ? "rest" : "",
-            c.mark === "班" ? "work" : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
-          const mk = c.mark ? `<i class="cmark">${c.mark}</i>` : "";
-          return `<div class="${cls}"${c.tag ? ` title="${I.esc(c.tag)}"` : ""}>${c.n}${mk}</div>`;
-        })
-        .join("");
+      const d = data || {};
+      const off = Number(d.offset) || 0;
 
-      const meta = [data.month_rest ? `本月休 ${data.month_rest} 天` : "本月无假期"];
-      if (data.month_work) meta.push(`补班 ${data.month_work} 天`);
-
-      const lines = [];
-      const h = data.holiday;
-      if (h) {
-        const when = h.running
-          ? `今天在假里 · 到 ${h.until}`
-          : `${h.date} 起 ${h.len} 天 · ${h.days} 天后`;
-        lines.push(`<div class="cal-line"><b>${I.esc(h.name)}</b><span>${I.esc(when)}</span></div>`);
-      }
-      const w = data.next_work;
-      if (w) {
-        const when = w.days === 0 ? "就是今天" : `${w.date} ${w.weekday} · ${w.days} 天后`;
-        lines.push(`<div class="cal-line work"><b>补班</b><span>${I.esc(when)}</span></div>`);
-      }
-
-      const off = Number(data.offset) || 0;
-      // 农历 / 节气（后端离线算法）
-      const lu = data.lunar || null;
-      const st = data.solar_terms || null;
-      let almanac = "";
-      if (lu) {
-        const termNow = st && st.today ? ` · 今日${I.esc(st.today)}` : "";
-        const nextT = st && st.next ? ` · 距${I.esc(st.next)}${st.next_days === 0 ? "就是今天" : ` ${st.next_days} 天`}` : "";
-        almanac = `<div class="cal-lunar"><b>${I.esc(lu.text || "")}</b><span>${I.esc(lu.zodiac || "")}年${termNow}${nextT}</span></div>`;
-      }
-
-      // 倒计时 / 番茄钟
+      // 倒计时 / 番茄钟（两种视图共用）
       const on = !!T.kind;
       const rem = remain(now.getTime());
       const pct = on && T.totalSec > 0 ? Math.max(0, Math.min(100, (1 - rem / T.totalSec) * 100)) : 0;
@@ -241,13 +210,101 @@
           </div>
         </div>`;
 
+      /* 视图：节日倒计时列表（后端 holiday / next_work / solar_terms 快照） */
+      if (isListView()) {
+        const rows = [];
+        const h = d.holiday;
+        if (h) {
+          const when = h.running ? "今天在假里" : h.days === 0 ? "就是今天" : `还有 ${h.days} 天`;
+          rows.push({ name: I.esc(h.name), when: I.esc(when) });
+        }
+        const w = d.next_work;
+        if (w) {
+          const when = w.days === 0 ? "就是今天" : `${w.date} ${I.esc(w.weekday || "")} · 还有 ${w.days} 天`;
+          rows.push({ name: `补班 · ${I.esc(w.name || "")}`, when: I.esc(when) });
+        }
+        const st = d.solar_terms || null;
+        if (st && st.next) {
+          const when = st.next_days === 0 ? "就是今天" : `还有 ${st.next_days} 天`;
+          rows.push({ name: `节气 · ${I.esc(st.next)}`, when: I.esc(when) });
+        }
+        const listHtml = rows.length
+          ? rows.map((r) => `<div class="cal-line"><b>${r.name}</b><span>${r.when}</span></div>`).join("")
+          : `<div class="cal-line"><b>今天 ${now.getMonth() + 1} 月 ${now.getDate()} 日</b></div>`;
+        return `
+          <div class="cal-head">
+            <div class="cal-head-l">
+              <div class="cal-title">节日倒计时</div>
+              <div class="cal-sub">今天 ${now.getMonth() + 1} 月 ${now.getDate()} 日 周${I.esc(d.weekday_text || "")}</div>
+            </div>
+          </div>
+          ${listHtml}
+          ${timer}`;
+      }
+
+      /* 月历视图 */
+      const cells = d.cells || [];
+      const wd = weekSun() ? WD_SUN : WD;
+      // 后端网格按周一开头；周日起始时本地补一个前导空格，表头顺序同步轮换
+      const cellsSrc = weekSun() ? [{ n: "", out: true, blank: true }, ...cells] : cells;
+      const cellsHtml = cellsSrc
+        .map((c) => {
+          if (c.blank) return `<div class="cal-cell out"></div>`;
+          const cls = [
+            "cal-cell",
+            c.out ? "out" : "",
+            c.today ? "today" : "",
+            showHolidays() && c.mark === "休" ? "rest" : "",
+            showHolidays() && c.mark === "班" ? "work" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const mk = showHolidays() && c.mark ? `<i class="cmark">${c.mark}</i>` : "";
+          return `<div class="${cls}"${c.tag ? ` title="${I.esc(c.tag)}"` : ""}>${c.n}${mk}</div>`;
+        })
+        .join("");
+
+      const meta = [];
+      if (showHolidays()) {
+        meta.push(d.month_rest ? `本月休 ${d.month_rest} 天` : "本月无假期");
+        if (d.month_work) meta.push(`补班 ${d.month_work} 天`);
+      }
+
+      const lines = [];
+      if (showHolidays()) {
+        const h = d.holiday;
+        if (h) {
+          const when = h.running
+            ? `今天在假里 · 到 ${h.until}`
+            : `${h.date} 起 ${h.len} 天 · ${h.days} 天后`;
+          lines.push(`<div class="cal-line"><b>${I.esc(h.name)}</b><span>${I.esc(when)}</span></div>`);
+        }
+        const w = d.next_work;
+        if (w) {
+          const when = w.days === 0 ? "就是今天" : `${w.date} ${w.weekday} · ${w.days} 天后`;
+          lines.push(`<div class="cal-line work"><b>补班</b><span>${I.esc(when)}</span></div>`);
+        }
+      }
+
+      // 农历 / 节气（后端离线算法；按开关显隐）
+      const lu = d.lunar || null;
+      const st = d.solar_terms || null;
+      let almanac = "";
+      if (showLunar() && lu) {
+        const termNow = showTerms() && st && st.today ? ` · 今日${I.esc(st.today)}` : "";
+        const nextT = showTerms() && st && st.next ? ` · 距${I.esc(st.next)}${st.next_days === 0 ? "就是今天" : ` ${st.next_days} 天`}` : "";
+        almanac = `<div class="cal-lunar"><b>${I.esc(lu.text || "")}</b><span>${I.esc(lu.zodiac || "")}年${termNow}${nextT}</span></div>`;
+      } else if (showLunar() && showTerms() && st && st.today) {
+        almanac = `<div class="cal-lunar"><b>${I.esc(st.today)}</b></div>`;
+      }
+
       return `
         <div class="cal-head">
           <div class="cal-head-l">
-            <div class="cal-title">${data.year} 年 ${data.month} 月</div>
-            <div class="cal-sub">今天 ${now.getMonth() + 1} 月 ${now.getDate()} 日 周${I.esc(data.weekday_text)}${
+            <div class="cal-title">${d.year} 年 ${d.month} 月</div>
+            <div class="cal-sub">今天 ${now.getMonth() + 1} 月 ${now.getDate()} 日 周${I.esc(d.weekday_text || "")}${
         off !== 0 ? ` · 查看 ${off > 0 ? "+" : ""}${off} 月` : ""
-      } · ${I.esc(meta.join(" · "))}</div>
+      }${meta.length ? ` · ${I.esc(meta.join(" · "))}` : ""}</div>
           </div>
           <div class="cal-nav">
             <button class="cal-arrow" data-cal-shift="-1" title="上个月">‹</button>
@@ -257,7 +314,7 @@
         </div>
         ${almanac}
         <div class="cal-grid">
-          ${WD.map((day, i) => `<div class="cal-wd${i >= 5 ? " we" : ""}">${day}</div>`).join("")}
+          ${wd.map((day, i) => `<div class="cal-wd${(weekSun() ? [0, 6] : [5, 6]).includes(i) ? " we" : ""}">${day}</div>`).join("")}
           ${cellsHtml}
         </div>
         ${timer}

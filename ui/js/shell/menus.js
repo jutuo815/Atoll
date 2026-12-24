@@ -4,7 +4,7 @@
   const S = B.S;
   const R = B.refs;
   const f = B.f;
-  const { pbody } = R;
+  const { pbody, bar } = R;
 
   function closeMenu() {
     if (B.flags.menuEl && B.flags.menuEl.parentNode) B.flags.menuEl.parentNode.removeChild(B.flags.menuEl);
@@ -94,6 +94,36 @@
     I.store.refresh("agents");
   }
 
+  /** 岛右键菜单：暂停 / 恢复 Island + 切换主题 */
+  function openIslandMenu(e) {
+    f.closeMenu();
+    const paused = f.paused();
+    const m = document.createElement("div");
+    m.className = "row-menu";
+    m.innerHTML = `
+      <button data-island-act="pause">${paused ? "恢复 Island" : "暂停 Island"}</button>
+      <button data-island-act="theme">切换主题</button>`;
+    document.body.appendChild(m);
+    B.flags.menuEl = m;
+    const anchor = (e && e.target && e.target.closest && e.target.closest(".bar")) || bar;
+    f.placeMenu(m, anchor, true);
+  }
+
+  async function islandAct(act) {
+    f.closeMenu();
+    if (act === "pause") {
+      const cfg = I.cfg.get();
+      const cur = !!(cfg.ui && cfg.ui.paused);
+      await I.cfg.save({ ui: Object.assign({}, cfg.ui, { paused: !cur }) });
+      f.syncPaused();
+      return;
+    }
+    if (act === "theme") {
+      I.theme.toggle();
+      f.renderPanel();
+    }
+  }
+
   async function modAct(act, id) {
     f.closeMenu();
     if (act === "refresh") {
@@ -133,6 +163,12 @@
     if (modBtn && B.flags.menuEl) {
       e.stopPropagation();
       f.modAct(modBtn.dataset.modAct, B.flags.menuEl.dataset.mod);
+      return;
+    }
+    const islBtn = e.target.closest("[data-island-act]");
+    if (islBtn && B.flags.menuEl) {
+      e.stopPropagation();
+      f.islandAct(islBtn.dataset.islandAct);
     }
   }, { signal: B.ac.signal });
 
@@ -140,6 +176,8 @@
   f.placeMenu = placeMenu;
   f.openRowMenu = openRowMenu;
   f.openModMenu = openModMenu;
+  f.openIslandMenu = openIslandMenu;
   f.rowAct = rowAct;
   f.modAct = modAct;
+  f.islandAct = islandAct;
 })(window.Atoll);

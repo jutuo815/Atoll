@@ -2,7 +2,7 @@
  *
  * 这一页干两件事：
  *   1. 报索引状态（建到哪了、每盘多少、最近改了什么）；
- *   2. 入口：叫出**可激活的搜索小窗**（Alt+S）——岛本体 NOACTIVATE 收不到键盘，
+ *   2. 入口：叫出**可激活的搜索小窗**（热键见 cfg.hotkeys.search）——岛本体 NOACTIVATE 收不到键盘，
  *      真正能打字的那一页是 ui/search.html，这里只负责开它 / 把剪贴板喂给它。
  */
 (function (I) {
@@ -31,6 +31,8 @@
       const d = data || {};
       const drives = d.drives || [];
       const recent = d.recent || [];
+      const cfg = (I.cfg && I.cfg.get && I.cfg.get()) || {};
+      const hot = (cfg.hotkeys && cfg.hotkeys.search) || (cfg.search && cfg.search.hotkey) || "";
 
       const head = d.building
         ? `<div class="sch-run"><i></i><b>正在建索引</b><span>${I.esc(size(d.total || 0))} 个文件 · ${d.dirs || 0} 个目录 · 队列剩 ${d.queued || 0}</span></div>`
@@ -55,7 +57,7 @@
         .join("");
 
       return `<div class="sch-acts">
-          <button class="chip on" data-open-search>开搜索窗 <b>Alt+S</b></button>
+          <button class="chip on" data-open-search>开搜索窗 ${hot ? `<b>${I.esc(hot)}</b>` : ""}</button>
           <button class="chip" data-search-clip title="搜索剪贴板文字">搜剪贴板</button>
         </div>
         ${head}

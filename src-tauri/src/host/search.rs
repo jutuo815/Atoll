@@ -32,6 +32,29 @@ pub fn search_copy_path(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn search_hit(path: String, reveal: bool) -> Result<String, String> {
-    crate::modules::search::hit(&path, reveal)
+pub fn search_hit(
+    path: String,
+    reveal: bool,
+    action: Option<String>,
+    new_instance: Option<bool>,
+) -> Result<String, String> {
+    // 兼容旧前端：老调用只传 path/reveal；新前端额外传 action / newInstance
+    let act = if new_instance == Some(true) {
+        Some("new".to_string())
+    } else {
+        action
+    };
+    crate::modules::search::hit_with_action(&path, reveal, act.as_deref())
+}
+
+/// 索引状态快照：是否在重建、已扫多少、当前目录、最近改动（复用模块 snapshot 逻辑）
+#[tauri::command]
+pub fn search_index_status() -> Result<serde_json::Value, String> {
+    Ok(crate::modules::search::index_status())
+}
+
+/// 清空索引目录与 meta，重新全量建索引
+#[tauri::command]
+pub fn search_rebuild() -> Result<String, String> {
+    crate::modules::search::rebuild_index()
 }

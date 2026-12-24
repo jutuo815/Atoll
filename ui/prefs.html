@@ -36,7 +36,12 @@
     </header>
 
     <main class="pw-body">
-      <nav class="pw-nav" id="pwNav" aria-label="设置分组"></nav>
+      <aside class="pw-rail">
+        <div class="pw-search">
+          <input id="prefsSearch" class="set-in" type="search" autocomplete="off" placeholder="搜索设置…" data-i18n-placeholder="set.search.placeholder" />
+        </div>
+        <nav class="pw-nav" id="pwNav" aria-label="设置分组"></nav>
+      </aside>
       <section class="pw-content" id="pwRoot"></section>
     </main>
 
@@ -59,6 +64,9 @@
     <script src="js/prefs/bridge.js"></script>
     <script src="js/prefs/pages-a.js"></script>
     <script src="js/prefs/pages-b.js"></script>
+    <script src="js/prefs/pages-c.js"></script>
+    <script src="js/prefs/pages-d.js"></script>
+    <script src="js/prefs/actions-extra.js"></script>
     <script src="js/prefs/quota-actions.js"></script>
     <script src="js/prefs/agents-actions.js"></script>
     <script src="js/prefs/control.js"></script>

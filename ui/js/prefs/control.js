@@ -1,4 +1,4 @@
-/* 设置窗 · 控制层（导航 / 动作派发 / 事件绑定 / 启动） */
+/* 设置窗 · 控制层（导航 / 搜索 / 动作派发 / 事件绑定 / 启动） */
 (function (I) {
   const B = I.__prefs;
   const f = B.f;
@@ -9,36 +9,126 @@
     clips = f.clips, searchs = f.searchs, stashc = f.stashc, barCfg = f.barCfg,
     agentsCfg = f.agentsCfg, t = f.t, esc = f.esc, toast = f.toast, savedMsg = f.savedMsg,
     isEn = f.isEn, readVal = f.readVal, validHotkey = f.validHotkey, savePatch = f.savePatch,
-    loadWxQuota = f.loadWxQuota, loadQuotaProviders = f.loadQuotaProviders, loadAgentHooks = f.loadAgentHooks,
-    loadAgentRegistry = f.loadAgentRegistry,
-    RND = f.renderers;
+    loadWxQuota = f.loadWxQuota, loadQuotaProviders = f.loadQuotaProviders, loadAgentHooks = f.loadAgentHooks;
   const DEF_STASH = B.DEF_STASH;
+  const RND = f.renderers;
+
+  const RENDERERS = {
+    general: "pageGeneral",
+    appearance: "pageAppearance",
+    dock: "pageDock",
+    modules: "pageModules",
+    agents: "pageAgents",
+    quota: "pageQuota",
+    weather: "pageWeather",
+    calendar: "pageCalendar",
+    clipboard: "pageClipboard",
+    search: "pageSearch",
+    clip: "pageClip",
+    hotkeys: "pageHotkeys",
+    network: "pageNetwork",
+    data: "pageData",
+    about: "pageAbout",
+  };
+  /* 这些页不显示「恢复本页默认值」 */
+  const NO_DEFAULTS = new Set(["modules", "data", "about"]);
+
+  /* ── 导航 ───────────────────────────────────────────────────── */
+  function visibleGroups() {
+    const q = S.searchQuery;
+    const hitPages = new Set(f.searchSettings(q).map((h) => h.page));
+    return B.NAV_GROUPS.map((g) => ({
+      ...g,
+      pages: g.pages.filter((p) => {
+        if (!f.pageVisible(p.id)) return false;
+        if (!q) return true;
+        if (hitPages.has(p.id)) return true;
+        return t(p.key).toLowerCase().includes(q.toLowerCase());
+      }),
+    })).filter((g) => g.pages.length);
+  }
 
   function renderNav() {
-    R.nav.innerHTML = B.PAGES.map((p) => {
-      const ico = (I.icons && I.icons[p.icon]) || "";
-      return `<button data-nav="${p.id}" class="${p.id === S.page ? "on" : ""}"><span class="n-ico">${ico}</span><span>${esc(
-        t(p.key)
-      )}</span></button>`;
-    }).join("");
+    const groups = visibleGroups();
+    const html = groups
+      .map((g) => {
+        const pages = g.pages
+          .map((p) => {
+            const ico = (I.icons && I.icons[p.icon]) || "";
+            return `<button data-nav="${p.id}" class="${p.id === S.page ? "on" : ""}"><span class="n-ico">${ico}</span><span>${esc(t(p.key))}</span></button>`;
+          })
+          .join("");
+        return `<div class="pw-nav-group"><div class="pw-nav-group-title">${esc(t(g.key))}</div>${pages}</div>`;
+      })
+      .join("");
+    const upd = S.updateState.res || {};
+    const dotCls = upd.has_update ? "on" : "";
+    const footer = `<div class="pw-nav-foot" data-act="goto-page" data-id="network" title="${esc(t("set.about.goto_network"))}">
+      <span class="pw-ver">${esc(S.appVersion ? "v" + S.appVersion : "—")}</span>
+      <span class="pw-dot ${dotCls}"></span>
+    </div>`;
+    R.nav.innerHTML = `<div class="pw-nav-groups">${String(html)}</div>${String(footer)}`;
+  }
+
+  /* ── 页面 ───────────────────────────────────────────────────── */
+  function defaultsFooter() {
+    if (NO_DEFAULTS.has(S.page)) return "";
+    return `<div class="pw-page-defaults">
+      <button class="chip plain" data-act="page-defaults" data-page="${esc(S.page)}">${esc(t("btn.page_defaults"))}</button>
+    </div>`;
+  }
+
+  function emptyStateHtml(q) {
+    const hot = [
+      { id: "quota", label: t("g.quota") },
+      { id: "hotkeys", label: t("g.hotkeys") },
+      { id: "network", label: t("g.network") },
+    ];
+    return `<div class="set-empty-state">
+      <div class="set-empty-title">${esc(t("set.search.empty").replace("{q}", q))}</div>
+      <div class="set-sub">${esc(t("set.search.hot"))}</div>
+      <div class="chips">${hot
+        .map((h) => `<button class="chip" data-act="goto-page" data-id="${h.id}">${esc(h.label)}</button>`)
+        .join("")}</div>
+    </div>`;
+  }
+
+  /** 搜索过滤：未命中行隐藏，命中行高亮；DOM 不可用时静默跳过 */
+  function applySearch() {
+    const q = S.searchQuery;
+    if (!R.root || !R.root.querySelectorAll) return;
+    R.root.querySelectorAll(".set-row, .set-ctl-row").forEach((el) => {
+      if (!el.dataset || el.dataset.setKey == null) return;
+      const ok = f.rowMatches(el.dataset, q);
+      el.classList.toggle("hidden-row", !ok);
+      el.classList.toggle("set-hit", ok && !!q);
+    });
+    if (q) {
+      const anyVisible = [...R.root.querySelectorAll(".set-row, .set-ctl-row")].some(
+        (el) => el.dataset && el.dataset.setKey != null && !el.classList.contains("hidden-row")
+      );
+      let box = R.root.querySelector(".set-empty-state");
+      if (!anyVisible) {
+        if (!box) {
+          box = document.createElement("div");
+          R.root.appendChild(box);
+        }
+        box.outerHTML = emptyStateHtml(q);
+      } else if (box) {
+        box.remove();
+      }
+    }
   }
 
   function renderPage() {
     if (B.agentActs) B.agentActs.stopAllDiagPolls();
-    const r = RND;
-    let html = "";
-    if (S.page === "general") html = r.pageGeneral();
-    else if (S.page === "appearance") html = r.pageAppearance();
-    else if (S.page === "dock") html = r.pageDock();
-    else if (S.page === "modules") html = r.pageModules();
-    else if (S.page === "weather") html = r.pageWeather();
-    else if (S.page === "agents") html = r.pageAgents();
-    else if (S.page === "quota") html = r.pageQuota();
-    else if (S.page === "hotkeys") html = r.pageHotkeys();
-    else html = r.pageAbout();
-    R.root.innerHTML = html;
+    S.searchIndex = [];
+    const name = RENDERERS[S.page] || "pageGeneral";
+    const html = RND[name] ? RND[name]() : RND.pageGeneral();
+    R.root.innerHTML = html + defaultsFooter();
     R.root.scrollTop = 0;
     if (B.agentActs) B.agentActs.restartOpenDiagPolls();
+    applySearch();
   }
 
   function render() {
@@ -59,6 +149,11 @@
     const a = ap();
     const w = wx();
     const q = qw();
+
+    /* 危险动作：两步确认，首点只记录 */
+    if (f.isDangerous(name) && !f.confirmGate(name)) {
+      return toast(t("msg.confirm_again"));
+    }
 
     if (name === "theme") {
       S.lastSaveAt = Date.now();
@@ -150,13 +245,11 @@
     }
     if (name === "bar-add") {
       const side = d.side === "right" ? "right" : "left";
-      const other = side === "left" ? "right" : "left";
       const nextBar = {
         left: (barCfg().left || []).filter((x) => x !== d.id),
         right: (barCfg().right || []).filter((x) => x !== d.id),
       };
       nextBar[side] = nextBar[side].concat([d.id]);
-      void other;
       await savePatch({ bar: nextBar });
       return renderPage();
     }
@@ -166,7 +259,7 @@
       try {
         S.catalog = (await I.invoke("module_catalog")) || S.catalog;
       } catch (_) {}
-      return renderPage();
+      return render();
     }
     if (name === "place-search") {
       const qq = readVal("wxPlaceInput");
@@ -238,29 +331,6 @@
         return toast(String(e && e.message ? e.message : e));
       }
     }
-    if (name === "hotkeys-save") {
-      const clipKey = readVal("clipHotkey");
-      const searchKey = readVal("searchHotkey");
-      const stashKey = readVal("stashHotkey");
-      if (!validHotkey(clipKey)) return toast(`${isEn() ? "Bad screenshot hotkey: " : "截图热键写法不对："}${clipKey || "(空)"}`);
-      if (!validHotkey(searchKey)) return toast(`${isEn() ? "Bad search hotkey: " : "搜索热键写法不对："}${searchKey || "(空)"}`);
-      if (!validHotkey(stashKey)) return toast(`${isEn() ? "Bad clipboard hotkey: " : "中转站浮层热键写法不对："}${stashKey || "(空)"}`);
-      await savePatch({
-        clip: { ...clips(), hotkey: clipKey },
-        search: { ...searchs(), hotkey: searchKey },
-        stash: { ...DEF_STASH, ...stashc(), hotkey: stashKey },
-      });
-      try {
-        S.hotkeys = (await I.invoke("hotkeys_status")) || S.hotkeys;
-      } catch (_) {}
-      const failed = ((S.hotkeys && S.hotkeys.items) || []).filter((h) => !h.ok);
-      if (failed.length) {
-        toast(`${isEn() ? "Some hotkeys failed to register: " : "部分热键注册失败："}${failed.map((h) => `${h.label} ${h.key}`).join("、")}`);
-      } else {
-        toast(isEn() ? "Hotkeys re-registered" : "热键已重新注册");
-      }
-      return renderPage();
-    }
     if (name === "stash-auto") {
       await savePatch({ stash: { ...DEF_STASH, ...stashc(), auto_capture: d.val === "1" } });
       return renderPage();
@@ -301,42 +371,6 @@
       toast(isEn() ? "Gateway URL saved" : "网关地址已保存");
       return renderPage();
     }
-    if (name === "update-check") {
-      S.updateState = { busy: true, text: "正在检查更新…", ok: null, res: null };
-      renderPage();
-      try {
-        const r = await I.invoke("update_check", { url: readVal("updUrl") });
-        S.updateState = {
-          busy: false,
-          ok: true,
-          res: r,
-          text: r.has_update
-            ? `发现新版本 v${r.latest}（当前 v${r.current}），可点「一键更新」`
-            : `已是最新版本 v${r.current}（清单版本 v${r.latest}）`,
-        };
-      } catch (e) {
-        S.updateState = { busy: false, ok: false, res: null, text: String(e && e.message ? e.message : e) };
-      }
-      return renderPage();
-    }
-    if (name === "update-apply") {
-      if (!(S.updateState.res && S.updateState.res.has_update)) return toast("先点「检查更新」");
-      S.updateState = { ...S.updateState, busy: true, text: "正在下载并校验安装包…" };
-      renderPage();
-      try {
-        const msg = await I.invoke("update_apply", { url: readVal("updUrl") });
-        S.updateState = { busy: false, ok: true, text: String(msg || "已开始更新"), res: S.updateState.res };
-        toast(String(msg || "已开始更新"));
-      } catch (e) {
-        S.updateState = {
-          busy: false,
-          ok: false,
-          res: S.updateState.res,
-          text: String(e && e.message ? e.message : e),
-        };
-      }
-      return renderPage();
-    }
     if (name === "onboarding-open") {
       try {
         await I.invoke("onboarding_open");
@@ -353,21 +387,27 @@
       return renderPage();
     }
 
-    /* ── Agent 接入管理 / 实时探测仪 / UIA 差分动作已拆到 agents-actions.js（保持单文件 ≤ 700 行）── */
-    if (
-      B.agentActs &&
-      (await B.agentActs.try(name, d, { toast, agentsCfg, savePatch, loadAgentHooks, loadQuotaProviders, render, renderPage }))
-    )
+    /* ── 新增动作（常规 /  dock / 模块 / 日历 / 剪贴板 / 搜索 / 截图 / 网络 / 数据 / 热键）── */
+    if (B.extraActs && (await B.extraActs.try(name, d, ctx()))) return;
+
+    /* ── Agent 接入管理 / 实时探测仪 / UIA 差分动作（agents-actions.js）── */
+    if (B.agentActs && (await B.agentActs.try(name, d, { toast, agentsCfg, savePatch, loadAgentHooks, loadQuotaProviders, render, renderPage })))
       return;
 
-    /* ── 额度 / 网络动作已拆到 quota-actions.js（保持单文件 ≤ 700 行）── */
+    /* ── 额度 / 网络动作（quota-actions.js）── */
     if (B.quotaActs && (await B.quotaActs.try(name, d, { toast, t, isEn, readVal, savePatch, renderPage, quotaSync, agentsCfg, cfg }))) return;
   }
 
-  /** 输入框 / 下拉：change 时落盘（文本输入回车触发 change，失焦也触发） */
+  function ctx() {
+    return {
+      toast, t, isEn, readVal, savePatch, render, renderPage, renderNav, cfg,
+      ui, wx, clips, searchs, stashc, agentsCfg, loadAgentHooks, loadQuotaProviders,
+    };
+  }
+
+  /** 输入框 / 下拉：change 时落盘 */
   async function changed(key, val, el) {
     const c = cfg();
-    const w = wx();
     const q = qw();
     if (key === "font-custom") {
       if (!String(val || "").trim()) return;
@@ -389,14 +429,11 @@
       await savePatch({ clip: { ...clips(), gw_model: String(val || "") } });
       return;
     }
-    if (key === "update-url") {
-      const u = String(val || "").trim();
-      if (u && !/^https?:\/\/.+/i.test(u)) return toast("更新源要以 http:// 或 https:// 开头");
-      await savePatch({ updates: { ...(cfg().updates || {}), manifest_url: u } });
-      S.updateState.res = null;
-      S.updateState.text = "";
-      return toast(savedMsg());
+    if (key === "zen-model") {
+      await savePatch({ clip: { ...clips(), zen_model: String(val || "").trim() } });
+      return;
     }
+    if (B.extraChanged && (await B.extraChanged.try(key, val, el, ctx()))) return;
     if (key === "ag-pick") {
       const proc = String(val || "").trim();
       if (proc) {
@@ -412,7 +449,6 @@
       const u = String(val || "").trim();
       if (u && !/^(https?|socks5?):\/\/.+/i.test(u)) return toast(isEn() ? "Proxy must start with http:// or https://" : "代理地址需以 http:// 或 https:// 开头");
       await savePatch({ proxy_url: u });
-      S.netProbe = null;
       I.invoke("refresh_module", { id: "quota" }).catch(() => {});
       return toast(savedMsg());
     }
@@ -428,11 +464,6 @@
       renderPage();
       return toast(savedMsg());
     }
-    if (key === "zen-model") {
-      await savePatch({ clip: { ...clips(), zen_model: String(val || "").trim() } });
-      return;
-    }
-    void w;
     void c;
   }
 
@@ -452,7 +483,7 @@
   async function boot() {
     try {
       const qp = new URLSearchParams(location.search).get("page");
-      if (qp && B.PAGES.some((p) => p.id === qp)) S.page = qp;
+      if (qp && B.isKnownPage(qp)) S.page = qp;
     } catch (_) {}
     await I.cfg.load();
     I.theme.apply();
@@ -462,38 +493,27 @@
     }
     if (I.appearance) I.appearance.apply();
 
-    try {
-      S.cfgPath = (await I.invoke("config_path")) || "";
-    } catch (_) {
-      S.cfgPath = "";
-    }
-    try {
-      S.appVersion = (await I.invoke("app_version")) || "";
-    } catch (_) {
-      S.appVersion = "";
-    }
-    try {
-      S.hotkeys = (await I.invoke("hotkeys_status")) || S.hotkeys;
-    } catch (_) {}
-    try {
-      S.keyStatus = (await I.invoke("qweather_key_status")) || S.keyStatus;
-    } catch (_) {}
+    try { S.cfgPath = (await I.invoke("config_path")) || ""; } catch (_) { S.cfgPath = ""; }
+    try { S.appVersion = (await I.invoke("app_version")) || ""; } catch (_) { S.appVersion = ""; }
+    try { S.hotkeys = (await I.invoke("hotkeys_status")) || S.hotkeys; } catch (_) {}
+    try { S.keyStatus = (await I.invoke("qweather_key_status")) || S.keyStatus; } catch (_) {}
+    await f.loadDataPaths();
+    await f.loadMonitors();
     await loadWxQuota();
     await loadAgentHooks();
     await loadQuotaProviders();
-    try {
-      S.catalog = (await I.invoke("module_catalog")) || [];
-    } catch (_) {}
-    try {
-      S.trRoutes = (await I.invoke("tr_routes")) || S.trRoutes;
-    } catch (_) {}
+    try { S.catalog = (await I.invoke("module_catalog")) || []; } catch (_) {}
+    try { S.trRoutes = (await I.invoke("tr_routes")) || S.trRoutes; } catch (_) {}
+    try { S.searchIndexStatus = (await I.invoke("search_index_status")) || null; } catch (_) {}
 
+    /* 当前页被隐藏时回退常规 */
+    if (!f.pageVisible(S.page)) S.page = "general";
     render();
 
     if (I.listen) {
       I.listen("atoll://prefs-goto", async (ev) => {
         const target = String((ev && ev.payload) || "").trim();
-        if (target && B.PAGES.some((p) => p.id === target)) {
+        if (target && B.isKnownPage(target)) {
           S.page = target;
           if (S.page === "agents") await loadAgentHooks();
           if (S.page === "quota") await loadQuotaProviders();
@@ -504,9 +524,7 @@
       I.listen("atoll://cfg-changed", async () => {
         if (Date.now() - S.lastSaveAt < 250) return;
         await reloadState();
-        if (I.i18n) {
-          I.i18n.apply(document);
-        }
+        if (I.i18n) I.i18n.apply(document);
         render();
       }).catch(() => {});
     }
@@ -544,7 +562,47 @@
       }
     });
 
-    /* 关闭 / 隐藏 / 卸载前先停掉诊断轮询，避免后台定时器空转 */
+    /* 搜索框：输入过滤 / Ctrl+F 聚焦 / Esc 清空 */
+    const searchEl = R.search;
+    if (searchEl) {
+      searchEl.addEventListener("input", () => {
+        S.searchQuery = searchEl.value || "";
+        renderNav();
+        applySearch();
+      });
+      searchEl.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          searchEl.value = "";
+          S.searchQuery = "";
+          renderNav();
+          applySearch();
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "f") {
+          e.preventDefault();
+          searchEl.focus();
+          searchEl.select();
+        }
+      });
+    }
+
+    /* 热键录制：全局 keydown 捕获 */
+    document.addEventListener("keydown", async (e) => {
+      if (!S.recording) return;
+      if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && e.key !== "Escape") return;
+      e.preventDefault();
+      if (e.key === "Escape") {
+        S.recording = null;
+        return renderPage();
+      }
+      const combo = f.formatHotkeyEvent(e);
+      if (!f.validHotkey(combo)) return;
+      S.hotkeyDraft[S.recording] = combo;
+      S.recording = null;
+      renderPage();
+    });
+
     const closePrefs = () => {
       if (B.agentActs) B.agentActs.stopAllDiagPolls();
       I.invoke("prefs_close").catch(() => {});
@@ -559,13 +617,13 @@
     I.el("pwClose").addEventListener("click", closePrefs);
 
     window.addEventListener("keydown", (e) => {
+      if (S.recording) return;
       if (e.key === "Escape" && !(e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) {
         closePrefs();
       }
     });
   }
 
-  /* 对外暴露少量句柄（供测试 / 其他模块兜底） */
   B.api = { render, renderPage, renderNav, act, changed, reloadState, boot };
 
   boot();

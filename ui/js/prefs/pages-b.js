@@ -4,178 +4,9 @@
   const f = B.f;
   const S = B.state;
 
-  const cfg = f.cfg, clips = f.clips, searchs = f.searchs, stashc = f.stashc,
-    agentsCfg = f.agentsCfg, row = f.row, seg = f.seg, sw = f.sw, chip = f.chip,
+  const cfg = f.cfg, agentsCfg = f.agentsCfg, quotaCfg = f.quotaCfg,
+    row = f.row, seg = f.seg, sw = f.sw, chip = f.chip, num = f.num, select = f.select,
     esc = f.esc, t = f.t, isEn = f.isEn, readVal = f.readVal;
-  const DEF_STASH = B.DEF_STASH;
-
-  function pageHotkeys() {
-    const c = clips();
-    const st = { ...DEF_STASH, ...stashc() };
-    const route = ["off", "compat", "zen", "magpie"].includes(c.route) ? c.route : "off";
-    const hkItems = (S.hotkeys && S.hotkeys.items) || [];
-    const hkBadge = (id) => {
-      const h = hkItems.find((x) => x.id === id);
-      if (!h) return "";
-      if (!h.ok) return `<div class="set-sub" style="color:var(--st-err)">未注册：${esc(h.error || "热键被占用")}，请换一个组合键后重新应用</div>`;
-      if (h.fallback_from)
-        return `<div class="set-sub" style="color:var(--st-warn)">配置的 ${esc(h.fallback_from)} 被占用，当前临时使用 ${esc(h.key)}</div>`;
-      return `<div class="set-sub">已注册 ✓</div>`;
-    };
-    const to = String(c.to || "中文").toLowerCase() === "english" || c.to === "en" ? "en" : "zh";
-    const gwOptions = (S.trRoutes.items || [])
-      .map((it) => `<option value="${esc(it.id)}" ${it.id === c.gw_model ? "selected" : ""}>${esc(it.name || it.id)}</option>`)
-      .join("");
-    const hasGw = (S.trRoutes.items || []).some((it) => it.id === c.gw_model);
-    return `<div class="pw-page">
-      <div class="pw-title">${esc(t("g.hotkeys"))}</div>
-      <div class="set-card">
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.clip_hotkey"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="clipHotkey" value="${esc(c.hotkey || "")}" placeholder="Alt+Shift+S" />
-          </div>
-        </div>
-        ${hkBadge("clip")}
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.search_hotkey"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="searchHotkey" value="${esc(searchs().hotkey || "")}" placeholder="Alt+Space" />
-          </div>
-        </div>
-        ${hkBadge("search")}
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.stash_hotkey"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="stashHotkey" value="${esc(st.hotkey || "")}" placeholder="Alt+V" />
-            <button class="chip" data-act="hotkeys-save">${esc(t("btn.apply_hk"))}</button>
-          </div>
-        </div>
-        ${hkBadge("stash")}
-      </div>
-
-      <div class="set-card">
-        <div class="pw-title" style="margin-bottom:4px">${esc(t("g.hotkeys"))} · ${esc(isEn() ? "Clipboard stash" : "剪贴板中转站")}</div>
-        ${row(t("set.stash_auto"), t("set.stash_auto.desc"), seg("stash-auto", st.auto_capture ? "1" : "0", [
-          { v: "1", label: t("set.stash_auto.on") },
-          { v: "0", label: t("set.stash_auto.off") },
-        ]))}
-        <div class="set-ctl-row">
-          <div class="set-l"><b>${esc(t("set.stash_max_items"))}</b></div>
-          <div class="set-form">
-            <input class="set-in" id="stashMaxItems" type="number" min="10" max="2000" step="10" value="${esc(
-              String(st.max_items || 200)
-            )}" style="width:100px" />
-          </div>
-        </div>
-        <div class="set-ctl-row">
-          <div class="set-l"><b>${esc(t("set.stash_max_days"))}</b></div>
-          <div class="set-form">
-            <input class="set-in" id="stashMaxDays" type="number" min="1" max="365" step="1" value="${esc(
-              String(st.max_days || 30)
-            )}" style="width:100px" />
-          </div>
-        </div>
-        <div class="set-ctl-row" style="align-items:flex-start">
-          <div class="set-l"><b>${esc(t("set.stash_blacklist"))}</b></div>
-          <div class="set-form" style="flex-direction:column;align-items:stretch;gap:6px">
-            <textarea class="set-in" id="stashBlacklist" rows="4" spellcheck="false" style="resize:vertical">${esc(
-              (st.blacklist || []).join("\n")
-            )}</textarea>
-            <button class="chip" data-act="stash-save" style="align-self:flex-end">${esc(t("set.stash_save"))}</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="set-card">
-        ${row(
-          t("set.tr_route"),
-          t("set.tr_route.desc"),
-          seg("tr-route", ["off", "compat", "zen", "magpie"].includes(route) ? route : "off", [
-            { v: "off", label: t("set.tr_route.off") },
-            { v: "compat", label: t("set.tr_route.compat") },
-            { v: "zen", label: t("set.tr_route.zen") },
-            { v: "magpie", label: t("set.tr_route.magpie") },
-          ])
-        )}
-        ${row(
-          t("set.tr_to"),
-          t("set.tr_to.desc"),
-          seg("tr-to", to, [
-            { v: "zh", label: t("set.tr_to.zh") },
-            { v: "en", label: t("set.tr_to.en") },
-          ])
-        )}
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_base"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="gwBase" value="${esc(c.gw_base || "")}" placeholder="https://api.openai.com/v1" />
-            <button class="chip" data-act="gw-base-save">${esc(t("btn.save"))}</button>
-          </div>
-        </div>
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.api_key"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="clipApiKey" type="password" autocomplete="off" placeholder="${esc(
-              c.api_key ? t("set.zen_key.saved_ph") : "sk-…"
-            )}" />
-            <button class="chip" data-act="compat-key-save">${esc(t("btn.save"))}</button>
-          </div>
-        </div>
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.gw_model"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <select class="set-sel" id="gwModel" data-change="gw-model" style="flex:1 1 150px">
-              ${!hasGw && c.gw_model ? `<option value="${esc(c.gw_model)}" selected>${esc(c.gw_model)}</option>` : ""}
-              ${gwOptions || `<option value="">—</option>`}
-            </select>
-          </div>
-        </div>
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_key"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="zenKey" type="password" autocomplete="off" placeholder="${esc(
-              c.zen_key ? t("set.zen_key.saved_ph") : t("set.zen_key.ph")
-            )}" />
-            <button class="chip" data-act="zen-key-save">${esc(t("btn.save"))}</button>
-          </div>
-        </div>
-        <div class="set-ctl-row">
-          <div class="set-l" style="flex-basis:100%"><b>${esc(t("set.zen_model"))}</b></div>
-          <div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="zenModel" data-change="zen-model" value="${esc(c.zen_model || "")}" placeholder="gpt-5-mini" />
-          </div>
-        </div>
-      </div>
-    </div>`;
-  }
-
-  function pageAbout() {
-    return `<div class="pw-page">
-      <div class="pw-title">${esc(t("g.about"))}</div>
-      <div class="pw-about">
-        <svg class="mark" viewBox="140 140 744 744" aria-hidden="true">
-          <path d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" />
-          <circle cx="738.27" cy="285.73" r="72" />
-        </svg>
-        <b>Atoll</b>
-      </div>
-      <div class="set-card">
-        ${row(t("set.about.version"), "", `<span class="set-val">${esc(S.appVersion ? "v" + S.appVersion : "—")}</span>`)}
-        ${row(t("set.about.config"), "", `<span class="set-val">${esc(S.cfgPath || "—")}</span>`)}
-        ${row(
-          t("set.about.updates"),
-          t("set.about.updates.desc"),
-          `<span class="set-val">${esc(t("set.about.updates.manual"))}</span>`
-        )}
-        ${row(
-          t("set.about.onboarding"),
-          "",
-          `<button class="chip" data-act="onboarding-open">${esc(t("set.about.onboarding.open"))}</button>`
-        )}
-      </div>
-    </div>`;
-  }
 
   /* ── v3 规格序列化 / 回填 ────────────────────────────────────────
    * 表单字段 → 契约 §2.1 的 AgentAdapterSpec JSON；
@@ -643,13 +474,204 @@
       </div>
       ${discCard}
       <div class="set-card">
-        <div class="set-h">交互与提醒</div>
-        ${row("允许在岛内直接审批（Allow / Deny）", "", sw("agent-inline-approval", !!a.inline_approval))}
-        ${row("长任务完成 / 等待审批柔和提示音（全屏静音）", "", sw("agent-sound-notify", !!a.sound_notify))}
+        <div class="set-h">${esc(isEn() ? "Bridge & Notifications" : "桥接与通知")}</div>
+        ${row(t("set.agent.inline_approval"), t("set.agent.inline_approval.desc"), sw("agent-inline-approval", !!a.inline_approval), {
+          k: "inline_approval", kw: "inline approval 审批 allow deny",
+        })}
+        ${row(t("set.agent.sound_notify"), t("set.agent.sound_notify.desc"), sw("agent-sound-notify", !!a.sound_notify), {
+          k: "sound_notify", kw: "sound 提示音 通知 notify",
+        })}
+        ${f.ctlRow(
+          { k: "bridge_port", title: t("set.agents.bridge_port"), desc: t("set.agents.bridge_port.desc"), kw: "bridge port 端口 桥接" },
+          t("set.agents.bridge_port"),
+          t("set.agents.bridge_port.desc"),
+          `<div class="set-form">${num("agentBridgePort", a.bridge_port || 17850, 1024, 65535, 1, 'data-change="bridge-port"')}
+            <button class="chip" data-act="bridge-port-save">${esc(t("btn.save"))}</button></div>`
+        )}
+        ${f.ctlRow(
+          { k: "sound_min_secs", title: t("set.agents.sound_min"), desc: t("set.agents.sound_min.desc"), kw: "sound 时长 秒 min" },
+          t("set.agents.sound_min"),
+          t("set.agents.sound_min.desc"),
+          `<div class="set-form">${num("agentSoundMin", a.sound_min_secs || 30, 5, 600, 1, 'data-change="agent-sound-min"')}<span class="dim">s</span></div>`
+        )}
+        ${f.ctlRow(
+          { k: "notify_events", title: t("set.agents.notify_events"), desc: t("set.agents.notify_events.desc"), kw: "notify event 事件 done wait error low_quota" },
+          t("set.agents.notify_events"),
+          t("set.agents.notify_events.desc"),
+          `<div class="chips">${["done", "wait", "error", "low_quota"].map((v) =>
+            `<label class="set-check"><input type="checkbox" data-change="notify-event" data-v="${v}" ${
+              (a.notify_events || []).includes(v) ? "checked" : ""
+            }/> ${esc(t("set.notify." + v))}</label>`).join("")}</div>`
+        )}
+        ${row(t("set.agents.quiet"), t("set.agents.quiet.desc"), sw("agent-quiet-hours", !!a.quiet_hours), {
+          k: "quiet_hours", kw: "quiet hours 静默 勿扰 dnd",
+        })}
+        ${f.ctlRow(
+          { k: "quiet_times", title: t("set.agents.quiet_start") + " — " + t("set.agents.quiet_end"), desc: t("set.agents.quiet.desc"), kw: "quiet start end 时段 time" },
+          t("set.agents.quiet_start") + " — " + t("set.agents.quiet_end"),
+          "",
+          `<div class="set-form">
+            <input class="set-in" type="time" data-change="quiet-start" value="${esc(a.quiet_start || "22:00")}" />
+            <input class="set-in" type="time" data-change="quiet-end" value="${esc(a.quiet_end || "08:00")}" />
+          </div>`
+        )}
       </div>`;
   }
 
+  /* ── 天气页 ──────────────────────────────────────────────────── */
+  /* ── 额度页 ──────────────────────────────────────────────────── */
+  function methodHtml(a, m) {
+    const app = esc(a.app || "");
+    const id = esc(m.id || "");
+    const label = esc(m.label || m.id || "");
+    const placeholder = m.placeholder ? esc(m.placeholder) : "";
+    const hint = m.hint ? esc(m.hint) : "";
+    const configured = !!m.configured;
+
+    if (m.type === "key" || m.type === "relay") {
+      const ph = configured ? esc(t("set.quota.saved")) : placeholder || hint || label;
+      const tr = S.quotaProviders.test || {};
+      const testRes = tr[m.id];
+      const testOut = testRes
+        ? `<div class="set-out ${testRes.ok ? "ok" : "bad"}"><span class="k">${testRes.ok ? "✓" : "✕"}</span><span>${esc(
+            testRes.ok ? String(testRes.detail || "连接成功") : `${testRes.hint || "测试失败"}：${testRes.message || ""}`
+          )}</span></div>`
+        : "";
+      const baseRow =
+        m.type === "relay"
+          ? `<div class="set-ctl-row">
+              <div class="set-l" style="flex-basis:100%"><b>${esc(isEn() ? "Relay Base URL" : "中转站 Base URL")}</b></div>
+              <div class="set-form" style="flex-basis:100%">
+                <input class="set-in grow" id="relayBase" data-change="relay-base" value="${esc(
+                  m.base_url || S.quotaProviders.relay_base || ""
+                )}" placeholder="https://your-relay.example.com" />
+              </div>
+            </div>`
+          : "";
+      return `<div class="q-method">
+        ${baseRow}
+        <div class="q-method-head"><b>${label}</b>${
+          configured
+            ? `<span class="q-tag ok">${esc(t("set.quota.configured"))}</span>`
+            : `<span class="q-tag">${esc(t("set.quota.unconfigured"))}</span>`
+        }</div>
+        <div class="set-form">
+          <input class="set-in grow" id="qk-${id}" type="password" autocomplete="off" placeholder="${ph}" />
+          <button class="chip" data-act="quota-key-save" data-provider="${id}" data-app="${app}">${esc(t("btn.save"))}</button>
+          <button class="chip" data-act="quota-test-key" data-provider="${id}" data-app="${app}">${esc(isEn() ? "Test" : "测试连接")}</button>
+          ${configured ? `<button class="chip plain" data-act="quota-key-clear" data-provider="${id}" data-app="${app}">${esc(t("set.quota.clear"))}</button>` : ""}
+        </div>
+        ${testOut}
+        ${hint && !configured ? `<div class="set-sub">${hint}</div>` : ""}
+      </div>`;
+    }
+
+    return `<div class="q-method">
+      <div class="q-method-head"><b>${label}</b>${
+        configured
+          ? `<span class="q-tag ok">${esc(t("set.quota.connected"))}</span>`
+          : `<span class="q-tag">${esc(t("set.quota.disconnected"))}</span>`
+      }</div>
+      <div class="chips">
+        <button class="chip" data-act="quota-connect" data-app="${app}">${esc(t("set.quota.connect"))}</button>
+        <button class="chip plain" data-act="quota-finish" data-app="${app}">${esc(t("set.quota.finish"))}</button>
+        ${configured ? `<button class="chip plain" data-act="quota-disconnect" data-provider="${id}">${esc(t("set.quota.disconnect"))}</button>` : ""}
+      </div>
+      ${hint ? `<div class="set-sub">${hint}</div>` : ""}
+    </div>`;
+  }
+
+  function providerCard(a) {
+    const app = esc(a.app || "");
+    const name = esc(a.name || a.app || "");
+    const tags = [
+      a.active ? `<span class="q-tag ok">${esc(t("set.quota.on_island"))}</span>` : "",
+      a.auto_detected ? `<span class="q-tag ok">${esc(isEn() ? "Auto-detected" : "本地已就绪")}</span>` : "",
+      a.installed ? `<span class="q-tag">${esc(t("set.quota.installed"))}</span>` : "",
+    ].join("");
+    const methods = Array.isArray(a.methods) ? a.methods : [];
+    const methodsHtml = methods.length
+      ? methods.map((m) => methodHtml(a, m)).join("")
+      : `<div class="set-sub">${esc(a.note || t("set.quota.local_note"))}</div>`;
+    const noteHtml = a.note && methods.length ? `<div class="set-sub">${esc(a.note)}</div>` : "";
+    return `<div class="set-card q-provider">
+      <div class="q-provider-head"><span class="q-provider-name">${name}</span>${tags}</div>
+      ${noteHtml}
+      ${methodsHtml}
+    </div>`;
+  }
+
+  function pageQuota() {
+    const q = quotaCfg();
+    const agents = S.quotaProviders.agents || [];
+    const loading = S.quotaProviders.loading
+      ? `<div class="set-out"><span class="k">…</span><span>${esc(t("set.quota.loading"))}</span></div>`
+      : "";
+    const err = S.quotaProviders.error
+      ? `<div class="set-out bad"><span class="k">!</span><span>${esc(S.quotaProviders.error)}</span></div>`
+      : "";
+    const cards = agents.length
+      ? agents.map((a) => providerCard(a)).join("")
+      : loading
+      ? ""
+      : `<div class="set-card"><div class="set-row" style="flex-direction:column;align-items:flex-start;gap:8px;padding:10px 0">
+          <b>还没有已接入的 Agent</b>
+          <span style="font-size:12px;color:var(--t3)">开箱默认不预置任何 Agent。在「Agent 接入」添加后，岛上与这里会自动同步显示对应 Agent 的额度、积分或用量。</span>
+          <button class="chip on" data-act="goto-agents-page">前往添加 Agent</button>
+        </div></div>`;
+    const showAll = agentsCfg().quota_show_all !== false;
+    const alertPercent = Number(q.alert_percent) || 20;
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.quota"))}</div>
+      <div class="set-hint">${esc(t("set.quota.desc"))}</div>
+      <div class="set-card">
+        ${row(
+          isEn() ? "Show all configured Agents" : "显示所有已配置 / 已绑定的 Agent",
+          isEn()
+            ? "Off = only running Agents. On = keep showing remaining quota after closing the IDE."
+            : "关闭后仅显示正在运行的 Agent；开启后关掉 IDE 也能看到剩余积分与重置倒计时（运行中的排前面并亮标）",
+          sw("quota-show-all", showAll),
+          { k: "quota_show_all", kw: "agent 显示 全部" }
+        )}
+        ${row(
+          t("set.quota.refresh"),
+          t("set.quota.refresh.desc"),
+          seg("quota-refresh", Number(q.refresh_secs) || 30, [
+            { v: 30, label: "30 s" },
+            { v: 60, label: "1 min" },
+            { v: 300, label: "5 min" },
+            { v: 900, label: "15 min" },
+          ]),
+          { k: "refresh_secs", kw: "refresh 刷新 频率 interval 秒" }
+        )}
+        ${row(
+          t("set.quota.display_mode"),
+          t("set.quota.display_mode.desc"),
+          seg("quota-display-mode", q.display_mode || "remaining", [
+            { v: "remaining", label: t("set.quota.display_mode.remaining") },
+            { v: "used", label: t("set.quota.display_mode.used") },
+          ]),
+          { k: "display_mode", kw: "remaining 剩余 used 已用 口径" }
+        )}
+        ${row(t("set.quota.alert"), t("set.quota.alert.desc"), sw("quota-alert", !!q.alert_enabled), {
+          k: "alert_enabled", kw: "alert 预警 阈值 threshold 配额 quota",
+        })}
+        ${f.ctlRow(
+          { k: "alert_percent", title: t("set.quota.alert_percent"), desc: "", kw: "alert 阈值 percent 百分比" },
+          t("set.quota.alert_percent"),
+          "",
+          `<div class="set-form">${select("quotaAlertPercent", [10, 20, 30, 50].map((n) => ({ v: n, label: n + " %" })), alertPercent, 'data-change="alert-percent"')}</div>`
+        )}
+        ${row(t("set.quota.forecast"), t("set.quota.forecast.desc"), sw("quota-forecast", !!q.forecast_warn), {
+          k: "forecast_warn", kw: "forecast 预测 耗尽 burn",
+        })}
+        ${S.quotaProviders.proxy ? `<div class="set-sub">${esc(isEn() ? "Current network: " : "当前网络：")}${esc(S.quotaProviders.proxy)}</div>` : ""}
+      </div>
+      ${loading}${err}${cards}
+    </div>`;
+  }
+
   f.renderers = Object.assign(f.renderers || {}, {
-    pageHotkeys, pageAbout, pageAgents, buildAdapterSpecFromForm, formStateFromSpec, renderDiagBody, mergedRows,
+    pageQuota, pageAgents, buildAdapterSpecFromForm, formStateFromSpec, renderDiagBody, mergedRows,
   });
 })(window.Atoll);

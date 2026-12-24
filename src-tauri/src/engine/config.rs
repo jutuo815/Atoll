@@ -98,6 +98,69 @@ impl Default for AppearanceCfg {
     }
 }
 
+/// 全屏应用 / 游戏时的避让策略：hide（隐藏并停用悬停，默认）| keep（只收起不拦悬停）| off（从不）。
+/// 兼容旧配置的 bool 写法：true → hide，false → off。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FullscreenMode {
+    #[default]
+    Hide,
+    Keep,
+    Off,
+}
+
+impl FullscreenMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FullscreenMode::Hide => "hide",
+            FullscreenMode::Keep => "keep",
+            FullscreenMode::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "keep" => FullscreenMode::Keep,
+            "off" | "none" | "false" => FullscreenMode::Off,
+            _ => FullscreenMode::Hide,
+        }
+    }
+
+    /// 是否需要向前端/托盘发全屏事件（off 时完全不管）
+    pub fn enabled(self) -> bool {
+        self != FullscreenMode::Off
+    }
+
+    /// 是否停用悬停 / 托盘唤出（仅 hide 档）
+    pub fn blocks_hover(self) -> bool {
+        self == FullscreenMode::Hide
+    }
+}
+
+impl Serialize for FullscreenMode {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for FullscreenMode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = FullscreenMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("fullscreen mode string (hide/keep/off) or legacy bool")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v { FullscreenMode::Hide } else { FullscreenMode::Off })
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FullscreenMode::parse(v))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 /// 通用交互与桌面行为（General）
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -108,14 +171,20 @@ pub struct UiCfg {
     pub autostart: bool,
     /// 鼠标离开岛后多久自动合上（毫秒：800 / 1500 / 3000）
     pub hover_close_ms: u32,
-    /// 全屏应用 / 游戏时自动隐藏、停用边缘悬停
-    pub fullscreen_avoid: bool,
+    /// 全屏应用 / 游戏时的避让策略（hide / keep / off），兼容旧 bool
+    pub fullscreen_avoid: FullscreenMode,
     /// 悬停展开延迟（毫秒）
     pub hover_expand_ms: u32,
     /// 展开态切页防抖（毫秒）
     pub hover_switch_ms: u32,
     /// 首次启动引导是否已完成（完成过就不再自动弹出）
     pub onboarding_done: bool,
+    /// 统一暂停 / 勿扰：暂停后停止展开与提醒，长条显示「已暂停」；默认关
+    pub paused: bool,
+    /// 展开时记住上次停留的页；默认开
+    pub remember_last_page: bool,
+    /// 滚轮切页速度：slow | normal | fast；默认 normal
+    pub wheel_speed: String,
 }
 
 impl Default for UiCfg {
@@ -124,10 +193,13 @@ impl Default for UiCfg {
             lang: "system".into(),
             autostart: false,
             hover_close_ms: 1500,
-            fullscreen_avoid: true,
+            fullscreen_avoid: FullscreenMode::Hide,
             hover_expand_ms: 180,
             hover_switch_ms: 70,
             onboarding_done: false,
+            paused: false,
+            remember_last_page: true,
+            wheel_speed: "normal".into(),
         }
     }
 }
@@ -141,6 +213,12 @@ pub struct WxCfg {
     /// "qweather"（和风天气官方，失败自动兜底）| "open-meteo"（只用 Open-Meteo）
     pub source: String,
     pub qweather: QWeatherCfg,
+    /// 温度单位："c"（℃）/ "f"（℉）；默认 ℃
+    pub unit: String,
+    /// 天气预警提醒开关（有暴雨/高温/寒潮等预警时显示并提醒）；默认开
+    pub alert_notify: bool,
+    /// 天气刷新频率（分钟）：30 / 60 / 180；默认 60
+    pub refresh_min: u32,
 }
 
 impl Default for WxCfg {
@@ -152,6 +230,9 @@ impl Default for WxCfg {
             place: "北京".into(),
             source: "open-meteo".into(),
             qweather: QWeatherCfg::default(),
+            unit: "c".into(),
+            alert_notify: true,
+            refresh_min: 60,
         }
     }
 }
@@ -202,6 +283,14 @@ pub struct AgentsCfg {
     pub bridge_port: u16,
     /// 额度页是否显示所有已添加的 Agent（含未运行）；默认开。关闭后仅显示运行中的 Agent
     pub quota_show_all: bool,
+    /// 通知事件类型（done / wait / error / low_quota）；默认完成 + 等审批 + 出错
+    pub notify_events: Vec<String>,
+    /// 静默时段（勿扰）：开启后时段内不播放提示音；默认关
+    pub quiet_hours: bool,
+    /// 静默开始时间 HH:MM；默认 22:00
+    pub quiet_start: String,
+    /// 静默结束时间 HH:MM；默认 08:00
+    pub quiet_end: String,
 }
 
 impl Default for AgentsCfg {
@@ -215,6 +304,95 @@ impl Default for AgentsCfg {
             sound_min_secs: 30,
             bridge_port: 17850,
             quota_show_all: true,
+            notify_events: vec!["done".into(), "wait".into(), "error".into()],
+            quiet_hours: false,
+            quiet_start: "22:00".into(),
+            quiet_end: "08:00".into(),
+        }
+    }
+}
+
+/// 额度与用量显示口径（P1）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuotaCfg {
+    /// 刷新频率（秒）：30 / 60 / 300 / 900；默认 30
+    pub refresh_secs: u32,
+    /// 显示口径：remaining（剩余为主，默认）| used（已用为主）
+    pub display_mode: String,
+    /// 低额度预警开关；默认关
+    pub alert_enabled: bool,
+    /// 低额度预警阈值（剩余百分比，1–100）；默认 20
+    pub alert_percent: u32,
+    /// 耗尽预测提醒：按当前消耗速度预计重置前用完时提醒；默认关
+    pub forecast_warn: bool,
+}
+
+impl Default for QuotaCfg {
+    fn default() -> Self {
+        Self {
+            refresh_secs: 30,
+            display_mode: "remaining".into(),
+            alert_enabled: false,
+            alert_percent: 20,
+            forecast_warn: false,
+        }
+    }
+}
+
+/// 日历设置（P1）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CalendarCfg {
+    /// 周起始日：mon（周一，默认）| sun（周日）
+    pub week_start: String,
+    /// 显示农历；默认开
+    pub show_lunar: bool,
+    /// 显示节气；默认开
+    pub show_terms: bool,
+    /// 显示法定节假日 / 调休（含班/休角标）；默认开
+    pub show_holidays: bool,
+    /// 显示视图：month（月历，默认）| list（下个节日倒计时）
+    pub view: String,
+}
+
+impl Default for CalendarCfg {
+    fn default() -> Self {
+        Self {
+            week_start: "mon".into(),
+            show_lunar: true,
+            show_terms: true,
+            show_holidays: true,
+            view: "month".into(),
+        }
+    }
+}
+
+/// 统一热键表（P0+P1）。clip/search/stash 与旧字段 clip.hotkey 等双向同步，
+/// 旧配置在 hotkey_rev<2 时自动回填；新动作留空 = 未绑定。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeysCfg {
+    pub clip: String,
+    pub search: String,
+    pub stash: String,
+    /// 显示 / 隐藏岛
+    pub toggle_island: String,
+    /// 暂停 / 恢复 Island
+    pub toggle_pause: String,
+    /// 打开设置
+    pub open_prefs: String,
+}
+
+impl Default for HotkeysCfg {
+    fn default() -> Self {
+        Self {
+            clip: "Alt+Shift+S".into(),
+            search: "Alt+Space".into(),
+            stash: "Alt+V".into(),
+            toggle_island: String::new(),
+            toggle_pause: String::new(),
+            open_prefs: String::new(),
         }
     }
 }
@@ -240,6 +418,16 @@ pub struct ClipCfg {
     pub to: String,
     /// 送 OCR 的模型名（Zen 的免费通道）
     pub zen_model: String,
+    /// 截图保存目录；留空 = 默认 %APPDATA%\atoll\shots
+    pub save_dir: String,
+    /// 截图格式：png（默认）| jpeg
+    pub format: String,
+    /// 框选后自动保存到保存目录；默认开
+    pub auto_save: bool,
+    /// 保留最近截图数量（5–500）；默认 60
+    pub keep_count: u32,
+    /// OCR 识别语言：zh-en（默认）| en | ja
+    pub ocr_lang: String,
 }
 
 impl Default for ClipCfg {
@@ -254,6 +442,11 @@ impl Default for ClipCfg {
             zen_key: String::new(),
             to: "中文".into(),
             zen_model: "gpt-5-mini".into(),
+            save_dir: String::new(),
+            format: "png".into(),
+            auto_save: true,
+            keep_count: 60,
+            ocr_lang: "zh-en".into(),
         }
     }
 }
@@ -264,12 +457,24 @@ impl Default for ClipCfg {
 pub struct SearchCfg {
     /// 叫出可激活搜索窗的全局热键（岛本体收不到键盘，打字只能在那个窗里）
     pub hotkey: String,
+    /// 索引范围：files / apps / stash / ocr 的子集；默认全选
+    pub scope: Vec<String>,
+    /// 排除目录（每行一个，支持 %VAR% 环境变量）；默认空
+    pub exclude_dirs: Vec<String>,
+    /// 最大结果数（5–50）；默认 20
+    pub max_results: u32,
+    /// 搜到应用后回车行为：focus（聚焦已开窗口，默认）| new（新开实例）
+    pub app_action: String,
 }
 
 impl Default for SearchCfg {
     fn default() -> Self {
         Self {
             hotkey: "Alt+Space".into(),
+            scope: vec!["files".into(), "apps".into(), "stash".into(), "ocr".into()],
+            exclude_dirs: Vec::new(),
+            max_results: 20,
+            app_action: "focus".into(),
         }
     }
 }
@@ -288,6 +493,14 @@ pub struct StashCfg {
     pub max_days: u32,
     /// 应用黑名单：来自这些进程（exe 名，不带 .exe，不区分大小写）的复制不收录
     pub blacklist: Vec<String>,
+    /// 收录类型：text / image / file 的子集；默认全选
+    pub capture_types: Vec<String>,
+    /// 单条文本上限（MB：1 / 4 / 16 / 64）；默认 4
+    pub max_text_mb: u32,
+    /// 单条图片上限（MB：5 / 10 / 25 / 50）；默认 10
+    pub max_image_mb: u32,
+    /// 总存储上限（GB：1 / 2 / 4 / 8 / 16）；默认 2
+    pub max_storage_gb: u32,
 }
 
 impl Default for StashCfg {
@@ -297,6 +510,10 @@ impl Default for StashCfg {
             auto_capture: true,
             max_items: 200,
             max_days: 30,
+            capture_types: vec!["text".into(), "image".into(), "file".into()],
+            max_text_mb: 4,
+            max_image_mb: 10,
+            max_storage_gb: 2,
             blacklist: vec![
                 "1password".into(),
                 "1passwordconsole".into(),
@@ -334,7 +551,13 @@ pub struct Config {
     pub search: SearchCfg,
     /// 剪贴板中转站（热键 / 收录 / 保留 / 黑名单）
     pub stash: StashCfg,
-    /// 热键默认值迁移版本（0/缺省 = 老的 Alt+S / Alt+`；1 = Alt+Space / Alt+Shift+S）
+    /// 额度显示口径 / 刷新 / 预警（P1）
+    pub quota: QuotaCfg,
+    /// 日历显示设置（P1）
+    pub calendar: CalendarCfg,
+    /// 统一热键表（P0+P1）；legacy clip.hotkey / search.hotkey / stash.hotkey 与其同步
+    pub hotkeys: HotkeysCfg,
+    /// 热键默认值迁移版本（0/缺省 = 老的 Alt+S / Alt+`；1 = Alt+Space / Alt+Shift+S；2 = 已迁入统一 hotkeys 表）
     /// 显式字段级 default：容器上的 #[serde(default)] 会让缺省值取 Config::default() 的 1，老配置就迁不动了
     #[serde(default)]
     pub hotkey_rev: u32,
@@ -346,6 +569,9 @@ pub struct Config {
     /// 自定义代理 URL（如 http://127.0.0.1:7890）；留空 = 自动跟随环境变量 / Windows 系统代理
     #[serde(default)]
     pub proxy_url: String,
+    /// 日志级别：error | info（默认）| debug
+    #[serde(default)]
+    pub log_level: String,
     /// 轻量版本检查与一键热更新（manifest JSON 地址；为空则只做本地检查）
     pub updates: UpdateCfg,
     /// 模块开关；没写就是模块自己的默认值
@@ -361,6 +587,8 @@ pub struct Config {
 pub struct UpdateCfg {
     pub enabled: bool,
     pub manifest_url: String,
+    /// 启动后自动检查更新（只检查、不自动下载）；默认关（保持现状）
+    pub auto_check: bool,
 }
 
 /// 前端 get_config 返回给 UI 的密钥占位符：只表达「已配置」，不下发真实明文。
@@ -378,12 +606,16 @@ impl Default for Config {
             modules: BTreeMap::new(),
             privacy: true,
             proxy_url: String::new(),
+            log_level: "info".into(),
             updates: UpdateCfg::default(),
             agents: AgentsCfg::default(),
             clip: ClipCfg::default(),
             search: SearchCfg::default(),
             stash: StashCfg::default(),
-            hotkey_rev: 1,
+            quota: QuotaCfg::default(),
+            calendar: CalendarCfg::default(),
+            hotkeys: HotkeysCfg::default(),
+            hotkey_rev: 2,
             bar_rev: 2,
         }
     }
@@ -411,25 +643,263 @@ fn rename_tray_to_clipboard(side: &mut Vec<String>) -> bool {
     changed
 }
 
+/// 多选枚举归一：去重、只保留白名单内的值；结果为空时回退 `fallback`。
+/// 输入已经全合法且无重复时保持原顺序不变。
+fn normalize_subset(input: &[String], allowed: &[&str], fallback: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in input {
+        let t = s.trim().to_ascii_lowercase();
+        if allowed.contains(&t.as_str()) && !out.iter().any(|x| x == &t) {
+            out.push(t);
+        }
+    }
+    if out.is_empty() {
+        out = fallback.iter().map(|s| s.to_string()).collect();
+    }
+    out
+}
+
+/// HH:MM 时间归一：非法写法回退默认值。
+fn normalize_hhmm(s: &str, fallback: &str) -> String {
+    let t = s.trim();
+    let mut it = t.split(':');
+    let h = it.next().and_then(|x| x.parse::<u32>().ok());
+    let m = it.next().and_then(|x| x.parse::<u32>().ok());
+    if it.next().is_none() && matches!((h, m), (Some(h), Some(m)) if h < 24 && m < 60) {
+        format!("{:02}:{:02}", h.unwrap(), m.unwrap())
+    } else {
+        fallback.to_string()
+    }
+}
+
 pub fn path() -> PathBuf {
     crate::engine::paths::config_file()
 }
 
 impl Config {
-    /// 老配置（缺 hotkey_rev）里如果还是旧默认热键，迁到方案默认的 Alt+Space / Alt+Shift+S。
-    /// 只迁一次；用户自己改过别的键就不动。返回是否发生了改动。
+    /// 热键迁移（分两版，只迁一次）：
+    /// rev 0→1：旧默认 Alt+S / Alt+` 迁到 Alt+Space / Alt+Shift+S（用户自改过的不覆盖）；
+    /// rev 1→2：把 legacy clip/search/stash 热键回填进统一 hotkeys 表（新动作留空 = 未绑定），
+    ///           之后统一表为唯一事实来源，legacy 字段始终与它同步，旧代码/旧前端仍可读。
+    /// 返回是否发生了改动。
     pub fn migrate_hotkeys(&mut self) -> bool {
-        if self.hotkey_rev >= 1 {
-            return false;
+        let mut changed = false;
+        if self.hotkey_rev < 1 {
+            if self.search.hotkey == "Alt+S" {
+                self.search.hotkey = "Alt+Space".into();
+            }
+            if self.clip.hotkey == "Alt+`" {
+                self.clip.hotkey = "Alt+Shift+S".into();
+            }
+            self.hotkey_rev = 1;
+            changed = true;
         }
-        if self.search.hotkey == "Alt+S" {
-            self.search.hotkey = "Alt+Space".into();
+        if self.hotkey_rev < 2 {
+            // 统一表里的 clip/search/stash 若是默认值，则以 legacy 字段为准（回填）；
+            // 统一表已有自定义值（手改新键）则保留，避免覆盖。
+            let def = HotkeysCfg::default();
+            if self.hotkeys.clip == def.clip && !self.clip.hotkey.trim().is_empty() {
+                self.hotkeys.clip = self.clip.hotkey.clone();
+            }
+            if self.hotkeys.search == def.search && !self.search.hotkey.trim().is_empty() {
+                self.hotkeys.search = self.search.hotkey.clone();
+            }
+            if self.hotkeys.stash == def.stash && !self.stash.hotkey.trim().is_empty() {
+                self.hotkeys.stash = self.stash.hotkey.clone();
+            }
+            self.hotkey_rev = 2;
+            changed = true;
         }
-        if self.clip.hotkey == "Alt+`" {
-            self.clip.hotkey = "Alt+Shift+S".into();
+        // 统一表为唯一事实来源：同步回 legacy 字段
+        if self.clip.hotkey != self.hotkeys.clip {
+            self.clip.hotkey = self.hotkeys.clip.clone();
+            changed = true;
         }
-        self.hotkey_rev = 1;
-        true
+        if self.search.hotkey != self.hotkeys.search {
+            self.search.hotkey = self.hotkeys.search.clone();
+            changed = true;
+        }
+        if self.stash.hotkey != self.hotkeys.stash {
+            self.stash.hotkey = self.hotkeys.stash.clone();
+            changed = true;
+        }
+        changed
+    }
+
+    /// 配置值归一化（读盘与保存两侧共用）：枚举字面量回退默认、数值夹到合法区间。
+    /// 返回是否发生了改动（load 时用于决定是否写回）。# 不会碰凭据。
+    pub fn normalize(&mut self) -> bool {
+        let before = serde_json::to_string(self).unwrap_or_default();
+        self.window.edge = normalize_edge(&self.window.edge);
+        if !self.window.anchor.is_finite() {
+            self.window.anchor = 0.5;
+        }
+        self.window.anchor = self.window.anchor.clamp(0.0, 1.0);
+
+        self.appearance.font_size = if self.appearance.font_size.is_finite() {
+            self.appearance.font_size.clamp(11.0, 18.0)
+        } else {
+            14.0
+        };
+        self.appearance.scale = if self.appearance.scale.is_finite() {
+            self.appearance.scale.clamp(0.8, 1.3)
+        } else {
+            1.0
+        };
+        self.appearance.radius = match self.appearance.radius.as_str() {
+            "square" => "square".into(),
+            _ => "round".into(),
+        };
+
+        self.ui.lang = match self.ui.lang.as_str() {
+            "en" | "system" => self.ui.lang.clone(),
+            _ => "zh".into(),
+        };
+        self.ui.hover_close_ms = self.ui.hover_close_ms.clamp(200, 10_000);
+        self.ui.hover_expand_ms = self.ui.hover_expand_ms.clamp(0, 1000);
+        self.ui.hover_switch_ms = self.ui.hover_switch_ms.clamp(0, 600);
+        self.ui.wheel_speed = match self.ui.wheel_speed.as_str() {
+            "slow" | "fast" => self.ui.wheel_speed.clone(),
+            _ => "normal".into(),
+        };
+
+        self.weather.source = match self.weather.source.as_str() {
+            "qweather" => "qweather".into(),
+            _ => "open-meteo".into(),
+        };
+        self.weather.unit = match self.weather.unit.as_str() {
+            "f" | "fahrenheit" => "f".into(),
+            _ => "c".into(),
+        };
+        self.weather.refresh_min = match self.weather.refresh_min {
+            30 | 60 | 180 => self.weather.refresh_min,
+            _ => 60,
+        };
+
+        self.agents.sound_min_secs = self.agents.sound_min_secs.clamp(5, 600);
+        if self.agents.bridge_port < 1024 {
+            self.agents.bridge_port = 17850;
+        }
+        self.agents.notify_events = normalize_subset(
+            &self.agents.notify_events,
+            &["done", "wait", "error", "low_quota"],
+            &["done", "wait", "error"],
+        );
+        self.agents.quiet_start = normalize_hhmm(&self.agents.quiet_start, "22:00");
+        self.agents.quiet_end = normalize_hhmm(&self.agents.quiet_end, "08:00");
+
+        self.quota.refresh_secs = match self.quota.refresh_secs {
+            30 | 60 | 300 | 900 => self.quota.refresh_secs,
+            _ => 30,
+        };
+        self.quota.display_mode = match self.quota.display_mode.as_str() {
+            "used" => "used".into(),
+            _ => "remaining".into(),
+        };
+        self.quota.alert_percent = self.quota.alert_percent.clamp(1, 100);
+
+        self.calendar.week_start = match self.calendar.week_start.as_str() {
+            "sun" => "sun".into(),
+            _ => "mon".into(),
+        };
+        self.calendar.view = match self.calendar.view.as_str() {
+            "list" => "list".into(),
+            _ => "month".into(),
+        };
+
+        self.clip.format = match self.clip.format.as_str() {
+            "jpeg" | "jpg" => "jpeg".into(),
+            _ => "png".into(),
+        };
+        self.clip.keep_count = self.clip.keep_count.clamp(5, 500);
+        self.clip.ocr_lang = match self.clip.ocr_lang.as_str() {
+            "en" | "ja" | "zh-en" => self.clip.ocr_lang.clone(),
+            _ => "zh-en".into(),
+        };
+        self.clip.route = match self.clip.route.as_str() {
+            "compat" | "zen" | "magpie" => self.clip.route.clone(),
+            _ => "off".into(),
+        };
+
+        self.search.scope = normalize_subset(
+            &self.search.scope,
+            &["files", "apps", "stash", "ocr"],
+            &["files", "apps", "stash", "ocr"],
+        );
+        self.search.exclude_dirs = self
+            .search
+            .exclude_dirs
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.search.max_results = self.search.max_results.clamp(5, 50);
+        self.search.app_action = match self.search.app_action.as_str() {
+            "new" => "new".into(),
+            _ => "focus".into(),
+        };
+
+        self.stash.capture_types = normalize_subset(
+            &self.stash.capture_types,
+            &["text", "image", "file"],
+            &["text", "image", "file"],
+        );
+        self.stash.max_text_mb = self.stash.max_text_mb.clamp(1, 64);
+        self.stash.max_image_mb = self.stash.max_image_mb.clamp(1, 50);
+        self.stash.max_storage_gb = self.stash.max_storage_gb.clamp(1, 16);
+        self.stash.max_items = self.stash.max_items.clamp(10, 2000);
+        self.stash.max_days = self.stash.max_days.clamp(1, 365);
+
+        self.log_level = match self.log_level.as_str() {
+            "error" | "debug" => self.log_level.clone(),
+            _ => "info".into(),
+        };
+
+        // 统一热键表与 legacy 单向同步（统一表为准，空串 = 未绑定，不在此处回退默认）
+        self.clip.hotkey = self.hotkeys.clip.clone();
+        self.search.hotkey = self.hotkeys.search.clone();
+        self.stash.hotkey = self.hotkeys.stash.clone();
+
+        let after = serde_json::to_string(self).unwrap_or_default();
+        before != after
+    }
+
+    /// 「恢复本页默认值」：返回该设置页对应配置子树（JSON 片段），由前端合并保存。
+    /// 未知页面返回空对象。
+    pub fn page_defaults(page: &str) -> serde_json::Value {
+        use serde_json::json;
+        let d = Config::default();
+        match page {
+            "general" => json!({
+                "ui": { "lang": d.ui.lang, "autostart": d.ui.autostart, "paused": d.ui.paused,
+                        "fullscreen_avoid": d.ui.fullscreen_avoid },
+                "privacy": d.privacy,
+            }),
+            "appearance" => json!({ "theme": d.theme, "appearance": d.appearance }),
+            "dock" => json!({
+                "window": { "edge": d.window.edge, "anchor": d.window.anchor, "monitor": d.window.monitor },
+                "bar": d.bar,
+                "ui": { "hover_close_ms": d.ui.hover_close_ms, "hover_expand_ms": d.ui.hover_expand_ms,
+                        "hover_switch_ms": d.ui.hover_switch_ms, "remember_last_page": d.ui.remember_last_page,
+                        "wheel_speed": d.ui.wheel_speed },
+            }),
+            "weather" => json!({ "weather": d.weather }),
+            "calendar" => json!({ "calendar": d.calendar }),
+            "agents" => json!({ "agents": d.agents }),
+            "quota" => json!({ "quota": d.quota, "agents": { "quota_show_all": d.agents.quota_show_all } }),
+            "clipboard" => json!({ "stash": d.stash }),
+            "search" => json!({ "search": d.search }),
+            "clip" => json!({ "clip": d.clip }),
+            "hotkeys" => json!({
+                "hotkeys": d.hotkeys,
+                "clip": { "hotkey": d.hotkeys.clip },
+                "search": { "hotkey": d.hotkeys.search },
+                "stash": { "hotkey": d.hotkeys.stash },
+            }),
+            "network" => json!({ "proxy_url": d.proxy_url, "updates": d.updates }),
+            "data" => json!({ "log_level": d.log_level }),
+            _ => json!({}),
+        }
     }
 
     /// 长条布局一次性迁移（分两个版本阶段，只迁一次）：
@@ -486,7 +956,7 @@ impl Config {
 
     /// 把落盘的 DPAPI 密文凭据解密回内存明文；旧明文原样保留。解密失败的字段留空。
     /// 返回是否发现需要迁移为密文的存量明文凭据（Windows 平台）。
-    fn unseal_secrets(&mut self) -> bool {
+    pub fn unseal_secrets(&mut self) -> bool {
         let mut needs_migration = false;
         #[cfg(windows)]
         {
@@ -581,17 +1051,14 @@ impl Config {
         match std::fs::read_to_string(&p) {
             Ok(text) => match serde_json::from_str::<Config>(&text) {
                 Ok(mut c) => {
-                    // 老配置/手改配置的脏值清理
-                    c.window.edge = normalize_edge(&c.window.edge);
-                    if !c.window.anchor.is_finite() {
-                        c.window.anchor = 0.5;
-                    }
-                    c.window.anchor = c.window.anchor.clamp(0.0, 1.0);
                     // 解密落盘的密文凭据（旧明文兼容）；若发现存量明文则立即迁移写回密文
                     let mut changed = c.unseal_secrets();
-                    // 方案 §2 的默认热键：搜索 Alt+Space、截图 Alt+Shift+S；老配置是旧默认就迁一次
+                    // 方案 §2 的默认热键：搜索 Alt+Space、截图 Alt+Shift+S；老配置是旧默认就迁一次；
+                    // rev 1→2：legacy 热键回填统一 hotkeys 表
                     changed |= c.migrate_hotkeys();
                     changed |= c.migrate_bar();
+                    // 枚举 / 数值归一（读盘侧也兜底手改的脏值）
+                    changed |= c.normalize();
                     if changed {
                         let _ = c.save();
                     }
@@ -699,14 +1166,218 @@ mod tests {
         assert!(c.migrate_hotkeys());
         assert_eq!(c.search.hotkey, "Alt+Space");
         assert_eq!(c.clip.hotkey, "Alt+Shift+S");
-        assert_eq!(c.hotkey_rev, 1);
+        assert_eq!(c.hotkey_rev, 2);
+        assert_eq!(c.hotkeys.search, "Alt+Space", "legacy 回填统一热键表");
+        assert_eq!(c.hotkeys.clip, "Alt+Shift+S");
+        assert_eq!(c.hotkeys.stash, "Alt+V");
+        assert_eq!(c.hotkeys.toggle_island, "", "新动作默认未绑定");
         assert!(!c.migrate_hotkeys(), "只迁一次");
-        // 用户自定义的热键不能被覆盖
+        // 用户自定义的热键不能被覆盖，并迁入统一表
         let custom = r#"{"clip":{"hotkey":"Ctrl+Shift+X"},"search":{"hotkey":"Alt+F"}}"#;
         let mut c2: Config = serde_json::from_str(custom).unwrap();
         assert!(c2.migrate_hotkeys());
         assert_eq!(c2.clip.hotkey, "Ctrl+Shift+X");
         assert_eq!(c2.search.hotkey, "Alt+F");
+        assert_eq!(c2.hotkeys.clip, "Ctrl+Shift+X");
+        assert_eq!(c2.hotkeys.search, "Alt+F");
+        assert_eq!(c2.hotkey_rev, 2);
+        // 统一表为唯一事实来源：改 hotkeys 后再次 migrate 会把 legacy 字段同步过去
+        c2.hotkeys.clip = "Ctrl+Alt+P".into();
+        assert!(c2.migrate_hotkeys());
+        assert_eq!(c2.clip.hotkey, "Ctrl+Alt+P");
+    }
+
+    #[test]
+    fn unified_hotkeys_rev2_config_keeps_custom_values() {
+        let raw = r#"{"hotkey_rev":2,"hotkeys":{"clip":"Ctrl+Shift+1","search":"Ctrl+Shift+2","stash":"Ctrl+Shift+3","toggle_pause":"Ctrl+Alt+P"},
+            "clip":{"hotkey":"Alt+Shift+S"}}"#;
+        let mut c: Config = serde_json::from_str(raw).unwrap();
+        c.migrate_hotkeys();
+        assert_eq!(c.hotkey_rev, 2, "rev=2 不再改写迁移版本");
+        c.normalize();
+        assert_eq!(c.hotkeys.clip, "Ctrl+Shift+1");
+        assert_eq!(c.clip.hotkey, "Ctrl+Shift+1", "统一表覆盖 legacy 字段");
+        assert_eq!(c.hotkeys.toggle_pause, "Ctrl+Alt+P");
+    }
+
+    #[test]
+    fn p0_p1_new_config_defaults_and_roundtrip() {
+        let c = Config::default();
+        assert_eq!(c.quota.refresh_secs, 30);
+        assert_eq!(c.quota.display_mode, "remaining");
+        assert!(!c.quota.alert_enabled);
+        assert_eq!(c.quota.alert_percent, 20);
+        assert!(!c.quota.forecast_warn);
+        assert_eq!(c.calendar.week_start, "mon");
+        assert!(c.calendar.show_lunar && c.calendar.show_terms && c.calendar.show_holidays);
+        assert_eq!(c.calendar.view, "month");
+        assert_eq!(c.weather.unit, "c");
+        assert!(c.weather.alert_notify);
+        assert_eq!(c.weather.refresh_min, 60);
+        assert_eq!(c.stash.capture_types, vec!["text", "image", "file"]);
+        assert_eq!(c.stash.max_text_mb, 4);
+        assert_eq!(c.stash.max_image_mb, 10);
+        assert_eq!(c.stash.max_storage_gb, 2);
+        assert_eq!(c.search.max_results, 20);
+        assert_eq!(c.search.scope, vec!["files", "apps", "stash", "ocr"]);
+        assert_eq!(c.search.app_action, "focus");
+        assert_eq!(c.clip.keep_count, 60);
+        assert_eq!(c.clip.format, "png");
+        assert_eq!(c.clip.ocr_lang, "zh-en");
+        assert!(c.clip.auto_save);
+        assert!(!c.updates.enabled, "自动下载默认必须保持关闭");
+        assert!(!c.updates.auto_check);
+        assert!(!c.ui.paused);
+        assert!(c.ui.remember_last_page);
+        assert_eq!(c.ui.wheel_speed, "normal");
+        assert_eq!(c.agents.notify_events, vec!["done", "wait", "error"]);
+        assert!(!c.agents.quiet_hours);
+
+        let mut m = c.clone();
+        m.weather.unit = "f".into();
+        m.weather.refresh_min = 180;
+        m.stash.capture_types = vec!["text".into()];
+        m.stash.max_text_mb = 16;
+        m.stash.max_storage_gb = 8;
+        m.search.scope = vec!["files".into(), "ocr".into()];
+        m.search.exclude_dirs = vec!["%TEMP%".into()];
+        m.search.max_results = 50;
+        m.search.app_action = "new".into();
+        m.clip.save_dir = "D:\\Shots".into();
+        m.clip.format = "jpeg".into();
+        m.clip.keep_count = 120;
+        m.clip.auto_save = false;
+        m.clip.ocr_lang = "en".into();
+        m.quota.refresh_secs = 300;
+        m.quota.display_mode = "used".into();
+        m.quota.alert_enabled = true;
+        m.quota.alert_percent = 35;
+        m.quota.forecast_warn = true;
+        m.calendar.week_start = "sun".into();
+        m.calendar.view = "list".into();
+        m.agents.sound_min_secs = 90;
+        m.agents.bridge_port = 17900;
+        m.agents.notify_events = vec!["done".into(), "low_quota".into()];
+        m.agents.quiet_hours = true;
+        m.agents.quiet_start = "23:30".into();
+        m.ui.paused = true;
+        m.ui.wheel_speed = "fast".into();
+        m.ui.fullscreen_avoid = FullscreenMode::Keep;
+        m.updates.manifest_url = "https://example.com/atoll.json".into();
+        let text = serde_json::to_string(&m).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.weather.unit, "f");
+        assert_eq!(back.weather.refresh_min, 180);
+        assert_eq!(back.stash.capture_types, vec!["text"]);
+        assert_eq!(back.stash.max_text_mb, 16);
+        assert_eq!(back.stash.max_storage_gb, 8);
+        assert_eq!(back.search.scope, vec!["files", "ocr"]);
+        assert_eq!(back.search.exclude_dirs, vec!["%TEMP%"]);
+        assert_eq!(back.search.max_results, 50);
+        assert_eq!(back.search.app_action, "new");
+        assert_eq!(back.clip.save_dir, "D:\\Shots");
+        assert_eq!(back.clip.format, "jpeg");
+        assert_eq!(back.clip.keep_count, 120);
+        assert!(!back.clip.auto_save);
+        assert_eq!(back.clip.ocr_lang, "en");
+        assert_eq!(back.quota.refresh_secs, 300);
+        assert_eq!(back.quota.display_mode, "used");
+        assert!(back.quota.alert_enabled);
+        assert_eq!(back.quota.alert_percent, 35);
+        assert!(back.quota.forecast_warn);
+        assert_eq!(back.calendar.week_start, "sun");
+        assert_eq!(back.calendar.view, "list");
+        assert_eq!(back.agents.sound_min_secs, 90);
+        assert_eq!(back.agents.bridge_port, 17900);
+        assert_eq!(back.agents.notify_events, vec!["done", "low_quota"]);
+        assert!(back.agents.quiet_hours);
+        assert_eq!(back.agents.quiet_start, "23:30");
+        assert!(back.ui.paused);
+        assert_eq!(back.ui.wheel_speed, "fast");
+        assert_eq!(back.ui.fullscreen_avoid, FullscreenMode::Keep);
+        assert_eq!(back.updates.manifest_url, "https://example.com/atoll.json");
+    }
+
+    #[test]
+    fn fullscreen_mode_accepts_legacy_bool_and_normalizes() {
+        let t: Config = serde_json::from_str(r#"{"ui":{"fullscreen_avoid":true}}"#).unwrap();
+        assert_eq!(t.ui.fullscreen_avoid, FullscreenMode::Hide);
+        let f: Config = serde_json::from_str(r#"{"ui":{"fullscreen_avoid":false}}"#).unwrap();
+        assert_eq!(f.ui.fullscreen_avoid, FullscreenMode::Off);
+        let k: Config = serde_json::from_str(r#"{"ui":{"fullscreen_avoid":"keep"}}"#).unwrap();
+        assert_eq!(k.ui.fullscreen_avoid, FullscreenMode::Keep);
+        assert_eq!(serde_json::to_string(&FullscreenMode::Keep).unwrap(), "\"keep\"");
+        // 老的完整 config.json（全字段字符串）里写成 "true"/"false" 也能读
+        let s: Config = serde_json::from_str(r#"{"ui":{"fullscreen_avoid":"false"}}"#).unwrap();
+        assert_eq!(s.ui.fullscreen_avoid, FullscreenMode::Off);
+    }
+
+    #[test]
+    fn normalize_fixes_dirty_values() {
+        let raw = r#"{
+            "ui":{"wheel_speed":"warp","hover_expand_ms":99999,"hover_switch_ms":0,"lang":"fr"},
+            "weather":{"unit":"kelvin","refresh_min":7},
+            "quota":{"refresh_secs":12,"display_mode":"??","alert_percent":999},
+            "calendar":{"week_start":"fri","view":"grid"},
+            "clip":{"format":"webp","keep_count":2,"ocr_lang":"xx"},
+            "search":{"scope":["files","nope","files"],"max_results":999,"app_action":"weird","exclude_dirs":["  "," C:\\Temp "]},
+            "stash":{"capture_types":["text","bad"],"max_text_mb":0,"max_image_mb":999,"max_storage_gb":0},
+            "agents":{"sound_min_secs":1,"bridge_port":80,"notify_events":["bad"],"quiet_start":"25:99"},
+            "ui2":null
+        }"#;
+        let mut c: Config = serde_json::from_str(raw).unwrap();
+        assert!(c.normalize());
+        assert_eq!(c.ui.wheel_speed, "normal");
+        assert_eq!(c.ui.hover_expand_ms, 1000);
+        assert_eq!(c.ui.hover_switch_ms, 0);
+        assert_eq!(c.ui.lang, "zh");
+        assert_eq!(c.weather.unit, "c");
+        assert_eq!(c.weather.refresh_min, 60);
+        assert_eq!(c.quota.refresh_secs, 30);
+        assert_eq!(c.quota.display_mode, "remaining");
+        assert_eq!(c.quota.alert_percent, 100);
+        assert_eq!(c.calendar.week_start, "mon");
+        assert_eq!(c.calendar.view, "month");
+        assert_eq!(c.clip.format, "png");
+        assert_eq!(c.clip.keep_count, 5);
+        assert_eq!(c.clip.ocr_lang, "zh-en");
+        assert_eq!(c.search.scope, vec!["files"]);
+        assert_eq!(c.search.max_results, 50);
+        assert_eq!(c.search.app_action, "focus");
+        assert_eq!(c.search.exclude_dirs, vec!["C:\\Temp"]);
+        assert_eq!(c.stash.capture_types, vec!["text"]);
+        assert_eq!(c.stash.max_text_mb, 1);
+        assert_eq!(c.stash.max_image_mb, 50);
+        assert_eq!(c.stash.max_storage_gb, 1);
+        assert_eq!(c.agents.sound_min_secs, 5);
+        assert_eq!(c.agents.bridge_port, 17850);
+        assert_eq!(c.agents.notify_events, vec!["done", "wait", "error"]);
+        assert_eq!(c.agents.quiet_start, "22:00");
+        assert!(!c.normalize(), "归一化幂等");
+    }
+
+    #[test]
+    fn page_defaults_returns_expected_subtrees() {
+        let g = Config::page_defaults("general");
+        assert_eq!(g["ui"]["hover_close_ms"], serde_json::Value::Null);
+        assert!(g["ui"].get("hover_close_ms").is_none(), "general 页不重置悬停延迟");
+        assert_eq!(g["privacy"], true);
+        let d = Config::page_defaults("dock");
+        assert_eq!(d["window"]["edge"], "top");
+        assert_eq!(d["ui"]["hover_expand_ms"], 180);
+        assert_eq!(d["ui"]["hover_switch_ms"], 70);
+        let q = Config::page_defaults("quota");
+        assert_eq!(q["quota"]["refresh_secs"], 30);
+        assert_eq!(q["agents"]["quota_show_all"], true);
+        let h = Config::page_defaults("hotkeys");
+        assert_eq!(h["hotkeys"]["clip"], "Alt+Shift+S");
+        assert_eq!(h["hotkeys"]["toggle_island"], "");
+        let w = Config::page_defaults("weather");
+        assert_eq!(w["weather"]["unit"], "c");
+        assert_eq!(w["weather"]["refresh_min"], 60);
+        let n = Config::page_defaults("network");
+        assert_eq!(n["updates"]["enabled"], false);
+        assert_eq!(Config::page_defaults("nope"), serde_json::json!({}));
     }
 
     #[test]

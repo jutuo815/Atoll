@@ -299,7 +299,7 @@ impl Module for Agents {
     }
 
     fn fetch(&self) -> Result<Value, String> {
-        let (added, hidden, order, sound_notify, sound_min_secs, inline_approval) = {
+        let (added, hidden, order, sound_notify, sound_min_secs, inline_approval, notify_events, quiet_hours, quiet_start, quiet_end, paused) = {
             let c = self.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
             (
                 c.agents.added.clone(),
@@ -308,6 +308,11 @@ impl Module for Agents {
                 c.agents.sound_notify,
                 c.agents.sound_min_secs,
                 c.agents.inline_approval,
+                c.agents.notify_events.clone(),
+                c.agents.quiet_hours,
+                c.agents.quiet_start.clone(),
+                c.agents.quiet_end.clone(),
+                c.ui.paused,
             )
         };
 
@@ -857,6 +862,11 @@ impl Module for Agents {
                 "inline_approval": inline_approval,
                 "sound_notify": sound_notify,
                 "sound_min_secs": sound_min_secs,
+                "notify_events": notify_events,
+                "quiet_hours": quiet_hours,
+                "quiet_start": quiet_start,
+                "quiet_end": quiet_end,
+                "paused": paused,
                 "fullscreen": crate::is_fullscreen_now(),
             },
             "health": health,

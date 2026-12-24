@@ -318,11 +318,38 @@ pub fn set_clipboard_dib(dib: &[u8]) -> Result<(), String> {
     crate::modules::clipboard::set_dib(dib)
 }
 
-pub fn shots_dir() -> PathBuf {
-    crate::engine::paths::shots_dir()
+/// 读取截图相关配置（auto_save / save_dir / keep_count / format）；配置未注册时给保守兜底。
+fn clip_prefs() -> (bool, String, usize, String) {
+    match crate::host::config_snapshot() {
+        Some(c) => (
+            c.clip.auto_save,
+            c.clip.save_dir.clone(),
+            c.clip.keep_count.clamp(5, 500) as usize,
+            c.clip.format.clone(),
+        ),
+        None => (true, String::new(), 60, "png".to_string()),
+    }
 }
 
-/// 存一张 PNG 到截图目录，文件名带本地时间，返回路径
+/// 截图保存目录：开启自动保存且配置了目录时用用户目录；否则回到默认内部目录
+/// （auto_save=false 时截图仍落内部目录供复制 / 翻译，不写用户 save_dir）。
+pub fn shots_dir() -> PathBuf {
+    let default = crate::engine::paths::shots_dir();
+    let (auto_save, save_dir, _, _) = clip_prefs();
+    let save_dir = save_dir.trim();
+    if auto_save && !save_dir.is_empty() {
+        let p = PathBuf::from(save_dir);
+        if p.is_absolute() {
+            return p;
+        }
+    }
+    default
+}
+
+/// 存一张 PNG 到截图目录，文件名带本地时间，返回路径。
+///
+/// 保留数量取配置 `clip.keep_count`（兜底 60）；编码目前恒为 PNG——离线依赖里没有
+/// JPEG 编码器，`clip.format == "jpeg"` 仅在快照 / 配置中如实暴露，落盘仍是 PNG。
 pub fn save_png(png: &[u8], w: u32, h: u32) -> Result<PathBuf, String> {
     let dir = shots_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
@@ -339,11 +366,12 @@ pub fn save_png(png: &[u8], w: u32, h: u32) -> Result<PathBuf, String> {
         n += 1;
     }
     std::fs::write(&path, png).map_err(|e| format!("写文件失败：{e}"))?;
-    prune(&dir, 60);
+    let keep = clip_prefs().2;
+    prune(&dir, keep);
     Ok(path)
 }
 
-/// 只留最近 60 张，别把磁盘堆满
+/// 只留最近 keep 张，别把磁盘堆满
 fn prune(dir: &Path, keep: usize) {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()

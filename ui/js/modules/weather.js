@@ -12,6 +12,13 @@
 (function (I) {
   const iconOf = (code) => I.wx[code] || I.wx.cloud;
 
+  /* 温标：后端快照始终是摄氏；℉ 在渲染时换算，不重复转换 */
+  const wcfg = () => ((I.cfg && I.cfg.get && I.cfg.get().weather) || {});
+  const isF = () => wcfg().unit === "f";
+  const toF = (c) => Math.round((Number(c) * 9) / 5 + 32);
+  const temp = (c) => (c == null ? "--" : String(isF() ? toF(c) : Math.round(Number(c))));
+  const alertOn = () => wcfg().alert_notify !== false;
+
   /* 14px 线性图标（currentColor 继承卡片语义色），不使用 emoji */
   const ICON_WARN =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3.5 18h17z"/><path d="M12 10v4"/><path d="M12 16.5h.01"/></svg>';
@@ -43,27 +50,27 @@
     render: ({ data }) => {
       const d = data || {};
       const hours = d.hours || [];
-      const warns = d.warn || [];
+      const warns = alertOn() ? d.warn || [] : [];
       const days = d.days || [];
 
-      const tempVal = d.temp_c != null ? String(d.temp_c) : "--";
+      const tempVal = d.temp_c != null ? temp(d.temp_c) : "--";
       const aqi = d.aqi && d.aqi.aqi != null ? `空气 ${d.aqi.aqi}${d.aqi.category ? " " + d.aqi.category : ""}` : "";
       const line1 = [
         d.place || "",
-        d.feels_c != null ? `体感 ${d.feels_c}°` : "",
+        d.feels_c != null ? `体感 ${temp(d.feels_c)}°` : "",
         d.wind != null ? `风 ${d.wind} m/s` : "",
         aqi,
       ]
         .filter(Boolean)
         .join(" · ");
-      const line2 = d.tmax != null && d.tmin != null ? `今日 ${d.tmin}° ~ ${d.tmax}°` : "";
+      const line2 = d.tmax != null && d.tmin != null ? `今日 ${temp(d.tmin)}° ~ ${temp(d.tmax)}°` : "";
 
       const hourCells = hours
         .map(
           (h) => `<div class="wx-h">
             <span class="wx-ht">${I.esc(h.t)}时</span>
             <span class="wx-hi">${iconOf(h.icon)}</span>
-            <span class="wx-hv">${h.temp}°</span>
+            <span class="wx-hv">${temp(h.temp)}°</span>
             <span class="wx-hp">${h.prob ? h.prob + "%" : ""}</span>
           </div>`
         )
@@ -84,17 +91,19 @@
           const left = Number.isFinite(tmin) ? Math.max(0, Math.min(100, ((tmin - lo) / span) * 100)) : 0;
           const rawW = Number.isFinite(tmin) && Number.isFinite(tmax) ? ((tmax - tmin) / span) * 100 : 30;
           const width = Math.max(8, Math.min(100 - left, rawW));
+          const dMin = temp(x.tmin);
+          const dMax = temp(x.tmax);
           return `<div class="wx-d${x.today ? " today" : ""}" title="${I.esc(
-            `${x.date} ${x.wd} · ${x.tmin}° ~ ${x.tmax}°${x.prob ? ` · 降水概率 ${x.prob}%` : ""}${
+            `${x.date} ${x.wd} · ${dMin}° ~ ${dMax}°${x.prob ? ` · 降水概率 ${x.prob}%` : ""}${
               x.mm ? ` · 约 ${x.mm} mm` : ""
             }`
           )}">
             <span class="wx-dw">${x.today ? "今天" : I.esc(x.wd || (x.date || "").slice(5))}</span>
             <span class="wx-di">${iconOf(x.icon)}</span>
             <span class="wx-dp">${x.prob >= 30 ? x.prob + "%" : ""}</span>
-            <span class="wx-dmin">${x.tmin}°</span>
+            <span class="wx-dmin">${dMin}°</span>
             <span class="wx-range"><i style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%"></i></span>
-            <span class="wx-dmax">${x.tmax}°</span>
+            <span class="wx-dmax">${dMax}°</span>
           </div>`;
         })
         .join("");
@@ -147,10 +156,10 @@
             : "雨"
           : `${r.start_h}h`
         : "";
-      const warns = data.warn || [];
+      const warns = alertOn() ? data.warn || [] : [];
       const rank = { red: 4, orange: 3, yellow: 2, blue: 1 };
       const top = warns.slice().sort((a, b) => (rank[b.level] || 0) - (rank[a.level] || 0))[0];
-      const strong = top && (top.level === "orange" || top.level === "red");
+      const strong = alertOn() && top && (top.level === "orange" || top.level === "red");
       const short =
         strong && top
           ? `${String(top.name || "气象预警").replace(/预警$/, "")}${top.level === "red" ? "红警" : "橙警"}`
@@ -160,7 +169,7 @@
           (nc && nc.text ? ` · ${nc.text}` : "") +
           (r ? ` · ${r.start_h === 0 ? "正在下" : `${r.start_h} 小时后`}${r.level_text}` : "") +
           (top ? ` · ${top.name} ${top.level}` : "")
-      )}">${iconOf(data.code)}<b>${data.temp_c}°</b>${
+      )}">${iconOf(data.code)}<b>${temp(data.temp_c)}°</b>${
         strong ? `<i class="wx-alert lv-${I.esc(top.level)}">${I.esc(short)}</i>` : ""
       }${
         ncSoon && !strong

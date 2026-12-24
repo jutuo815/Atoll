@@ -102,31 +102,51 @@ cargo test        # 后端单测：168 passed / 0 failed / 2 ignored（模块框
 ```json
 {
   "theme": "ink",
-  "bar": { "left": [], "right": ["calendar", "weather", "quota", "clipboard"] },
+  "bar": { "left": [], "right": ["calendar", "weather", "quota", "clip", "search", "clipboard"] },
   "window": { "cx": 1280, "cy": 0 },
-  "weather": { "lat": 39.9042, "lon": 116.4074, "place": "北京" },
-  "agents": { "hidden": [], "order": [] },
+  "weather": { "lat": 39.9042, "lon": 116.4074, "place": "北京", "unit": "c", "alert_notify": true, "refresh_min": 60 },
+  "ui": {
+    "lang": "system", "autostart": false, "paused": false,
+    "fullscreen_avoid": "hide", "remember_last_page": true, "wheel_speed": "normal",
+    "hover_close_ms": 1500, "hover_expand_ms": 180, "hover_switch_ms": 70
+  },
+  "calendar": { "week_start": "mon", "show_lunar": true, "show_terms": true, "show_holidays": true, "view": "month" },
+  "agents": {
+    "hidden": [], "order": [], "sound_min_secs": 30, "bridge_port": 17850,
+    "notify_events": ["done", "wait", "error"], "quiet_hours": false, "quiet_start": "22:00", "quiet_end": "08:00"
+  },
+  "quota": { "refresh_secs": 30, "display_mode": "remaining", "alert_enabled": false, "alert_percent": 20, "forecast_warn": false },
   "modules": { "search": true },
   "clip": {
-    "hotkey": "Alt+`",
-    "route": "magpie",
-    "gw_base": "http://127.0.0.1:3425/v1",
-    "gw_model": "auto/deepseek-v4.1-flash-1214",
-    "zen_key": "",
-    "to": "中文",
-    "zen_model": "gpt-5-mini"
+    "hotkey": "Alt+Shift+S",
+    "route": "off",
+    "gw_base": "", "gw_model": "", "zen_key": "", "to": "中文", "zen_model": "gpt-5-mini",
+    "save_dir": "", "format": "png", "auto_save": true, "keep_count": 60, "ocr_lang": "zh-en"
   },
-  "search": { "hotkey": "Alt+S" }
+  "search": { "hotkey": "Alt+Space", "scope": ["files", "apps", "stash", "ocr"], "exclude_dirs": [], "max_results": 20, "app_action": "focus" },
+  "stash": { "hotkey": "Alt+V", "auto_capture": true, "max_items": 200, "max_days": 30, "capture_types": ["text", "image", "file"], "max_text_mb": 4, "max_image_mb": 10, "max_storage_gb": 2 },
+  "hotkeys": { "clip": "Alt+Shift+S", "search": "Alt+Space", "stash": "Alt+V", "toggle_island": "", "toggle_pause": "", "open_prefs": "" },
+  "hotkey_rev": 2,
+  "proxy_url": "", "log_level": "info",
+  "updates": { "enabled": false, "manifest_url": "", "auto_check": false }
 }
 ```
 
 - `bar.left/right` 是模块 id 列表，顺序即显示顺序；`agents` 不在这里（固定最左）。
 - `agents.hidden` 被隐藏的应用名；`agents.order` 自定义顺序（不在表里的排后面）。这两项就是面板里「⋯」改的东西。
 - `window.cx` = 长条**中心 x**（`null` = 屏幕水平居中），`cy` = 顶边 y（`0` = 贴顶）。
-- `clip.hotkey` 是全局截图热键（`parse()` 认 `Alt+` / `Ctrl+Shift+F1` 这类写法，认不出退回 `Alt+``）；`clip.zen_key` 填了才启翻译。
-- `search.hotkey` 是搜索小窗的全局热键，默认 `Alt+S`；老配置里没有这一项时按默认补上（`#[serde(default)]`），不用手写。
-- `clip.route` 决定截图页的「译」走哪条路：`magpie`（默认，本机网关，免 key）或 `zen`（OpenCode Zen，要 `zen_key`）。
-- `clip.gw_base` 是 Magpie 网关地址（到 `/v1` 为止），`clip.gw_model` 是里面的路由组或模型 id：`group/xxx` 是路由组（换一个等于换一批模型、带自动兜底），`auto/xxx` 是单个模型。设置页「翻译 → 路由组」里点一下写的就是这个字段，清单来自网关的 `/v1/models`（本机 108 个）。
+- **统一热键表 `hotkeys`**（`hotkey_rev: 2` 起）：`clip` 截图（默认 `Alt+Shift+S`）、`search` 搜索窗（默认 `Alt+Space`）、`stash` 中转站（默认 `Alt+V`）、`toggle_island` 显示/隐藏岛、`toggle_pause` 暂停/恢复、`open_prefs` 打开设置；空串 = 未绑定。旧字段 `clip.hotkey` / `search.hotkey` / `stash.hotkey` 仍保留并始终与 `hotkeys` 同步（读旧配置自动回填，用户自改过的不覆盖）；`parse()` 认 `Alt+` / `Ctrl+Shift+F1` 这类写法。
+- `ui.fullscreen_avoid`：`hide`（全屏时隐藏并停用悬停，默认）/ `keep`（只收面板，不拦悬停）/ `off`（从不）；兼容老配置的 `true`→`hide`、`false`→`off`。
+- `ui.paused` 统一暂停/勿扰（默认关）；`ui.remember_last_page`、`ui.wheel_speed`（`slow`/`normal`/`fast`）在「设置 → 岛与长条」。
+- `clip.route` 决定截图页的「译」走哪条路：`off`（默认，只截图）、`magpie`（本机网关）或 `zen`（OpenCode Zen，要 `zen_key`）。`clip.zen_key` 填了才启翻译。
+- `clip.gw_base` 是 Magpie 网关地址（到 `/v1` 为止），`clip.gw_model` 是里面的路由组或模型 id：`group/xxx` 是路由组、`auto/xxx` 是单个模型。设置页「截图与翻译」里点一下写的就是这个字段。
+- `clip.save_dir` 为空 = 默认 `%APPDATA%\atoll\shots`；`auto_save=false` 时截图落默认内部目录；`keep_count` 保留最近 N 张（5–500，默认 60）。**已知限制**：离线依赖无 JPEG 编码器，`format: "jpeg"` 目前仍落 PNG；`ocr_lang` 仅保存并在快照暴露，尚未透传到 Windows OCR（待补）。
+- `search.scope` 控制来源（`files`/`apps`/`stash`/`ocr`）；`exclude_dirs` 每项一个目录、支持 `%VAR%`；`max_results` 5–50；`app_action`：`focus` 先聚焦已开窗口（没在跑再启动）或 `new` 每次新开实例。
+- `agents.notify_events`：`done`/`wait`/`error`/`low_quota`；`quiet_hours` 静默时段支持跨午夜（如 `22:00`–`08:00`）。
+- `quota`：`refresh_secs`（30/60/300/900）、`display_mode`（`remaining` 剩余为主 / `used` 已用为主）、`alert_enabled`+`alert_percent` 低额度预警、`forecast_warn` 耗尽预测。
+- `updates.enabled` 自动下载更新默认 **false**，本次重组不暴露打开它的开关；`updates.auto_check` 只自动检查（默认关，不自动下载），手动检查/安装/打开 Releases 在「网络与更新」。
+- `log_level`：`error`/`info`/`debug`。数据与隐私页可导出/导入配置（默认不含凭据）、备份/恢复、查看日志、导出诊断、重置全部设置（自动先备份到 `%APPDATA%\atoll\backups\`）。
+- **向后兼容**：新键都带默认值（`#[serde(default)]`），老 `config.json` 直接可读；枚举/数值脏值由 `Config::normalize()` 在读写两侧归一；`hotkey_rev` 与 `bar_rev` 迁移各只跑一次。
 - 配置文件坏了不影响启动：自动改名 `config.json.broken` 并用默认值。
 
 额度**不需要你手写**，也不再看 Magpie：`quota` 模块是一套独立的额度引擎，只列当前上岛的 Agent。

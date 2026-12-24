@@ -35,6 +35,7 @@ static CAL_OFFSET: AtomicI32 = AtomicI32::new(0);
 struct Calendar {
     /// 下一轮间隔（毫秒），每轮 fetch 末尾按「距下一个零点」更新
     next_ms: AtomicU64,
+    cfg: crate::modules::CfgHandle,
 }
 
 /// 翻月（delta = ±1），夹在 ±24 个月内
@@ -231,6 +232,21 @@ impl Module for Calendar {
         let t = clock::now();
         let today = days_from_civil(t.year as i64, t.month as i64, t.day as i64);
 
+        let cal = {
+            let c = self.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+            c.calendar.clone()
+        };
+        let sun_first = cal.week_start.eq_ignore_ascii_case("sun");
+        // 周标题顺序：周一开头（默认）或周日开头
+        let headers: Vec<String> = if sun_first {
+            ["日", "一", "二", "三", "四", "五", "六"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            WEEKDAYS.iter().map(|s| s.to_string()).collect()
+        };
+
         // 当前查看的月份 = 本月 + offset 个月
         let offset = CAL_OFFSET.load(Ordering::SeqCst);
         let total = (t.year as i32) * 12 + (t.month as i32 - 1) + offset;
@@ -263,10 +279,14 @@ impl Module for Calendar {
         // 日期 → (假名, 是否放假)
         let find = |epoch: i64| days.iter().find(|d| d.epoch == epoch).cloned();
 
-        // 网格：周一开头，1 号前的格子补齐，凑满整周
+        // 网格：默认周一开头；周日开头时前导空格偏移 +1（按周日起算的列序）
         let month_days = days_in_month(vy, vm);
         let first_day = days_from_civil(vy, vm, 1);
-        let lead = weekday_mon0(first_day) as i64;
+        let lead = if sun_first {
+            ((weekday_mon0(first_day) + 1) % 7) as i64
+        } else {
+            weekday_mon0(first_day) as i64
+        };
         let first = first_day - lead;
         let mut total_cells = lead + month_days as i64;
         if total_cells % 7 != 0 {
@@ -362,6 +382,12 @@ impl Module for Calendar {
             "offset": offset,
             "weekday": t.weekday_mon0(),
             "weekday_text": WEEKDAYS[t.weekday_mon0() as usize],
+            "weekdays": headers,
+            "week_start": cal.week_start,
+            "show_lunar": cal.show_lunar,
+            "show_terms": cal.show_terms,
+            "show_holidays": cal.show_holidays,
+            "view": cal.view,
             "month_days": month_days,
             "cells": cells,
             "month_rest": month_rest,
@@ -377,9 +403,10 @@ impl Module for Calendar {
     }
 }
 
-pub fn module() -> Box<dyn Module> {
+pub fn module(cfg: crate::modules::CfgHandle) -> Box<dyn Module> {
     Box::new(Calendar {
         next_ms: AtomicU64::new(0),
+        cfg,
     })
 }
 

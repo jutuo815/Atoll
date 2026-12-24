@@ -23,6 +23,28 @@
   let seq = 0;
   let loading = false;
   let flashTimer = 0;
+  let cfg = {};
+
+  async function loadCfg() {
+    try {
+      cfg = (await invoke("get_config")) || {};
+    } catch (_) {
+      cfg = {};
+    }
+  }
+  void loadCfg();
+  if (listen) listen("atoll://cfg-changed", () => void loadCfg()).catch(() => {});
+
+  /** 来源过滤：cfg.search.scope 可为数组（files/apps/stash/ocr）或对象；未配置时不过滤 */
+  function scopeAllowed(kind) {
+    const sc = cfg.search && cfg.search.scope;
+    if (!sc) return true;
+    const map = { file: "files", app: "apps", clip: "stash", shot: "ocr" };
+    const key = map[kind];
+    if (!key) return true;
+    if (Array.isArray(sc)) return sc.includes(key);
+    return !!sc[key];
+  }
 
   /* 共享小工具：转义口径统一走 shared/util.js */
   const esc = (s) => window.AtollUtil.esc(s);
@@ -138,10 +160,11 @@
     if (items.length) countEl.textContent = "搜索中…";
     else paint();
     try {
-      const got = await invoke("search_query", { q, limit: 80 });
+      const limit = Number(cfg.search && cfg.search.max_results);
+      const got = await invoke("search_query", { q, limit: Number.isFinite(limit) && limit > 0 ? limit : 80 });
       if (mine !== seq) return; // 打得太快：只认最后一次
       loading = false;
-      items = got || [];
+      items = (got || []).filter((it) => scopeAllowed(it.kind || "file"));
       sel = 0;
       paint();
     } catch (e) {
@@ -175,7 +198,15 @@
     const it = items[i];
     if (!it) return;
     try {
-      const msg = await invoke("search_hit", { path: it.path, reveal: !!reveal });
+      // app_action === "new" 时走新开实例路径；后端 search_hit 当前无 open/focus 入参，
+      // 这里先把 action / newInstance 透传，后端补参后即可生效。
+      const action = cfg.search && cfg.search.app_action;
+      const msg = await invoke("search_hit", {
+        path: it.path,
+        reveal: !!reveal,
+        action: action || "",
+        newInstance: action === "new",
+      });
       console.log(msg);
       if (!reveal) invoke("search_close").catch(() => {});
     } catch (e) {

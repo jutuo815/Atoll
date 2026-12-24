@@ -217,6 +217,7 @@
     if (!n) return;
     S.idx = ((idx % n) + n) % n;
     S.hoverAgent = null;
+    f.persistPage(S.mods[S.idx] && S.mods[S.idx].id);
     if (S.expanded) {
       f.renderPanel();
       f.crossfade();
@@ -234,6 +235,7 @@
     }
     S.idx = i;
     S.hoverAgent = agent || null;
+    f.persistPage(S.mods[i] && S.mods[i].id);
     if (S.expanded) {
       f.renderPanel();
       f.crossfade();
@@ -254,6 +256,7 @@
     }
     S.idx = i;
     S.hoverAgent = null;
+    f.persistPage(id);
     S.suppressHover = false;
     S.hoverSuppressUntil = 0;
     if (!S.expanded) {

@@ -10,6 +10,42 @@
   const BAD_PCT = 10;
   const expanded = new Set();
 
+  /* 额度显示配置（读最新 cfg；字段缺失安全跳过） */
+  const qcfg = () => ((I.cfg && I.cfg.get && I.cfg.get().quota) || {});
+  const usedMode = () => qcfg().display_mode === "used";
+  const alertOn = () => qcfg().alert_enabled !== false;
+  const alertPct = () => {
+    const n = Number(qcfg().alert_percent);
+    return Number.isFinite(n) ? n : 20;
+  };
+  const forecastOn = () => qcfg().forecast_warn === true;
+
+  /** 低额度：配置开启后，行带 low:true 或剩余百分比 ≤ 阈值即警示（窗口同理） */
+  function rowLow(r) {
+    if (!alertOn() || !r) return false;
+    if (r.low === true) return true;
+    const pct = Number(r.pct);
+    if (Number.isFinite(pct) && pct <= alertPct()) return true;
+    const wins = Array.isArray(r.windows) ? r.windows : [];
+    return wins.some(
+      (w) => w.low === true || (Number.isFinite(Number(w.pct)) && Number(w.pct) <= alertPct())
+    );
+  }
+
+  /** 预计重置前用完：行带 forecast_hit:true，或剩余占比已落后于时间进度（线性外推） */
+  function forecastHit(r) {
+    if (!forecastOn() || !r) return false;
+    if (r.forecast_hit === true) return true;
+    const wins = Array.isArray(r.windows) ? r.windows : [];
+    return wins.some(
+      (w) =>
+        w.forecast_hit === true ||
+        (Number.isFinite(Number(w.pct)) &&
+          Number(w.time_pct) != null &&
+          100 - Number(w.pct) >= Number(w.time_pct))
+    );
+  }
+
   function levelOf(pct, given) {
     if (given === "warn" || given === "bad") return given;
     if (pct <= BAD_PCT) return "bad";
@@ -54,6 +90,8 @@
   function renderWinBar(w) {
     const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
     const lvl = levelOf(pct, w.level);
+    const usedPct = 100 - pct;
+    const shown = usedMode() ? usedPct : pct;
     const marker =
       typeof w.time_pct === "number" && w.time_pct > 2 && w.time_pct < 98
         ? `<em class="q-pace-mark" style="left:${Math.max(2, Math.min(98, 100 - w.time_pct))}%" title="时间基准线"></em>`
@@ -64,7 +102,7 @@
     return `<div class="q-win-row">
       <span class="q-win-lbl">${I.esc(w.label || "")}</span>
       <span class="qbar ${lvl}"><i style="width:${pct}%"></i>${marker}</span>
-      <span class="pct ${lvl}">${pct}%</span>
+      <span class="pct ${lvl}">${shown}%</span>
       ${reset}
     </div>`;
   }
@@ -74,7 +112,15 @@
     const u = c.unit || "";
     const suffix = u === "USD" || u === "CNY" ? "" : u ? " " + u : "";
     const parts = [];
-    if (c.limit != null && c.remaining != null) {
+    if (usedMode()) {
+      if (c.limit != null) {
+        parts.push(`${c.label || "积分"} 已用 ${fmtMoney(c.used, u)} / ${fmtMoney(c.limit, u)}${suffix}`);
+      } else if (c.used > 0) {
+        parts.push(`${c.label || "已用"} ${fmtMoney(c.used, u)}${suffix}`);
+      } else if (c.remaining != null) {
+        parts.push(`${c.label || "积分"} 剩 ${fmtMoney(c.remaining, u)}${suffix}`);
+      }
+    } else if (c.limit != null && c.remaining != null) {
       parts.push(`${c.label || "积分"} 剩 ${fmtMoney(c.remaining, u)} / ${fmtMoney(c.limit, u)}${suffix}`);
     } else if (c.remaining != null) {
       parts.push(`${c.label || "积分"} 剩 ${fmtMoney(c.remaining, u)}${suffix}`);
@@ -270,6 +316,11 @@
       ? `<div class="q-local-line" title="${I.esc(briefParts.join(" · "))}">${I.esc(briefParts.join(" · "))}</div>`
       : "";
     const drawer = isOpen ? renderDetailDrawer(r) : "";
+    const low = rowLow(r);
+    const fcst = forecastHit(r);
+    const lowBadge = low ? `<span class="q-conf" title="剩余额度低于配置阈值">低额度</span>` : "";
+    const fcstLine = fcst ? `<div class="q-fcst">预计重置前用完</div>` : "";
+    const lowCls = low ? " is-low" : "";
 
     if (groups) {
       const blocks = groups
@@ -281,9 +332,11 @@
           </div>`;
         })
         .join("");
-      return `<div class="q-row q-dual ${meta.cls}${isOpen ? " is-open" : ""}">
+      return `<div class="q-row q-dual ${meta.cls}${lowCls}${isOpen ? " is-open" : ""}">
         ${cardHead(r, "", expandable, isOpen, meta)}
+        ${lowBadge}
         <div class="q-grp-list">${blocks}</div>
+        ${fcstLine}
         ${subLine}${errorLine(r)}${drawer}
       </div>`;
     }
@@ -294,28 +347,33 @@
         ? `<span class="q-pace-tag" title="当前消耗快于时间进度">${I.esc(fastWin.eta || "消耗偏快")}</span>`
         : "";
       const bars = wins.map(renderWinBar).join("");
-      return `<div class="q-row q-dual ${meta.cls}${isOpen ? " is-open" : ""}">
+      return `<div class="q-row q-dual ${meta.cls}${lowCls}${isOpen ? " is-open" : ""}">
         ${cardHead(r, paceTag, expandable, isOpen, meta)}
+        ${lowBadge}
         <div class="q-win-list">${bars}</div>
+        ${fcstLine}
         ${subLine}${errorLine(r)}${drawer}
       </div>`;
     }
 
     const pct = Math.max(0, Math.min(100, Number(r.pct) || 0));
     const lvl = levelOf(pct, r.level);
+    const shown = usedMode() ? 100 - pct : pct;
     const reset = r.reset ? `<span class="q-reset" title="${I.esc(r.reset)}">${I.esc(r.reset)}</span>` : "";
     const noteLine =
       r.note || briefParts.length
         ? `<div class="q-local-line">${I.esc([r.note, ...briefParts].filter(Boolean).join(" · "))}</div>`
         : "";
-    return `<div class="q-row q-dual ${meta.cls}${isOpen ? " is-open" : ""}">
+    return `<div class="q-row q-dual ${meta.cls}${lowCls}${isOpen ? " is-open" : ""}">
       ${cardHead(r, "", expandable, isOpen, meta)}
+      ${lowBadge}
       <div class="q-win-row">
-        <span class="q-win-lbl">余</span>
+        <span class="q-win-lbl">${usedMode() ? "用" : "余"}</span>
         <span class="qbar ${lvl}"><i style="width:${pct}%"></i></span>
-        <span class="pct ${lvl}">${pct}%</span>
+        <span class="pct ${lvl}">${shown}%</span>
         ${reset}
       </div>
+      ${fcstLine}
       ${noteLine}${errorLine(r)}${drawer}
     </div>`;
   }

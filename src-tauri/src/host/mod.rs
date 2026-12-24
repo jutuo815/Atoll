@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod clip;
+pub mod data;
 pub mod hotkeys;
 pub mod onboarding;
 pub mod prefs;
@@ -69,12 +70,64 @@ pub fn register_global_cfg(cfg: crate::modules::CfgHandle) {
     let _ = CFG_GLOBAL.set(cfg);
 }
 
+/// 读取当前暂停 / 勿扰状态（托盘菜单文案、热键翻转用）。
+pub fn paused_now() -> bool {
+    CFG_GLOBAL
+        .get()
+        .and_then(|h| h.lock().ok().map(|c| c.ui.paused))
+        .unwrap_or(false)
+}
+
+/// 直接设定暂停状态并落盘，返回当前值。供热键 / 托盘 / 数据命令复用。
+pub fn set_paused(v: bool) -> Result<bool, String> {
+    let h = CFG_GLOBAL.get().ok_or("配置句柄尚未初始化")?;
+    let mut cfg = h.lock().map_err(|_| "配置锁坏了")?;
+    cfg.ui.paused = v;
+    cfg.save()?;
+    Ok(cfg.ui.paused)
+}
+
+/// 翻转暂停 / 勿扰状态并落盘，返回翻转后的当前值。
+pub fn toggle_paused() -> Result<bool, String> {
+    let h = CFG_GLOBAL.get().ok_or("配置句柄尚未初始化")?;
+    let mut cfg = h.lock().map_err(|_| "配置锁坏了")?;
+    cfg.ui.paused = !cfg.ui.paused;
+    cfg.save()?;
+    Ok(cfg.ui.paused)
+}
+
 // ── 日志 ──────────────────────────────────────────────────────────────────
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-pub fn log_line(msg: &str) {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LogLevel {
+    Error = 0,
+    Info = 1,
+    Debug = 2,
+}
+
+fn cfg_log_level() -> String {
+    CFG_GLOBAL
+        .get()
+        .and_then(|h| h.lock().ok().map(|c| c.log_level.clone()))
+        .unwrap_or_else(|| "info".into())
+}
+
+fn level_filter(level: LogLevel) -> bool {
+    let rank = match cfg_log_level().as_str() {
+        "error" => LogLevel::Error,
+        "debug" => LogLevel::Debug,
+        _ => LogLevel::Info,
+    };
+    level <= rank
+}
+
+fn write_log(level: LogLevel, msg: &str) {
+    if !level_filter(level) {
+        return;
+    }
     use std::io::Write;
     let _g = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::engine::paths::log_file();
@@ -101,6 +154,23 @@ pub fn log_line(msg: &str) {
         // 有意忽略：日志自身的写盘失败无法再写一条日志说明。
         let _ = writeln!(f, "{ts} {msg}");
     }
+}
+
+/// 普通信息级日志（默认落盘）。
+pub fn log_line(msg: &str) {
+    write_log(LogLevel::Info, msg);
+}
+
+/// 错误级日志：即便日志级别调到 error 也会落盘。
+#[allow(dead_code)]
+pub fn log_error(msg: &str) {
+    write_log(LogLevel::Error, msg);
+}
+
+/// 调试级日志：只有日志级别调到 debug（或编译期 debug 构建）才落盘。
+#[allow(dead_code)]
+pub fn log_debug(msg: &str) {
+    write_log(LogLevel::Debug, msg);
 }
 
 pub fn debug_enabled() -> bool {

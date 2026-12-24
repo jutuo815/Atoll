@@ -124,6 +124,48 @@
     return Number.isFinite(v) && v >= 0 ? v : 70;
   };
 
+  /* ── 配置读取小工具（兜底 DEFAULTS 思路，字段缺失不抛错） ── */
+  /** 统一暂停 / 勿扰：暂停后不自动展开 / 弹窗，不播放提醒音 */
+  f.paused = () => !!f.uiCfg().paused;
+
+  /** 全屏避让档位：hide（收起并屏蔽悬停）| keep（只收起不拦悬停）| off（不管）；兼容旧 bool */
+  f.fullscreenMode = () => {
+    const v = f.uiCfg().fullscreen_avoid;
+    if (v === true) return "hide";
+    if (v === false) return "off";
+    const s = String(v || "hide").toLowerCase();
+    return s === "keep" || s === "off" ? s : "hide";
+  };
+
+  /** 展开时是否记住上次停留的页（默认开） */
+  f.rememberLastPage = () => f.uiCfg().remember_last_page !== false;
+
+  /** 滚轮切页速度系数：slow 防抖拉长 ≈2.5，normal=1，fast 压到 ≈0.4 */
+  f.wheelFactor = () => {
+    const s = String(f.uiCfg().wheel_speed || "normal").toLowerCase();
+    if (s === "slow") return 2.5;
+    if (s === "fast") return 0.4;
+    return 1;
+  };
+
+  /** 记住当前停留页（localStorage）；开关关闭时不写 */
+  f.persistPage = (id) => {
+    if (!f.rememberLastPage() || !id) return;
+    try {
+      localStorage.setItem("atoll.lastPage", id);
+    } catch (_) {}
+  };
+
+  /** 热键文案：统一 hotkeys 表优先，回退旧 legacy 字段（clip/search/stash） */
+  f.hotkey = (name) => {
+    const c = (I.cfg && I.cfg.get && I.cfg.get()) || {};
+    const hk = c.hotkeys || {};
+    if (hk[name]) return hk[name];
+    const legacy = { clip: "clip", search: "search", stash: "stash" }[name];
+    if (legacy && c[legacy] && c[legacy].hotkey) return c[legacy].hotkey;
+    return "";
+  };
+
   /* 模块顺序：后端 catalog 顺序为准，缺的排后面 */
   f.activeModules = () => {
     const order = I.store.order();

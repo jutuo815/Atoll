@@ -88,6 +88,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 低额度行：左侧琥珀描边提示；预计用完：细字预告 */
+.q-row.is-low {
+  box-shadow: inset 2px 0 0 var(--st-wait);
+}
+
+.q-fcst {
+  flex: none;
+  font-size: var(--fs-2xs, 11px);
+  color: var(--st-wait);
+  white-space: nowrap;
+}
+
 /* 多账号折叠展开 */
 .q-fold > summary {
   display: flex;

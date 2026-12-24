@@ -48,6 +48,37 @@ pub fn module(cfg: CfgHandle) -> Box<dyn Module> {
     Box::new(Quota { cfg })
 }
 
+/// 线性外推预测：按「已用百分比 / 已过时间」的燃尽率，判断剩余额度在重置前是否会耗尽。
+/// 缺字段（pct / reset_at / fetched_at）或窗口不完整时安全跳过（返回 false）。
+fn forecast_hit(row: &Value, now_ms: i64) -> bool {
+    let Some(pct) = row["pct"].as_i64() else { return false };
+    let Some(reset_at) = row["reset_at"].as_i64().filter(|t| *t > 0) else { return false };
+    let Some(fetched) = row
+        .pointer("/reading/fetched_at")
+        .and_then(|x| x.as_i64())
+        .filter(|t| *t > 0)
+    else {
+        return false;
+    };
+    if !(0..=100).contains(&pct) {
+        return false;
+    }
+    let remaining = pct as f64;
+    let used = 100.0 - remaining;
+    if used <= 0.0 {
+        return false;
+    }
+    let elapsed = now_ms - fetched;
+    let window = reset_at - fetched;
+    if elapsed <= 0 || window <= 0 {
+        return false;
+    }
+    // 剩余额度按当前燃尽率能撑的时长 = remaining / (used / elapsed)；
+    // 小于距重置的剩余窗口 → 重置前耗尽。
+    let remaining_last = remaining * elapsed as f64 / used;
+    remaining_last < window as f64
+}
+
 
 pub mod diagnostics;
 pub mod metrics;
@@ -73,7 +104,18 @@ impl Module for Quota {
     }
 
     fn interval(&self) -> Duration {
-        Duration::from_secs(30)
+        // 刷新节奏用配置的 refresh_secs（30 / 60 / 300 / 900）；取不到或越界兜底 30 秒
+        let secs = self
+            .cfg
+            .lock()
+            .ok()
+            .map(|c| c.quota.refresh_secs)
+            .unwrap_or(30);
+        let secs = match secs {
+            30 | 60 | 300 | 900 => secs,
+            _ => 30,
+        };
+        Duration::from_secs(secs as u64)
     }
 
     fn cost(&self) -> Cost {
@@ -85,7 +127,7 @@ impl Module for Quota {
     }
 
     fn fetch(&self) -> Result<Value, String> {
-        let (hidden, added, show_all, proxy_url) = self
+        let (hidden, added, show_all, proxy_url, quota_cfg) = self
             .cfg
             .lock()
             .map(|c| {
@@ -94,6 +136,7 @@ impl Module for Quota {
                     c.agents.added.clone(),
                     c.agents.quota_show_all,
                     c.proxy_url.clone(),
+                    c.quota.clone(),
                 )
             })
             .unwrap_or_default();
@@ -154,10 +197,23 @@ impl Module for Quota {
         let mut total_today_tokens = 0u64;
         let mut total_today_cost = 0.0f64;
 
+        let now_ms = crate::engine::clock::unix_ms();
         // 运行中的 Agent 排前面并亮标（active/running），其余保持原排序稳定
         for r in all_rows.iter_mut() {
             let app = r["app"].as_str().unwrap_or("").to_string();
             r["running"] = json!(running.iter().any(|x| x.eq_ignore_ascii_case(&app)));
+            // 低额度预警：剩余百分比 <= 阈值时标 low
+            if quota_cfg.alert_enabled {
+                if let Some(pct) = r["pct"].as_i64() {
+                    if pct <= quota_cfg.alert_percent as i64 {
+                        r["low"] = json!(true);
+                    }
+                }
+            }
+            // 耗尽预测：按当前消耗速度线性外推，重置前会耗尽则标 forecast_hit
+            if quota_cfg.forecast_warn && forecast_hit(r, now_ms) {
+                r["forecast_hit"] = json!(true);
+            }
         }
         all_rows.sort_by_key(|r| if r["running"].as_bool().unwrap_or(false) { 0u8 } else { 1u8 });
 
@@ -182,6 +238,11 @@ impl Module for Quota {
             "active": active,
             "running": running,
             "show_all": show_all,
+            "display_mode": quota_cfg.display_mode,
+            "refresh_secs": quota_cfg.refresh_secs,
+            "alert_enabled": quota_cfg.alert_enabled,
+            "alert_percent": quota_cfg.alert_percent,
+            "forecast_warn": quota_cfg.forecast_warn,
             "proxy": remote::system_proxy_summary(),
             "summary": {
                 "active_count": active.len(),
@@ -528,6 +589,25 @@ mod tests {
         assert_eq!(row["pct"], 70);
         assert_eq!(row["level"], "");
         assert_eq!(row["credits"]["remaining"], 7.0);
+    }
+
+    #[test]
+    fn forecast_hit_flags_exhaustion_before_reset() {
+        let now = 4_000;
+        // 已用 80%、已过一半窗口：按速度撑不到重置 → 命中
+        let mut row = json!({
+            "pct": 20, "reset_at": 7_000,
+            "reading": { "fetched_at": 1_000 }
+        });
+        assert!(forecast_hit(&row, now));
+        // 剩余 80%：同样节奏能撑过重置 → 不命中
+        row["pct"] = json!(80);
+        assert!(!forecast_hit(&row, now));
+        // 缺 reset_at / fetched_at：安全跳过
+        let no_reset = json!({ "pct": 20, "reading": { "fetched_at": 1_000 } });
+        assert!(!forecast_hit(&no_reset, now));
+        let no_fetch = json!({ "pct": 20, "reset_at": 7_000 });
+        assert!(!forecast_hit(&no_fetch, now));
     }
 
     #[test]
