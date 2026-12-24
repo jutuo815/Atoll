@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.1-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.1.2-111827?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-30c48d?style=flat-square" alt="License" />
 </p>
@@ -34,7 +34,7 @@
 
 ## 能做什么
 
-- **Agent 状态**：每 2.5s 读进程 / 窗口 / 本机会话，用「环上那颗豆」表示 运行 / 等待审批 / 出错 / 待命；支持岛内直接 允许 / 拒绝 审批。
+- **Agent 状态**：每 2.5s 读进程 / 窗口 / 本机会话，用「环上那颗豆」表示 运行 / 等待审批 / 出错 / 待命；桥接 / Hook 会话可在岛内直接 允许 / 拒绝 审批（**默认关闭**，需在 设置 → Agent 接入 → 交互与提醒 勾选「允许在岛内直接审批（Allow / Deny）」；仅对原生 Hook 或桥接上报的审批请求生效，本地进程扫描发现的状态不会出现审批按钮）。
 - **额度与积分**：独立额度引擎，不依赖任何外部网关。免登录直读本机用量（Claude Code / Codex / Cursor / OpenCode / Antigravity / Gemini / Trae / Kiro…），也可按需填 API Key 或连接官方账号获取精准余额；支持 One-API / New-API 中转站余额。
 - **天气**：Open-Meteo 免 Key 开箱即用（未来 6 小时、7 天预报、降雨/降雪/预警推算）；可选接入和风天气官方数据。
 - **万年历**：公历 / 农历 / 节气 / 法定节假日与调休。
@@ -60,7 +60,7 @@
 
 额度引擎需要读取本机各 Agent 的用量与登录状态，这是它能免登录显示额度的前提，边界说清楚：
 
-- **只读优先（含 OAuth 续期例外）**：默认只读取本机用量文件与会话状态；仅当 Claude Code / Codex / Gemini CLI 的本机 OAuth 令牌临近过期且开启续期时，才会原子写回续期后的令牌（写前校验、失败自动回滚并清理临时备份）。
+- **只读优先（含 OAuth 续期例外）**：默认只读取本机用量文件与会话状态；当 Claude Code / Codex / Gemini CLI 的本机 OAuth 令牌临近过期时，会**自动**续期并原子写回续期后的令牌（自动续期默认开启，无单独开关；写前备份、写后校验，校验成功后清理临时备份；失败自动回滚，回滚成功即清理明文备份，仅当回滚本身也失败时才保留 `<凭据文件>.atoll.bak` 供人工恢复）。
 - **本地存储**：你填的 API Key（含截图翻译 Key）与登录会话仅保存在本机 `%APPDATA%\atoll\`（`config.json` 与 `quota-accounts.json`），经 Windows DPAPI 加密落盘，不上传任何第三方服务器。
 - **无遥测**：Atoll 不收集使用数据。网络请求只发生在你启用的功能上（天气、额度查询、截图翻译等），目标都是你配置的服务。
 - **可审计**：全部代码开源，额度读取逻辑在 `src-tauri/src/modules/quota/`，欢迎审查。
@@ -86,7 +86,7 @@ pwsh -File tools\deploy-desktop.ps1
 pwsh -File tools\deploy-local.ps1
 
 # 打安装包（NSIS + MSI + 更新清单）
-pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.1.1"
+pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.1.2"
 ```
 
 也可直接 `cd src-tauri; cargo run` 调试运行。注意：前端资源在编译期嵌入二进制，改 `ui/` 后必须重新 `cargo build`。
@@ -98,7 +98,7 @@ pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/a
 | 文件 | 用途 |
 |---|---|
 | `config.json` | 主题、停靠边、热键、代理、模块开关等（损坏自动另存 `.broken` 并回退默认） |
-| `quota-accounts.json` | 额度接入的 API Key / 登录会话（Windows DPAPI 加密） |
+| `quota-accounts.json` | 额度接入的 API Key / 登录会话（Windows DPAPI 加密；文件损坏时原样另存 `quota-accounts.json.broken` 再回退空配置，错误写入 `atoll-debug.log`） |
 | `stash\` | 剪贴板中转站数据库与文件副本 |
 | `shots\` | 截图（保留最近 60 张） |
 | `atoll-debug.log` | 运行日志 |
