@@ -384,7 +384,9 @@ fn safe_write_back(
     let text = match serde_json::to_string_pretty(new_value) {
         Ok(t) => t,
         Err(e) => {
+            // 尚未写盘：原文件完好，备份没有保留价值（不留明文 .atoll.bak）。
             let _ = atomic_write_bytes(path, original);
+            let _ = fs::remove_file(sibling(path, ".atoll.bak"));
             record_state(adapter, RenewalMode::Disabled, format!("序列化新凭据失败：{e}"));
             return WriteOutcome::RolledBackDisabled;
         }
@@ -393,12 +395,20 @@ fn safe_write_back(
     // c) 原子写 + fsync；写回阶段失败：备份回滚，停用续期。
     if let Err(e) = atomic_write_bytes(path, text.as_bytes()) {
         crate::log_line(&format!("[quota] {adapter} 写回失败，已回滚：{e}"));
-        let _ = atomic_write_bytes(path, original);
+        // 只有回滚确认成功（原文件已恢复）才删除明文备份；回滚失败时保留 .atoll.bak 供人工恢复。
+        if atomic_write_bytes(path, original).is_ok() {
+            let _ = fs::remove_file(sibling(path, ".atoll.bak"));
+        } else {
+            crate::log_line(&format!(
+                "[quota] {adapter} 回滚失败，保留明文备份 {}",
+                sibling(path, ".atoll.bak").display()
+            ));
+        }
         record_state(adapter, RenewalMode::Disabled, e);
         return WriteOutcome::RolledBackDisabled;
     }
 
-    // d) 写后解析校验；校验成功即删除明文 .atoll.bak；校验失败则回滚并降级只读。
+    // d) 写后解析校验；无论成功还是校验失败回滚，只要原文件已恢复就删除明文 .atoll.bak。
     match verify_written(path, original, locator) {
         Ok(_) => {
             let _ = fs::remove_file(sibling(path, ".atoll.bak"));
@@ -409,7 +419,14 @@ fn safe_write_back(
             crate::log_line(&format!(
                 "[quota] {adapter} 写后校验失败，已回滚并降级只读：{e}"
             ));
-            let _ = atomic_write_bytes(path, original);
+            if atomic_write_bytes(path, original).is_ok() {
+                let _ = fs::remove_file(sibling(path, ".atoll.bak"));
+            } else {
+                crate::log_line(&format!(
+                    "[quota] {adapter} 回滚失败，保留明文备份 {}",
+                    sibling(path, ".atoll.bak").display()
+                ));
+            }
             record_state(adapter, RenewalMode::ReadOnly, e);
             WriteOutcome::RolledBackReadOnly
         }
@@ -770,6 +787,16 @@ pub fn gemini_access_token(home: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// 续期状态（`STATE`）、锁重试参数都是进程级全局；下面 4 个 safe_write_back 用例各自
+    /// `reset_renewal_state_for_test("*")` 并断言全局状态，默认多线程并行会互相清空/串扰。
+    /// CI run 51598658601 的 `safe_write_back_success_keeps_backup_and_cleans_lock` 偶发失败即由此引起。
+    /// 用同一把测试锁把这几条用例串行化（只影响测试，不改生产逻辑）。
+    static RENEWAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        RENEWAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn b64url(s: &str) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
     }
@@ -820,6 +847,7 @@ mod tests {
 
     #[test]
     fn safe_write_back_success_keeps_backup_and_cleans_lock() {
+        let _serial = serial();
         reset_renewal_state_for_test("*");
         let dir = tmp_dir("ok");
         let path = dir.join(".credentials.json");
@@ -858,6 +886,7 @@ mod tests {
 
     #[test]
     fn verify_failure_rolls_back_and_demotes_read_only() {
+        let _serial = serial();
         reset_renewal_state_for_test("*");
         let dir = tmp_dir("verify");
         let path = dir.join("auth.json");
@@ -875,9 +904,10 @@ mod tests {
         );
         assert!(matches!(outcome, WriteOutcome::RolledBackReadOnly));
 
-        // 原文件被回滚为原字节。
+        // 原文件被回滚为原字节，且回滚成功后明文 .atoll.bak 一并清理。
         let restored = fs::read(&path).unwrap();
         assert_eq!(restored, original.as_bytes());
+        assert!(!sibling(&path, ".atoll.bak").exists(), "回滚成功后不应残留明文备份");
 
         let status = renewal_status();
         assert!(status
@@ -890,6 +920,7 @@ mod tests {
 
     #[test]
     fn write_back_failure_disables_adapter() {
+        let _serial = serial();
         reset_renewal_state_for_test("*");
         let dir = tmp_dir("fail");
         // 目标路径本身是目录：锁与备份可完成，但 rename 覆盖目录失败，属于写回阶段失败。
@@ -915,6 +946,7 @@ mod tests {
 
     #[test]
     fn lock_contention_skips_write_back_without_demoting() {
+        let _serial = serial();
         reset_renewal_state_for_test("*");
         // 缩短锁重试窗口，避免用例等待 ~1.5s。
         let prev_interval = LOCK_RETRY_INTERVAL_MS.swap(5, Ordering::Relaxed);
