@@ -223,10 +223,19 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
 
 .atoll[data-edge="left"] .bar .clock,
 .atoll[data-edge="right"] .bar .clock {
-  font-family: var(--font-display);
-  font-size: var(--fs-sm);
-  font-variant-numeric: tabular-nums;
+  padding: 2px 3px;
+  border-radius: 5px;
+}
+
+.atoll[data-edge="left"] .bar .clock .clk-hm,
+.atoll[data-edge="right"] .bar .clock .clk-hm {
+  font-size: 14px;
   letter-spacing: -0.02em;
+}
+
+.atoll[data-edge="left"] .bar .clock .clk-sec,
+.atoll[data-edge="right"] .bar .clock .clk-sec {
+  display: none;
 }
 
 /* 底部收起键：箭头本身就是朝上（向岛身收回），不再旋转 */

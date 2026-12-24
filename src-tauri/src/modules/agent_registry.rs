@@ -102,21 +102,19 @@ fn validate_id(id: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
-/// 解析落盘 id：优先校验 `spec.id`（稳定标识），为空时回退显示名的安全 ASCII 文件名。
+/// 解析落盘 id：优先校验 `spec.id`（严格 ASCII 白名单），为空时回退显示名的安全文件名（允许中文，禁止路径分隔符与 `..`）。
 fn resolve_id(spec: &AgentAdapterSpec) -> Result<String, String> {
     let id = spec.id.trim();
     if id.is_empty() {
         let fallback = safe_filename(&spec.app);
-        let ascii_only: String = fallback
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(48)
-            .collect();
-        if ascii_only.is_empty() {
-            Ok("custom-agent".into())
-        } else {
-            Ok(ascii_only)
+        if fallback.contains('/')
+            || fallback.contains('\\')
+            || fallback.contains("..")
+            || fallback.contains(':')
+        {
+            return Err("非法的 Agent 文件名".into());
         }
+        Ok(fallback)
     } else {
         validate_id(id)
     }
@@ -176,7 +174,27 @@ pub fn list() -> Vec<RegistryEntry> {
         }
     }
     out.sort_by(|a, b| a.spec.app.cmp(&b.spec.app));
-    out
+    // 按显示名去重（忽略大小写）：若磁盘上因历史迁移存在同名重复文件，只保留一份
+    // 优先保留带非空 spec.id 或文件名非 custom-agent.json 的条目
+    let mut deduped: Vec<RegistryEntry> = Vec::with_capacity(out.len());
+    for entry in out {
+        let key = entry.spec.app.to_ascii_lowercase();
+        if let Some(prev) = deduped
+            .iter_mut()
+            .find(|e| e.spec.app.to_ascii_lowercase() == key)
+        {
+            let prev_is_generic = prev.file_path.ends_with("custom-agent.json");
+            let cur_is_generic = entry.file_path.ends_with("custom-agent.json");
+            let prefer_cur = (prev_is_generic && !cur_is_generic)
+                || (prev.spec.id.trim().is_empty() && !entry.spec.id.trim().is_empty());
+            if prefer_cur {
+                *prev = entry;
+            }
+        } else {
+            deduped.push(entry);
+        }
+    }
+    deduped
 }
 
 /// 按 id 或显示名查找（忽略大小写）；同时兼容进程名匹配。

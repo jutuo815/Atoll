@@ -264,12 +264,14 @@
         ${lines.length ? `<div class="cal-foot">${lines.join("")}</div>` : ""}`;
     },
 
-    /** 长条上的时间 + 倒计时进度（走 tickBar，不重画整条） */
+    /** 长条上的电子表时间（带秒数）+ 倒计时进度（走 tickBar 每秒刷新，不重画整条） */
     barItem: () => {
       const now = new Date();
       settle(now.getTime());
       const on = !!T.kind;
-      return `<span class="clock">${I.pad(now.getHours())}:${I.pad(now.getMinutes())}</span>${
+      const hm = `${I.pad(now.getHours())}:${I.pad(now.getMinutes())}`;
+      const sec = `:${I.pad(now.getSeconds())}`;
+      return `<span class="clock"><span class="clk-hm">${hm}</span><span class="clk-sec">${sec}</span></span>${
         on
           ? `<span class="tmr-pill" data-tmr-pill title="${I.esc(label())}"><span data-tmr-txt>${fmt(remain(now.getTime()))}</span><i class="tmr-mini"><b data-tmr-prog style="width:0%"></b></i></span>`
           : `<span class="tmr-pill" data-tmr-pill hidden><span data-tmr-txt></span><i class="tmr-mini"><b data-tmr-prog style="width:0%"></b></i></span>`
@@ -278,9 +280,17 @@
 
     tickBar: (el, now) => {
       settle(now.getTime());
-      const n = el.querySelector(".clock");
+      const hmEl = el.querySelector(".clock .clk-hm");
+      const secEl = el.querySelector(".clock .clk-sec");
       const on = !!T.kind;
-      if (n) n.textContent = on ? `${I.pad(now.getHours())}:${I.pad(now.getMinutes())}` : `${I.pad(now.getHours())}:${I.pad(now.getMinutes())}`;
+      if (hmEl) {
+        const hm = `${I.pad(now.getHours())}:${I.pad(now.getMinutes())}`;
+        if (hmEl.textContent !== hm) hmEl.textContent = hm;
+      }
+      if (secEl) {
+        const sec = `:${I.pad(now.getSeconds())}`;
+        if (secEl.textContent !== sec) secEl.textContent = sec;
+      }
       const pill = el.querySelector("[data-tmr-pill]");
       if (pill) pill.hidden = !on;
       const txt = el.querySelector("[data-tmr-txt]");
