@@ -200,6 +200,11 @@
     "set.about.tagline": "永远贴边的 AI 仪表盘 · 只展示、不派活",
     "set.about.version": "版本",
     "set.about.config": "配置文件",
+    "set.about.updates": "版本更新",
+    "set.about.updates.desc": "请前往 GitHub Releases 下载同格式安装包直接覆盖安装（保留配置与数据）",
+    "set.about.updates.manual": "手动覆盖安装",
+    "set.about.onboarding": "首次启动引导",
+    "set.about.onboarding.open": "重新打开引导",
     "set.about.preview": "开发预览",
     "set.about.preview.desc": "不启动真窗口也能看界面：dev/preview/preview.html?theme=ink&page=weather&edge=left",
 
@@ -424,6 +429,11 @@
     "set.about.tagline": "The always-docked AI dashboard · shows, never dispatches",
     "set.about.version": "Version",
     "set.about.config": "Config file",
+    "set.about.updates": "Updates",
+    "set.about.updates.desc": "Download the same installer format from GitHub Releases and install over the existing version (keeps your data)",
+    "set.about.updates.manual": "Manual overlay install",
+    "set.about.onboarding": "Onboarding",
+    "set.about.onboarding.open": "Reopen onboarding",
     "set.about.preview": "Dev preview",
     "set.about.preview.desc": "Inspect the UI without launching the app: dev/preview/preview.html?theme=ink&page=weather&edge=left",
 

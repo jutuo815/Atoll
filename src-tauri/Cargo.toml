@@ -1,6 +1,6 @@
 [package]
 name = "atoll"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Atoll — 屏幕边缘的 AI 仪表盘（只展示、不派活）"
 license = "MIT"

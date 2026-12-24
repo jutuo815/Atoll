@@ -48,7 +48,6 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $bak = "$dstExe.prev"
 if (Test-Path -LiteralPath $dstExe) { Copy-Item -LiteralPath $dstExe -Destination $bak -Force }
 Copy-Item -LiteralPath $relExe -Destination $dstExe -Force
-Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
 
 $sh = New-Object -ComObject WScript.Shell
 $s = $sh.CreateShortcut($lnk)
@@ -65,5 +64,6 @@ Write-Host "[4/4] 启动独立实例 ..." -ForegroundColor Cyan
 $p = Start-Process -FilePath $dstExe -WorkingDirectory $InstallDir -PassThru
 Start-Sleep -Milliseconds 2000
 $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-if (-not $alive) { throw "atoll.exe 启动后立刻退出了（看 %APPDATA%\atoll\atoll-debug.log）" }
+if (-not $alive) { throw "atoll.exe 启动后立刻退出了（旧版备份保留在 $bak，请看 %APPDATA%\atoll\atoll-debug.log）" }
+Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
 Write-Host ("      running pid " + $alive.Id + "  path=" + $alive.Path + "  WS(MB)=" + [math]::Round($alive.WorkingSet64 / 1MB, 1))

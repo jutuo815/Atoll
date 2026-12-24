@@ -388,11 +388,22 @@ pub fn finish_connect(handle: &tauri::AppHandle, app: &str) -> Result<(), String
     let cookies = win.cookies().map_err(|e| format!("读取 cookie 失败：{e}"))?;
     let hosts = accounts::login_hosts(provider);
 
-    let mut picked: Vec<(&str, &str)> = cookies
+    let picked: Vec<(&str, &str)> = cookies
         .iter()
         .filter_map(|c| {
-            let domain = c.domain().unwrap_or_default();
-            if hosts.iter().any(|h| domain.contains(h)) {
+            let domain = c
+                .domain()
+                .unwrap_or_default()
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            if domain.is_empty() {
+                return None;
+            }
+            let matched = hosts.iter().any(|h| {
+                let h = h.trim_start_matches('.').to_ascii_lowercase();
+                domain == h || domain.ends_with(&format!(".{h}"))
+            });
+            if matched {
                 Some((c.name(), c.value()))
             } else {
                 None
@@ -400,10 +411,7 @@ pub fn finish_connect(handle: &tauri::AppHandle, app: &str) -> Result<(), String
         })
         .collect();
     if picked.is_empty() {
-        picked = cookies.iter().map(|c| (c.name(), c.value())).collect();
-    }
-    if picked.is_empty() {
-        return Err("未取到该平台的登录会话".into());
+        return Err("未取到该平台的登录会话（请确认已在对应官方域名完成登录）".into());
     }
     let cookie_str = picked
         .iter()

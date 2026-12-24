@@ -301,10 +301,25 @@ pub fn build_http_agent_for(url: &str) -> ureq::Agent {
     builder.build()
 }
 
-/// 当前生效代理的一句话描述（设置页展示用）。
+/// 剥离代理 URL 中的 `user:password@` 凭据信息，防止在设置页 DOM 或诊断日志中暴露。
+pub fn redact_proxy_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(scheme_pos) = trimmed.find("://") {
+        let (scheme, rest) = trimmed.split_at(scheme_pos + 3);
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(authority_end);
+        if let Some(at_pos) = authority.rfind('@') {
+            let host = &authority[at_pos + 1..];
+            return format!("{scheme}***@{host}{tail}");
+        }
+    }
+    trimmed.to_string()
+}
+
+/// 当前生效代理的一句话描述（设置页展示用，自动脱敏代理凭据）。
 pub fn system_proxy_summary() -> String {
     match resolve_proxy(true) {
-        Some(px) => format!("{}（{}）", px.url, proxy_source()),
+        Some(px) => format!("{}（{}）", redact_proxy_url(&px.url), proxy_source()),
         None => "直连（未检测到环境变量或系统代理）".to_string(),
     }
 }
@@ -340,7 +355,7 @@ pub fn probe_network(url: &str) -> Value {
         "ok": ok,
         "detail": detail,
         "ms": started.elapsed().as_millis() as u64,
-        "proxy": px.as_ref().map(|p| p.url.clone()),
+        "proxy": px.as_ref().map(|p| redact_proxy_url(&p.url)),
         "proxy_source": if env_proxy(is_https).is_some() { "env" } else if custom_proxy().is_some() { "custom" } else if px.is_some() { "system" } else { "direct" },
     })
 }

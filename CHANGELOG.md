@@ -2,6 +2,27 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] · Windows 安全加固、卸载数据保护与发布流水线重构
+
+### 安全与凭据保护
+
+- **截图翻译 API Key 加密与脱敏**：`clip.api_key` 纳入 Windows DPAPI 加密落盘，启动自动迁移存量明文，加密失败拒绝落盘；`get_config` 不再向前端下发完整明文密钥。
+- **桥接凭据文件 ACL 加固**：修复 `bridge.json` SDDL 语法与主体配置，改为仅允许当前用户 SID、SYSTEM 与本地管理员组访问。
+- **多项边界收敛**：`agent_adapter_save` 增加 ID 白名单防路径穿越；`search_hit` 拒绝 UNC 路径并对可执行/脚本文件默认仅定位不直接执行；非本机中转站与带 Key 翻译接口强制 `https://`；代理展示与探测自动脱敏账密；登录 Cookie 采集改为严格域匹配并移除全量 Cookie 兜底；`brand_color` 增加 hex 白名单并补齐 CSP 指令；OAuth 续期写回在 Unix 强制 `0600` 并在校验成功后清理 `.atoll.bak`。
+
+### 安装、卸载与发布
+
+- **NSIS 卸载钩子数据保护**：增加 `$UpdateMode` 与 `$PassiveMode` 守卫；静默卸载（`/S`）与按 Esc 关闭弹窗默认保留 `%APPDATA%\atoll` 个人数据；移除全局 `taskkill /F /IM atoll.exe`；关闭 NSIS 静默降级（`allowDowngrades: false`）。
+- **首发收敛**：关闭默认无条件拉起 Web Bridge 驻留子进程与自动写注册表；「关于」页暂闭一键热更新入口，统一引导至 GitHub Releases 手动下载同格式安装包覆盖安装并核对 `SHA256SUMS.txt`；macOS 暂缓提供正式 DMG 安装包（源码预览中）。
+- **发布流水线重构**：改为 `verify → build-windows → publish` 三段式单发布者架构，`workflow_dispatch` 不触碰正式 Release，增加 semver 与 `origin/master` 祖先链校验，自动生成 `SHA256SUMS.txt`。
+
+### 稳定性与自诊断
+
+- 修复模块手动刷新与 `disable()` 并发导致的线程 `join` 死等，且禁用后不再回写迟到快照。
+- `onboarding_city_search` 改为异步 `spawn_blocking`，消除弱网下首启城市搜索卡死主线程。
+- 中转站 `stash.db` 去除 `.expect()` panic，库损坏时自动备份 `.corrupt-*` 并重建空库。
+- 修复启动初期自定义代理未及时同步及 QWeather 绕过代理的问题；修正 `--doctor` 读取真实端口与稳定 Agent ID。
+
 ## [0.1.0] · 首个公开版本（开箱即用、极光玻璃皮肤与独立额度引擎）
 
 ### 外观与体验
@@ -45,7 +66,7 @@
 - `tools/*.ps1` 统一 UTF-8 BOM，并在 Windows PowerShell 5.1 下解析验证通过。
 - 新增 `tools/deploy-desktop.ps1`：把 Release 安装到独立目录 `%LOCALAPPDATA%\Programs\Atoll` 并更新开始菜单快捷方式，桌面实例与项目目录解耦。
 
-## [0.3.0] · V3 桌面常驻形态重构
+## [早期内部开发里程碑 · V3 架构重构]（公开前内部代号 0.3.0）
 
 - 永远贴边（顶 / 左 / 右）+ 悬停即看，取消钉住。
 - 独立设置窗（通用 / 外观 / 停靠 / 模块 / 天气 / 额度 / 热键 / 关于）。

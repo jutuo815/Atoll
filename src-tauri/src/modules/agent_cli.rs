@@ -104,10 +104,10 @@ fn bridge_reachable(port: u16) -> bool {
 /// `--doctor`：桥接连通性 + 已加载 Agent 清单 + 图标命中 + 各探针层诊断。
 fn run_doctor() -> i32 {
     let port = crate::modules::agentbridge::current_port();
-    // is_listening 只在 GUI 进程内存里为 true；CLI 进程用 TCP 探活判断真实可达性。
-    let listening = crate::modules::agentbridge::is_listening();
     let auth_ready = crate::modules::agentbridge::current_token().is_some();
     let reachable = bridge_reachable(port);
+    // CLI 短路进程与 GUI 进程独立，以真实端口连通性反映监听状态
+    let listening = crate::modules::agentbridge::is_listening() || reachable;
 
     let mut errors: Vec<String> = Vec::new();
     if !reachable {
@@ -122,8 +122,14 @@ fn run_doctor() -> i32 {
         .map(|entry| {
             let spec = entry.spec;
             let diagnostics = agent_adapters::diagnostics(&spec);
+            let stable_id = if spec.id.trim().is_empty() {
+                spec.app.clone()
+            } else {
+                spec.id.clone()
+            };
             json!({
-                "id": entry.file_path,
+                "id": stable_id,
+                "file_path": entry.file_path,
                 "app": spec.app,
                 "process": spec.process,
                 "icon": icon_info(&spec),

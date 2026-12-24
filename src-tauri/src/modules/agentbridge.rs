@@ -71,7 +71,11 @@ pub fn is_listening() -> bool {
 }
 
 pub fn current_port() -> u16 {
-    BOUND_PORT.load(Ordering::Relaxed)
+    if is_listening() {
+        BOUND_PORT.load(Ordering::Relaxed)
+    } else {
+        auth().lock().map(|a| a.port).unwrap_or(PORT)
+    }
 }
 
 /// 当前进程内存里的桥接 token（未初始化或为空时返回 None）。
@@ -144,35 +148,90 @@ fn lock_down_file(path: &std::path::Path) {
 }
 
 #[cfg(windows)]
+fn current_user_sid_string() -> Result<String, String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| format!("OpenProcessToken 失败：{e}"))?;
+
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            let _ = CloseHandle(token);
+            return Err("GetTokenInformation 返回 0 字节".to_string());
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let res = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            needed,
+            &mut needed,
+        );
+        let _ = CloseHandle(token);
+        res.map_err(|e| format!("GetTokenInformation(TokenUser) 失败：{e}"))?;
+
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_pwstr = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid_pwstr)
+            .map_err(|e| format!("ConvertSidToStringSidW 失败：{e}"))?;
+        let sid_str = sid_pwstr
+            .to_string()
+            .map_err(|e| format!("SID 转 UTF-8 失败：{e}"))?;
+        let _ = LocalFree(HLOCAL(sid_pwstr.0 as *mut core::ffi::c_void));
+        Ok(sid_str)
+    }
+}
+
+#[cfg(windows)]
 fn lock_down_file(path: &std::path::Path) {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Foundation::{BOOL, HLOCAL, LocalFree};
     use windows::Win32::Security::ACL;
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
     };
-    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR};
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    };
 
-    // D:P = 显式 DACL；AU = 当前用户，SY = SYSTEM；FA = 完全控制。拒绝其余主体访问。
-    const SDDL: &str = "D:P(A;;FA;;AU)(A;;FA;;SY)";
+    let sid = match current_user_sid_string() {
+        Ok(s) => s,
+        Err(e) => {
+            crate::log_line(&format!("[agent-bridge] 获取当前用户 SID 失败，bridge.json ACL 未收紧：{e}"));
+            return;
+        }
+    };
+    // D:P = 显式保护型 DACL（阻断继承）；每个 ACE 固定 5 个分号：
+    // (A;ace_flags;rights;object_guid;inherit_object_guid;account_sid)
+    // 仅允许当前用户 SID、SYSTEM（SY）与本地管理员组（BA）完全控制。
+    let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)");
     unsafe {
-        let sddl_w: Vec<u16> = SDDL.encode_utf16().chain([0u16]).collect();
+        let sddl_w: Vec<u16> = sddl.encode_utf16().chain([0u16]).collect();
         let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        if let Err(e) = ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl_w.as_ptr()),
             1,
             &mut sd,
             None,
-        )
-        .is_err()
-        {
+        ) {
+            crate::log_line(&format!("[agent-bridge] 解析 SDDL 失败：{e}"));
             return;
         }
         let mut present = BOOL(0);
         let mut defaulted = BOOL(0);
         let mut dacl: *mut ACL = std::ptr::null_mut();
-        if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted).is_err() {
+        if let Err(e) = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) {
+            let _ = LocalFree(HLOCAL(sd.0));
+            crate::log_line(&format!("[agent-bridge] 提取 DACL 失败：{e}"));
             return;
         }
         let path_w: Vec<u16> = path
@@ -183,17 +242,19 @@ fn lock_down_file(path: &std::path::Path) {
         let r = SetNamedSecurityInfoW(
             PCWSTR(path_w.as_ptr()),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             None,
             None,
             Some(dacl as *const ACL),
             None,
         );
+        let _ = LocalFree(HLOCAL(sd.0));
         if r.0 != 0 {
-            crate::log_line(&format!("[agent-bridge] bridge.json ACL 收紧失败（Win32 错误 {}）", r.0));
+            crate::log_line(&format!(
+                "[agent-bridge] bridge.json ACL 收紧失败（Win32 错误 {}）",
+                r.0
+            ));
         }
-        // SD 由 LocalAlloc 分配；进程生命周期内只写一次 bridge.json，此处不再显式 LocalFree，
-        // 避免 PSECURITY_DESCRIPTOR 不透明指针跨 FFI 释放的类型风险。
     }
 }
 

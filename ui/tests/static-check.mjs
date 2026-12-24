@@ -164,7 +164,7 @@ function checkI18nCoverage(stats) {
   const html = walk(UI, (p) => p.endsWith(".html"));
   let bound = 0;
   let zhText = 0;
-  const zhRe = /[一-鿿]/;
+  const zhRe = /[一-鿿]/g;
   const attrRe = /data-i18n(?:-[a-z]+)?="/g;
   for (const f of html) {
     const code = fs.readFileSync(f, "utf8");

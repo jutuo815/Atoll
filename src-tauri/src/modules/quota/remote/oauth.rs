@@ -260,16 +260,37 @@ fn acquire_lock(path: &Path) -> Option<LockGuard> {
     None
 }
 
-/// 写前备份：把原文件原始字节复制到 `<file>.atoll.bak`。
-fn write_backup(path: &Path, original: &[u8]) -> Result<(), String> {
-    let bak = sibling(path, ".atoll.bak");
-    fs::write(&bak, original).map_err(|e| format!("写备份失败：{e}"))
+/// 按私有权限创建/覆盖文件（Unix 强制 0600，防止 umask 022 放宽为 0644）。
+fn create_private_file(path: &Path) -> Result<File, std::io::Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        Ok(f)
+    }
+    #[cfg(not(unix))]
+    {
+        File::create(path)
+    }
 }
 
-/// 原子写：临时文件 → sync_all → rename 覆盖原文件；unix 下再尽力 fsync 父目录。
+/// 写前备份：把原文件原始字节复制到 `<file>.atoll.bak`（Unix 0600）。
+fn write_backup(path: &Path, original: &[u8]) -> Result<(), String> {
+    let bak = sibling(path, ".atoll.bak");
+    let mut f = create_private_file(&bak).map_err(|e| format!("创建备份失败：{e}"))?;
+    f.write_all(original).map_err(|e| format!("写备份失败：{e}"))
+}
+
+/// 原子写：临时文件（Unix 0600）→ sync_all → rename 覆盖原文件；unix 下再尽力 fsync 父目录。
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = sibling(path, ".atoll-tmp");
-    let mut f = File::create(&tmp).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    let mut f = create_private_file(&tmp).map_err(|e| format!("创建临时文件失败：{e}"))?;
     if let Err(e) = f.write_all(bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("写临时文件失败：{e}"));
@@ -283,9 +304,13 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("覆盖原文件失败：{e}"));
     }
     #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        if let Ok(df) = File::open(dir) {
-            let _ = df.sync_all();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        if let Some(dir) = path.parent() {
+            if let Ok(df) = File::open(dir) {
+                let _ = df.sync_all();
+            }
         }
     }
     Ok(())
@@ -373,9 +398,10 @@ fn safe_write_back(
         return WriteOutcome::RolledBackDisabled;
     }
 
-    // d) 写后解析校验；校验失败：备份回滚，降级只读并产生提醒。
+    // d) 写后解析校验；校验成功即删除明文 .atoll.bak；校验失败则回滚并降级只读。
     match verify_written(path, original, locator) {
         Ok(_) => {
+            let _ = fs::remove_file(sibling(path, ".atoll.bak"));
             record_state(adapter, RenewalMode::WriteBackSafe, "写回成功".to_string());
             WriteOutcome::Written
         }
@@ -818,9 +844,8 @@ mod tests {
         assert!(after.contains("new"));
         assert!(after.contains("keep-me"));
 
-        // 备份文件保留原始字节；锁与临时文件无残留。
-        let bak = fs::read(sibling(&path, ".atoll.bak")).unwrap();
-        assert_eq!(bak, original.as_bytes());
+        // 校验成功后删除明文 .atoll.bak；锁与临时文件均无残留。
+        assert!(!sibling(&path, ".atoll.bak").exists());
         assert!(!sibling(&path, ".atoll.lock").exists());
         assert!(!sibling(&path, ".atoll-tmp").exists());
 

@@ -275,11 +275,28 @@ pub fn relay_base() -> Option<String> {
     }
 }
 
-/// 保存 / 清除中转站 Base URL；必须以 http:// 或 https:// 开头（传空串清除）。
+fn is_loopback_http(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host == "localhost" || host == "::1" || host.starts_with("127.")
+}
+
+/// 保存 / 清除中转站 Base URL；非本机回环地址强制要求 https://，防止明文传输 API Key（传空串清除）。
 pub fn set_relay_base(base: &str) -> Result<bool, String> {
     let b = base.trim().trim_end_matches('/').to_string();
-    if !b.is_empty() && !(b.starts_with("http://") || b.starts_with("https://")) {
-        return Err("中转站地址需以 http:// 或 https:// 开头".into());
+    if !b.is_empty() {
+        let lower = b.to_ascii_lowercase();
+        if !lower.starts_with("https://") && !is_loopback_http(&b) {
+            return Err("出于安全原因，非本机（localhost / 127.0.0.1）中转站地址必须使用 https://".into());
+        }
     }
     let mut acc = store().lock().unwrap_or_else(|e| e.into_inner());
     let changed = acc.relay_base != b;

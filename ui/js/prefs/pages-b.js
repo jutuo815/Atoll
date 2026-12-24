@@ -151,17 +151,6 @@
   }
 
   function pageAbout() {
-    const ups = cfg().updates || {};
-    const ur = S.updateState.res;
-    const updMsg = S.updateState.text
-      ? `<div class="set-hint" style="color:${S.updateState.ok === false ? "var(--st-err)" : "var(--t2)"}">${esc(
-          S.updateState.text
-        )}</div>`
-      : "";
-    const notes =
-      ur && ur.has_update && ur.notes
-        ? `<div class="set-hint">${esc(String(ur.latest || "") + "：" + String(ur.notes || ""))}</div>`
-        : "";
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.about"))}</div>
       <div class="pw-about">
@@ -175,26 +164,14 @@
         ${row(t("set.about.version"), "", `<span class="set-val">${esc(S.appVersion ? "v" + S.appVersion : "—")}</span>`)}
         ${row(t("set.about.config"), "", `<span class="set-val">${esc(S.cfgPath || "—")}</span>`)}
         ${row(
-          "更新源",
-          "",
-          `<div class="set-form" style="flex:1 1 260px"><input class="set-in grow" id="updUrl" data-change="update-url" placeholder="https://…/atoll-update.json" value="${esc(
-            ups.manifest_url || ""
-          )}" /></div>`
+          t("set.about.updates"),
+          t("set.about.updates.desc"),
+          `<span class="set-val">${esc(t("set.about.updates.manual"))}</span>`
         )}
         ${row(
-          "更新",
+          t("set.about.onboarding"),
           "",
-          `<div class="set-form"><button class="chip" data-act="update-check" ${S.updateState.busy ? "disabled" : ""}>${
-            S.updateState.busy ? "检查中…" : "检查更新"
-          }</button><button class="chip" data-act="update-apply" ${
-            S.updateState.busy || !(ur && ur.has_update) ? "disabled" : ""
-          }>一键更新${ur && ur.has_update ? " v" + esc(ur.latest) : ""}</button></div>`
-        )}
-        ${updMsg}${notes}
-        ${row(
-          "首次启动引导",
-          "",
-          `<button class="chip" data-act="onboarding-open">重新打开引导</button>`
+          `<button class="chip" data-act="onboarding-open">${esc(t("set.about.onboarding.open"))}</button>`
         )}
       </div>
     </div>`;
@@ -340,15 +317,17 @@
 
   /* ── 徽章预览 / 诊断卡片渲染（供页面与轮询刷新共用）────────────── */
 
-  /** 徽章内层：优先 data URL 图标，否则首字 + brand_color 底色 */
+  /** 徽章内层：优先 data URL 图标，否则首字 + 校验后的 hex brand_color 底色 */
   function badgePreview(sp) {
     sp = sp || {};
-    const brand = sp.brand_color || "";
+    const rawBrand = String(sp.brand_color || "").trim();
+    const brand = /^#[0-9a-fA-F]{6}$/.test(rawBrand) ? rawBrand : "";
     const dataUrl = sp.icon && sp.icon.data_url;
     const letter = esc(sp.letter || (sp.app || "?").slice(0, 1).toUpperCase());
+    const style = brand ? ` style="background:${brand}"` : "";
     const inner = dataUrl
       ? `<img class="agp-img" src="${I.attrUrl(dataUrl)}" alt="" draggable="false">`
-      : `<span class="agp-ch" style="background:${brand}">${letter}</span>`;
+      : `<span class="agp-ch"${style}>${letter}</span>`;
     return `<span class="agp-badge">${inner}</span>`;
   }
 

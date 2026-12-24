@@ -14,8 +14,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-111827?style=flat-square" alt="Version" />
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20macOS-0078D6?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/version-0.1.1-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-30c48d?style=flat-square" alt="License" />
 </p>
 
@@ -46,28 +46,28 @@
 
 ## 安装与首次启动
 
-1. 从 [Releases](https://github.com/jutuo815/Atoll/releases) 下载对应平台的安装包：
-   - **Windows 10/11**：`Atoll_*_x64-setup.exe`（或 `.msi`）
-   - **macOS（Preview）**：`Atoll_*_aarch64.dmg`（Apple Silicon）或 `Atoll_*_x64.dmg`（Intel / 虚拟机）
+1. 从 [Releases](https://github.com/jutuo815/Atoll/releases) 下载 Windows 安装包并核对 `SHA256SUMS.txt`：
+   - **Windows 10/11**：`Atoll_*_x64-setup.exe`（NSIS）或 `Atoll_*_x64_zh-CN.msi`（升级时请使用**同格式安装包**直接覆盖安装，保留个人数据）
+   - **macOS**：当前处于源码预览阶段，暂缓提供正式 `.dmg` 安装包
 2. 首次启动会弹出 30 秒引导：勾选本机检测到的 Agent → 搜索并选择城市 → 选择停靠边与开机自启 → 完成。
 3. 日常操作：鼠标悬停长条展开面板；托盘右键可打开「设置…」或退出；全局热键默认 `Alt+Shift+S` 截图、`Alt+Space` 搜索、`Alt+V` 剪贴板。
 
 > 代理：自动跟随 `HTTPS_PROXY` 环境变量与 Windows 系统代理；也可在 设置 → 通用 → 网络代理 中手动指定并做连通性测试。
 >
-> 安装包暂未做代码签名，首次运行 Windows SmartScreen 可能弹出提示，点「更多信息 → 仍要运行」即可；介意的话可以从源码自行构建。
+> 安装包暂未做代码签名，首次运行 Windows SmartScreen 可能弹出提示，核对 Release 页的 `SHA256SUMS.txt` 一致后点「更多信息 → 仍要运行」即可；介意的话可以从源码自行构建。
 
 ## 隐私与凭据
 
 额度引擎需要读取本机各 Agent 的用量与登录状态，这是它能免登录显示额度的前提，边界说清楚：
 
-- **只读优先**：默认只读取本机用量文件与会话状态，不修改其他工具的数据。
-- **本地存储**：你填的 API Key / 登录会话只保存在本机 `%APPDATA%\atoll\quota-accounts.json`，经 Windows DPAPI 加密，不上传任何服务器。
+- **只读优先（含 OAuth 续期例外）**：默认只读取本机用量文件与会话状态；仅当 Claude Code / Codex / Gemini CLI 的本机 OAuth 令牌临近过期且开启续期时，才会原子写回续期后的令牌（写前校验、失败自动回滚并清理临时备份）。
+- **本地存储**：你填的 API Key（含截图翻译 Key）与登录会话仅保存在本机 `%APPDATA%\atoll\`（`config.json` 与 `quota-accounts.json`），经 Windows DPAPI 加密落盘，不上传任何第三方服务器。
 - **无遥测**：Atoll 不收集使用数据。网络请求只发生在你启用的功能上（天气、额度查询、截图翻译等），目标都是你配置的服务。
 - **可审计**：全部代码开源，额度读取逻辑在 `src-tauri/src/modules/quota/`，欢迎审查。
 
 ## 从源码构建
 
-前置：Rust stable、Node 18+（仅测试用）、WebView2 Runtime。
+前置：Rust stable、Node 22+（仅测试与静态检查用）、WebView2 Runtime。
 
 ```powershell
 # 后端
@@ -86,7 +86,7 @@ pwsh -File tools\deploy-desktop.ps1
 pwsh -File tools\deploy-local.ps1
 
 # 打安装包（NSIS + MSI + 更新清单）
-pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.1.0"
+pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.1.1"
 ```
 
 也可直接 `cd src-tauri; cargo run` 调试运行。注意：前端资源在编译期嵌入二进制，改 `ui/` 后必须重新 `cargo build`。
@@ -103,7 +103,7 @@ pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/a
 | `shots\` | 截图（保留最近 60 张） |
 | `atoll-debug.log` | 运行日志 |
 
-离线重置：退出 Atoll 后删除上述文件即可；卸载时安装包会询问是否保留个人数据。
+离线重置：退出 Atoll 后删除上述文件即可；交互卸载时安装包会询问是否保留个人数据（静默卸载 `/S` 及按 Esc 均默认保留数据）。
 
 ## 常见问题
 
@@ -111,7 +111,7 @@ pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/a
 先看额度行右侧的失败原因提示（代理超时、登录过期、被限流等都有分类）。免登录直读依赖各 Agent 的本地文件格式，对方升级后可能需要 Atoll 跟进适配，欢迎提 issue 并附上 Agent 版本号。
 
 **支持 macOS / Linux 吗？**
-Windows 10/11 为完整主力平台；macOS 已提供预览版构建（`.dmg`，支持 Apple Silicon 与 Intel，包含 Agent 进程探测/切窗、独立额度引擎、天气、日历、暗色模式跟随与 `~/Library/Application Support/atoll` 配置目录；部分 Win32 特性如全盘索引/WinRT OCR/全局热键仍在持续补齐中）。Linux 欢迎共建。
+Windows 10/11 为当前正式支持平台；macOS 处于源码预览阶段（待补齐 Keychain 凭据加密、权限/窗口停靠适配与签名公证后再提供正式 `.dmg` 安装包）。Linux 欢迎共建。
 
 **和动态岛类工具（如 NotchNook）有什么区别？**
 那些以媒体控制、文件暂存为主；Atoll 的核心是多 Agent 状态与额度，剪贴板/搜索/截图是顺带解决的桌面工具。

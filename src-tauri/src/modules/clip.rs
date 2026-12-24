@@ -618,6 +618,15 @@ fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
             return Err("翻译通道选了 OpenAI 兼容接口，但 Base URL 或模型名为空（设置 → 热键与翻译）".into());
         }
         let key = cfg.clip.api_key.trim().to_string();
+        if !key.is_empty() {
+            let lower = base.to_ascii_lowercase();
+            let loopback_http = lower.starts_with("http://localhost")
+                || lower.starts_with("http://127.")
+                || lower.starts_with("http://[::1]");
+            if !lower.starts_with("https://") && !loopback_http {
+                return Err("出于安全原因，携带 API Key 的非本机翻译接口必须使用 https://".into());
+            }
+        }
         return Ok(Route {
             url: format!("{base}/chat/completions"),
             model,

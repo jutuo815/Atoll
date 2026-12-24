@@ -245,6 +245,39 @@ pub(crate) fn query_all(dir: &Path, needle: &str, limit: usize, apps_ttl_secs: u
     out
 }
 
+fn is_unc_path(path: &str) -> bool {
+    let t = path.trim();
+    t.starts_with(r"\\") || t.starts_with("//")
+}
+
+fn is_dangerous_executable(p: &std::path::Path) -> bool {
+    let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "msi"
+            | "msp"
+            | "scr"
+            | "com"
+            | "pif"
+            | "lnk"
+            | "hta"
+            | "reg"
+            | "msc"
+            | "wsf"
+            | "wsh"
+    )
+}
+
 /// 用系统默认程序打开一个文件 / 在资源管理器里定位它
 pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
     // 搜索结果里的中转站条目 / 截图条目：不是文件系统路径
@@ -254,6 +287,9 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
     }
     if let Some(name) = path.strip_prefix("atoll-shot://") {
         return crate::modules::clip::open_shot(name);
+    }
+    if is_unc_path(path) {
+        return Err("出于安全原因，禁止直接打开网络 UNC 路径".into());
     }
     #[cfg(windows)]
     {
@@ -265,9 +301,11 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
         if !p.exists() {
             return Err("这个文件已经不在了（索引是旧的，等一轮重建）".into());
         }
+        // 可执行程序或脚本文件默认仅在资源管理器中定位，避免搜索接口被滥用为任意命令执行
+        let effective_reveal = reveal || is_dangerous_executable(p);
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
-        let (file, params, verb) = if reveal {
+        let (file, params, verb) = if effective_reveal {
             (
                 "explorer.exe".to_string(),
                 format!("/select,\"{}\"", p.display()),
@@ -298,7 +336,7 @@ pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
         if h.0 as isize <= 32 {
             return Err(format!("系统没打开它（ShellExecute 返回 {}）", h.0 as isize));
         }
-        Ok(if reveal {
+        Ok(if effective_reveal {
             format!("已在资源管理器里定位：{}", p.display())
         } else {
             format!("已打开：{}", p.display())

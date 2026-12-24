@@ -8,8 +8,15 @@ use crate::host::{
 };
 
 /// 引导页城市搜索：Open-Meteo 地理编码（免 key），返回 [{name, admin, country, lat, lon}]。
+/// 异步并在 blocking 线程池执行，避免弱网/超时阻塞 Tauri 主线程 UI。
 #[tauri::command]
-pub fn onboarding_city_search(q: String) -> Vec<serde_json::Value> {
+pub async fn onboarding_city_search(q: String) -> Vec<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || onboarding_city_search_blocking(&q))
+        .await
+        .unwrap_or_default()
+}
+
+fn onboarding_city_search_blocking(q: &str) -> Vec<serde_json::Value> {
     let q = q.trim();
     if q.is_empty() {
         return Vec::new();

@@ -1,5 +1,5 @@
 #![cfg_attr(
-    all(not(debug_assertions), target_os = "windows"),
+    all(not(debug_assertions), not(feature = "console"), target_os = "windows"),
     windows_subsystem = "windows"
 )]
 
@@ -218,6 +218,8 @@ fn main() {
                 let c = cfg.lock().unwrap_or_else(|e| e.into_inner());
                 c.clone()
             };
+            // 启动阶段即同步自定义代理，避免翻译/天气/更新在 quota 首次拉取前绕过代理
+            modules::quota::remote::set_custom_proxy(&cfg_snapshot.proxy_url);
             let reg_for_quota = registry.clone();
             modules::agents::set_on_active_change(Arc::new(move || {
                 reg_for_quota.refresh(host::MODULE_QUOTA);
@@ -244,8 +246,7 @@ fn main() {
             tray::spawn_theme_watcher(app.handle().clone());
             // Agent 状态桥接本地端口（127.0.0.1:17850）
             modules::agentbridge::spawn(app.handle().clone());
-            // Web Bridge：注册 Native Messaging 宿主并拉起守护线程（幂等，不阻塞 GUI）
-            modules::agent_webbridge::spawn();
+            // Web Bridge 在 v0.1.x 首发默认关闭：不再自动拉起驻留子进程或覆写浏览器 NativeMessagingHosts 注册表
             host::win::spawn_fullscreen_watcher(app.handle().clone(), cfg.clone());
 
             // 新机器首次启动自动弹出引导（完成过就不再弹）

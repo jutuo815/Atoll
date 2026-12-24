@@ -21,10 +21,10 @@ pub struct StashStore {
 }
 
 /// 全局唯一连接：所有读写经同一把 Mutex 串行化（单写者），避免每个命令新开连接、
-/// 并发写撞 busy_timeout 丢条。WAL + synchronous=NORMAL 在 open_in 里统一配置。
-fn global_store() -> &'static Mutex<StashStore> {
-    static STORE: OnceLock<Mutex<StashStore>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(StashStore::open().expect("初始化中转站库失败")))
+/// 并发写撞 busy_timeout 丢条。初始化失败返回可读错误而不 panic。
+fn global_store() -> &'static Result<Mutex<StashStore>, String> {
+    static STORE: OnceLock<Result<Mutex<StashStore>, String>> = OnceLock::new();
+    STORE.get_or_init(|| StashStore::open().map(Mutex::new))
 }
 
 fn now_ms() -> i64 {
@@ -131,6 +131,30 @@ impl StashStore {
 
     pub fn open_in(dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir.join("files")).map_err(|e| format!("建中转站目录失败：{e}"))?;
+        match Self::open_raw(dir) {
+            Ok(s) => Ok(s),
+            Err(first_err) => {
+                // 数据库损坏时自动改名备份并尝试新建空库，避免进程启动或首次读写直接崩溃
+                let db_path = dir.join("stash.db");
+                if db_path.exists() {
+                    let ts = now_ms();
+                    let backup = dir.join(format!("stash.db.corrupt-{ts}"));
+                    if std::fs::rename(&db_path, &backup).is_ok() {
+                        let _ = std::fs::remove_file(dir.join("stash.db-wal"));
+                        let _ = std::fs::remove_file(dir.join("stash.db-shm"));
+                        eprintln!(
+                            "[atoll] stash.db 打开失败（{first_err}），已备份到 {} 并重建空库",
+                            backup.display()
+                        );
+                        return Self::open_raw(dir);
+                    }
+                }
+                Err(first_err)
+            }
+        }
+    }
+
+    fn open_raw(dir: &Path) -> Result<Self, String> {
         let conn = Connection::open(dir.join("stash.db")).map_err(|e| format!("打开中转站库失败：{e}"))?;
         let _ = conn.busy_timeout(Duration::from_millis(600));
         conn.execute_batch(
@@ -530,9 +554,8 @@ impl StashStore {
 
 /// 命令层：经全局唯一连接（单写者）执行一次存取。
 pub fn with_store<T>(f: impl FnOnce(&StashStore) -> Result<T, String>) -> Result<T, String> {
-    let g = global_store()
-        .lock()
-        .map_err(|e| format!("中转站锁坏了：{e}"))?;
+    let store = global_store().as_ref().map_err(|e| e.clone())?;
+    let g = store.lock().map_err(|e| format!("中转站锁坏了：{e}"))?;
     f(&g)
 }
 

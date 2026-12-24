@@ -355,21 +355,16 @@ pub struct Config {
 /// 轻量更新配置：manifest 是一个静态 JSON：
 /// { "version":"0.4.0", "url":"https://.../Atoll_0.4.0_x64-setup.exe",
 ///   "kind":"nsis", "sha256":"...", "notes":"更新说明" }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// v0.1.1 首发默认关闭（enabled = false），统一引导至 GitHub Releases 手动覆盖安装。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateCfg {
     pub enabled: bool,
     pub manifest_url: String,
 }
 
-impl Default for UpdateCfg {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            manifest_url: String::new(),
-        }
-    }
-}
+/// 前端 get_config 返回给 UI 的密钥占位符：只表达「已配置」，不下发真实明文。
+pub const SECRET_MASK: &str = "__ATOLL_SECRET_SET__";
 
 impl Default for Config {
     fn default() -> Self {
@@ -469,7 +464,22 @@ impl Config {
     }
 
     /// 把落盘的 DPAPI 密文凭据解密回内存明文；旧明文原样保留。解密失败的字段留空。
-    fn unseal_secrets(&mut self) {
+    /// 返回是否发现需要迁移为密文的存量明文凭据（Windows 平台）。
+    fn unseal_secrets(&mut self) -> bool {
+        let mut needs_migration = false;
+        #[cfg(windows)]
+        {
+            if !self.clip.zen_key.is_empty()
+                && !self.clip.zen_key.starts_with(crate::engine::secret::PREFIX)
+            {
+                needs_migration = true;
+            }
+            if !self.clip.api_key.is_empty()
+                && !self.clip.api_key.starts_with(crate::engine::secret::PREFIX)
+            {
+                needs_migration = true;
+            }
+        }
         match crate::engine::secret::open(&self.clip.zen_key) {
             Ok(plain) => self.clip.zen_key = plain,
             Err(e) => {
@@ -477,14 +487,50 @@ impl Config {
                 self.clip.zen_key = String::new();
             }
         }
+        match crate::engine::secret::open(&self.clip.api_key) {
+            Ok(plain) => self.clip.api_key = plain,
+            Err(e) => {
+                eprintln!("[atoll] api_key 解密失败，已置空：{e}");
+                self.clip.api_key = String::new();
+            }
+        }
+        needs_migration
     }
 
-    /// 生成一份用于落盘的副本：敏感字段写回 DPAPI 密文（加密失败回退明文）。
-    fn sealed_clone(&self) -> Self {
+    /// 生成一份用于落盘的副本：敏感字段写回 DPAPI 密文；加密失败拒绝落盘，绝不静默回退明文。
+    fn sealed_clone(&self) -> Result<Self, String> {
         let mut c = self.clone();
-        c.clip.zen_key = crate::engine::secret::seal(&c.clip.zen_key)
-            .unwrap_or_else(|_| c.clip.zen_key.clone());
+        if !c.clip.zen_key.is_empty() {
+            c.clip.zen_key = crate::engine::secret::seal(&c.clip.zen_key)
+                .map_err(|e| format!("zen_key 加密失败，拒绝明文落盘：{e}"))?;
+        }
+        if !c.clip.api_key.is_empty() {
+            c.clip.api_key = crate::engine::secret::seal(&c.clip.api_key)
+                .map_err(|e| format!("api_key 加密失败，拒绝明文落盘：{e}"))?;
+        }
+        Ok(c)
+    }
+
+    /// 生成返回给前端 UI 的脱敏副本：非空密钥替换为 `SECRET_MASK`，不下发明文。
+    pub fn masked_for_ui(&self) -> Self {
+        let mut c = self.clone();
+        if !c.clip.zen_key.is_empty() {
+            c.clip.zen_key = SECRET_MASK.to_string();
+        }
+        if !c.clip.api_key.is_empty() {
+            c.clip.api_key = SECRET_MASK.to_string();
+        }
         c
+    }
+
+    /// 把前端回传配置中的占位符还原为内存里的真实密钥。
+    pub fn restore_masked_secrets(&mut self, current: &Config) {
+        if self.clip.zen_key == SECRET_MASK {
+            self.clip.zen_key = current.clip.zen_key.clone();
+        }
+        if self.clip.api_key == SECRET_MASK {
+            self.clip.api_key = current.clip.api_key.clone();
+        }
     }
 
     pub fn load() -> Self {
@@ -498,10 +544,10 @@ impl Config {
                         c.window.anchor = 0.5;
                     }
                     c.window.anchor = c.window.anchor.clamp(0.0, 1.0);
-                    // 解密落盘的密文凭据（旧明文兼容）；下次 save 写回密文
-                    c.unseal_secrets();
+                    // 解密落盘的密文凭据（旧明文兼容）；若发现存量明文则立即迁移写回密文
+                    let mut changed = c.unseal_secrets();
                     // 方案 §2 的默认热键：搜索 Alt+Space、截图 Alt+Shift+S；老配置是旧默认就迁一次
-                    let mut changed = c.migrate_hotkeys();
+                    changed |= c.migrate_hotkeys();
                     changed |= c.migrate_bar();
                     if changed {
                         let _ = c.save();
@@ -526,7 +572,7 @@ impl Config {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let out = self.sealed_clone();
+        let out = self.sealed_clone()?;
         let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
@@ -647,17 +693,38 @@ mod tests {
     }
 
     #[test]
-    fn zen_key_round_trips_through_sealed_clone() {
+    fn clip_keys_round_trip_through_sealed_clone_and_masking() {
         let mut c = Config::default();
         c.clip.zen_key = "sk-round-trip-123".into();
-        let sealed = c.sealed_clone();
+        c.clip.api_key = "sk-compat-secret-456".into();
+        let sealed = c.sealed_clone().expect("加密应成功");
         #[cfg(windows)]
         {
             assert!(sealed.clip.zen_key.starts_with("dpapi:"));
             assert_ne!(sealed.clip.zen_key, "sk-round-trip-123");
+            assert!(sealed.clip.api_key.starts_with("dpapi:"));
+            assert_ne!(sealed.clip.api_key, "sk-compat-secret-456");
         }
         let mut opened = sealed;
-        opened.unseal_secrets();
+        assert!(!opened.unseal_secrets() || cfg!(not(windows)));
         assert_eq!(opened.clip.zen_key, "sk-round-trip-123");
+        assert_eq!(opened.clip.api_key, "sk-compat-secret-456");
+
+        // UI 脱敏副本不得暴露真实明文，回传时可还原
+        let masked = opened.masked_for_ui();
+        assert_eq!(masked.clip.zen_key, SECRET_MASK);
+        assert_eq!(masked.clip.api_key, SECRET_MASK);
+        let mut incoming = masked;
+        incoming.restore_masked_secrets(&opened);
+        assert_eq!(incoming.clip.zen_key, "sk-round-trip-123");
+        assert_eq!(incoming.clip.api_key, "sk-compat-secret-456");
+
+        // 存量明文触发迁移标记（Windows 下）
+        let mut legacy = Config::default();
+        legacy.clip.api_key = "sk-legacy-plain".into();
+        let migrated = legacy.unseal_secrets();
+        #[cfg(windows)]
+        assert!(migrated);
+        let _ = migrated;
     }
 }

@@ -87,22 +87,60 @@ fn safe_filename(app: &str) -> String {
     }
 }
 
-/// 解析落盘 id：优先 `spec.id`（稳定标识），为空时回退显示名的安全文件名。
-fn resolve_id(spec: &AgentAdapterSpec) -> String {
+/// 校验落盘 id：严格白名单 `[A-Za-z0-9_-]{1,64}`，杜绝 `../`、路径分隔符或盘符穿越。
+fn validate_id(id: &str) -> Result<String, String> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 64 {
+        return Err("Agent ID 长度需在 1~64 字符之间".into());
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Agent ID 仅允许字母、数字、短横线与下划线".into());
+    }
+    Ok(id.to_string())
+}
+
+/// 解析落盘 id：优先校验 `spec.id`（稳定标识），为空时回退显示名的安全 ASCII 文件名。
+fn resolve_id(spec: &AgentAdapterSpec) -> Result<String, String> {
     let id = spec.id.trim();
     if id.is_empty() {
-        safe_filename(&spec.app)
+        let fallback = safe_filename(&spec.app);
+        let ascii_only: String = fallback
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(48)
+            .collect();
+        if ascii_only.is_empty() {
+            Ok("custom-agent".into())
+        } else {
+            Ok(ascii_only)
+        }
     } else {
-        id.to_string()
+        validate_id(id)
     }
 }
 
-/// 规整入库/落盘前的字段：去空白、去掉进程名 `.exe`、补齐首字母徽章。
+fn is_valid_hex_color(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 7 && b[0] == b'#' && b[1..].iter().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 规整入库/落盘前的字段：去空白、去掉进程名 `.exe`、补齐首字母徽章、校验品牌色。
 fn normalize_spec(spec: &mut AgentAdapterSpec) {
     spec.app = spec.app.trim().to_string();
     spec.process = spec.process.trim().trim_end_matches(".exe").to_string();
     if spec.letter.trim().is_empty() {
         spec.letter = spec.display_letter();
+    }
+    if let Some(ref c) = spec.brand_color {
+        let t = c.trim();
+        if is_valid_hex_color(t) {
+            spec.brand_color = Some(t.to_string());
+        } else {
+            spec.brand_color = None;
+        }
     }
 }
 
@@ -165,8 +203,11 @@ pub fn save(mut spec: AgentAdapterSpec) -> Result<String, String> {
     }
     let dir = dir();
     fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
-    let id = resolve_id(&spec);
+    let id = resolve_id(&spec)?;
     let path = dir.join(format!("{id}.json"));
+    if path.parent() != Some(dir.as_path()) {
+        return Err("非法的 Agent 目标路径".into());
+    }
     let text = serde_json::to_string_pretty(&spec).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &text).map_err(|e| format!("写入失败：{e}"))?;
@@ -401,7 +442,9 @@ pub fn migrate_once() {
                             continue;
                         }
                         if let Some(tpl) = template_for(name) {
-                            let id = resolve_id(&tpl);
+                            let Ok(id) = resolve_id(&tpl) else {
+                                continue;
+                            };
                             let target = agents.join(format!("{id}.json"));
                             if !target.exists() && save(tpl).is_ok() {
                                 copied += 1;
@@ -430,7 +473,9 @@ pub fn migrate_once() {
                 if spec.app.is_empty() {
                     continue;
                 }
-                let id = resolve_id(&spec);
+                let Ok(id) = resolve_id(&spec) else {
+                    continue;
+                };
                 let target = agents.join(format!("{id}.json"));
                 if !target.exists() && save(spec).is_ok() {
                     copied += 1;

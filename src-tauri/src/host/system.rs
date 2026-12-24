@@ -44,7 +44,7 @@ pub fn quit_atoll(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn get_config(state: State<'_, AtollState>) -> Result<crate::engine::config::Config, String> {
     let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
-    Ok(cfg.clone())
+    Ok(cfg.masked_for_ui())
 }
 
 /// 前端改完整体回传，这里合并落盘，并立即应用模块开关 / 热键 / 开机自启 / 停靠位置。
@@ -102,8 +102,12 @@ pub async fn save_config(
                 next.ui.autostart = autostart_get();
             }
 
+            // 还原前端脱敏占位符，防止保存其他字段时把内存里的真实密钥覆盖掉
+            next.restore_masked_secrets(&cfg);
+
             // 先落盘成功再改内存：落盘失败时内存配置与磁盘保持一致
             next.save()?;
+            crate::modules::quota::remote::set_custom_proxy(&next.proxy_url);
             *cfg = next.clone();
             (hk, layout)
         };

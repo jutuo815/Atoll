@@ -189,6 +189,26 @@ fn log_refresh_error(id: &str, err: &str) {
     crate::host::log_line(&format!("[module] 模块 {id} 手动刷新线程启动失败：{err}"));
 }
 
+/// 有界 join：最多等 `timeout`，超时后放手让后台线程自然退出，避免卡死配置保存或应用退出。
+fn join_bounded(handle: thread::JoinHandle<()>, timeout: Duration) {
+    let (tx, rx) = mpsc::channel::<()>();
+    let _ = thread::Builder::new()
+        .name("atoll-join-wait".into())
+        .spawn(move || {
+            let _ = handle.join();
+            let _ = tx.send(());
+        });
+    let _ = rx.recv_timeout(timeout);
+}
+
+struct BusyFlagGuard(Arc<AtomicBool>);
+
+impl Drop for BusyFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 fn panic_message(p: Box<dyn Any + Send>) -> String {
     if let Some(s) = p.downcast_ref::<&str>() {
         (*s).to_string()
@@ -378,37 +398,40 @@ impl Registry {
             );
     }
 
-    /// 停一个模块：置停止位并 join 调度线程，返回时线程已经真的结束（资源归零）。
+    /// 停一个模块：置停止位并有界等待线程结束（不持 lifecycle 锁死等慢网络请求）。
     /// 同时清掉健康表里的故障标记，避免「禁用后豆包还一直报红」。
     pub fn disable(&self, id: &str) -> bool {
-        let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let key = self.mods.iter().find(|m| m.id() == id).map(|m| m.id());
-        let Some(key) = key else { return false };
+        let worker = {
+            let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            let key = self.mods.iter().find(|m| m.id() == id).map(|m| m.id());
+            let Some(key) = key else { return false };
 
-        {
-            let mut enabled = self.enabled.lock().unwrap_or_else(|e| e.into_inner());
-            enabled.remove(key);
-        }
+            {
+                let mut enabled = self.enabled.lock().unwrap_or_else(|e| e.into_inner());
+                enabled.remove(key);
+            }
 
-        let worker = self
-            .workers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+            let worker = self
+                .workers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(key);
 
-        crate::engine::health::note(key, true);
+            crate::engine::health::note(key, true);
+            worker
+        };
 
         match worker {
             Some(mut w) => {
                 w.stop.store(true, Ordering::SeqCst);
-                // 先停调度线程并 join
-                if let Some(j) = w.join.take() {
-                    let _ = j.join();
-                }
-                // 丢掉 fetcher 的 tx：取数线程在当前 fetch 结束后退出，随后 join 取数线程
+                // 先丢掉 fetcher 的 tx，通知取数线程退出
                 drop(w.fetcher);
+                // 有界等待：防止慢网络请求卡死配置保存或应用退出
+                if let Some(j) = w.join.take() {
+                    join_bounded(j, Duration::from_millis(500));
+                }
                 if let Some(j) = w.fetcher_join.take() {
-                    let _ = j.join();
+                    join_bounded(j, Duration::from_millis(500));
                 }
                 w.live.store(0, Ordering::SeqCst);
                 true
@@ -433,29 +456,54 @@ impl Registry {
     }
 
     /// 手动刷新一次（面板上的「重试」按钮走这里）。不阻塞调用线程 / IPC。
+    /// 使用独立短命 Fetcher + 模块 stop 取消位，既不阻塞 disable() 的 channel 回收，
+    /// 也不会在模块已停用后把迟到快照写回面板。
     pub fn refresh(&self, id: &str) {
         let Some(m) = self.module(id) else { return };
         if m.status() == Status::Todo {
             return;
         }
+        let (stop, shared_busy) = {
+            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+            match workers.get(m.id()) {
+                Some(w) => (w.stop.clone(), Some(w.fetcher.busy.clone())),
+                None => {
+                    if !self.is_enabled(m.id()) {
+                        return;
+                    }
+                    (Arc::new(AtomicBool::new(false)), None)
+                }
+            }
+        };
         let store = self.store.clone();
         let notify = self.notify.clone();
-        let fetcher = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.get(m.id()).map(|w| w.fetcher.clone())
-        };
         let mod_id = m.id();
         let spawn_res = thread::Builder::new()
             .name(format!("atoll-refresh-{mod_id}"))
             .spawn(move || {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                // 与常驻调度共享 busy 互斥位：已有取数在跑时直接跳过，不覆写快照也不持有常驻 tx
+                let _busy_guard = if let Some(b) = shared_busy {
+                    if b.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    Some(BusyFlagGuard(b))
+                } else {
+                    None
+                };
                 // 信号量在后台线程里等待并自动归还：既不卡 IPC，也不会因 panic 永久漏许可。
                 let _permit = RefreshPermitGuard::acquire();
-                let fetcher = fetcher.unwrap_or_else(|| {
-                    let (f, _temp_handle) = Fetcher::spawn(&m);
-                    f
-                });
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let (fetcher, _temp_handle) = Fetcher::spawn(&m);
                 let now = clock::now();
-                if let Some((res, took)) = fetch_with_budget(&m, &fetcher, None) {
+                if let Some((res, took)) = fetch_with_budget(&m, &fetcher, Some(&stop)) {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let snap = match res {
                         Ok(v) => Snapshot::ok(m.id(), v, &now, took),
                         Err(e) => Snapshot::fail(m.id(), store.get(m.id()), e, &now, took),
@@ -801,5 +849,28 @@ mod tests {
         r.disable("tog");
         assert!(!r.is_enabled("tog"));
         assert_eq!(r.catalog()[0].threads_live, 0, "并发启停结束后禁用模块不得残留线程");
+    }
+
+    #[test]
+    fn disable_does_not_hang_during_slow_refresh() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let m = Arc::new(Fake {
+            id: "slowref",
+            calls,
+            fail: false,
+            slow_ms: 2500,
+        });
+        let (r, _store) = reg(vec![m]);
+        r.enable("slowref");
+        thread::sleep(Duration::from_millis(30));
+        r.refresh("slowref");
+        let t0 = Instant::now();
+        r.disable("slowref");
+        assert!(
+            t0.elapsed() < Duration::from_millis(1600),
+            "慢刷新期间 disable 不应死等（实际耗时 {:?}）",
+            t0.elapsed()
+        );
+        assert!(!r.is_enabled("slowref"));
     }
 }

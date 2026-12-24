@@ -40,6 +40,7 @@ const EDGE_HOST_KEY: &str =
 /// 为什么用线程 + 子进程而不是在主线程读 stdin：Native Messaging 宿主循环是
 /// 阻塞读，挂到 GUI 线程会卡住界面；放到守护线程后，主进程与窗口交互不受影响。
 /// 重复调用幂等：内部用原子开关保证只拉起一次。
+#[allow(dead_code)]
 pub fn spawn() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::Relaxed) {
@@ -147,6 +148,7 @@ pub fn maybe_run_host_cli() -> Option<i32> {
 // ── 内部实现 ─────────────────────────────────────────────────────────────
 
 /// 子进程句柄留存（进程退出时随进程一起释放；不做跨进程保活）。
+#[allow(dead_code)]
 fn host_child() -> &'static Mutex<Option<std::process::Child>> {
     static CHILD: OnceLock<Mutex<Option<std::process::Child>>> = OnceLock::new();
     CHILD.get_or_init(|| Mutex::new(None))

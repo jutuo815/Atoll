@@ -105,10 +105,8 @@ pub(crate) fn qweather_base(qw: &QWeatherCfg) -> Result<String, String> {
 }
 
 pub(crate) fn http_get_json(url: &str, token: Option<&str>, timeout_ms: u64) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(timeout_ms))
-        .build();
-    let mut req = agent.get(url);
+    let agent = crate::modules::quota::remote::build_http_agent_for(url);
+    let mut req = agent.get(url).timeout(Duration::from_millis(timeout_ms));
     if let Some(t) = token {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }

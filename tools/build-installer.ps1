@@ -75,16 +75,17 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Tauri 打包失败（exit $LASTEXITCODE）" }
 } finally { Pop-Location }
 
+$ver = (Get-Content (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
 $bundle = Join-Path $root "src-tauri\target\release\bundle"
 $out = @()
-$out += Get-ChildItem (Join-Path $bundle "nsis") -Filter *.exe -ErrorAction SilentlyContinue
-$out += Get-ChildItem (Join-Path $bundle "msi") -Filter *.msi -ErrorAction SilentlyContinue
-if (-not $out.Count) { throw "打包命令成功但没找到安装包，检查 $bundle" }
+$out += Get-ChildItem (Join-Path $bundle "nsis") -Filter "*$ver*.exe" -ErrorAction SilentlyContinue
+$out += Get-ChildItem (Join-Path $bundle "msi") -Filter "*$ver*.msi" -ErrorAction SilentlyContinue
+if (-not $out.Count) { throw "打包命令成功但没找到当前版本 $ver 的安装包，检查 $bundle" }
 
 Write-Host "[3/3] 生成更新清单..." -ForegroundColor Cyan
-$ver = (Get-Content (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
 $dir = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Get-ChildItem $dir -Filter "atoll-update-*.json" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 foreach ($f in $out) {
   $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLower()
