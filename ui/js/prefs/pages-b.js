@@ -438,8 +438,8 @@
               (d) => `
             <div class="set-row">
               <div class="set-l">
-                <b>${esc(d.app)} <span class="dim" style="margin-left:4px">${esc(d.mode_label)}</span></b>
-                <span class="dim" style="display:block;margin-top:2px">${esc(d.note)}</span>
+                <b>${esc(d.app)}<span class="ag-mode-tag">${esc(d.mode_label)}</span></b>
+                <span class="dim">${esc(d.note)}</span>
               </div>
               <button class="chip on" data-act="agent-add-discovered" data-id="${esc(d.id)}">+ 添加</button>
             </div>`
@@ -448,9 +448,10 @@
         </div>`
       : "";
 
-    return `
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.agents"))}</div>
       <div class="set-card">
-        <div class="set-row" style="padding:2px 0">
+        <div class="set-row" style="padding:10px 0 8px">
           <div class="set-l" style="display:flex;align-items:center;gap:8px">
             <i style="width:7px;height:7px;border-radius:50%;background:${dotColor};display:inline-block"></i>
             <span style="font-size:12.5px;color:var(--t2)">${esc(statusText)}</span>
@@ -460,7 +461,7 @@
             <button class="chip on" data-act="agent-adapter-toggle">+ 添加 Agent</button>
           </div>
         </div>
-        <div class="set-hint" style="padding:0 2px">
+        <div class="set-hint" style="padding:0 0 10px">
           命令行闭环：① <code>atoll --inspect &lt;进程&gt;</code> 查看进程树 / 窗口 / 控件；② 在 <code>agents/&lt;id&gt;.json</code> 写接入规则；③ <code>atoll --test-agent &lt;id&gt;</code> 连续采样 3 秒验证命中。
         </div>
       </div>
@@ -515,7 +516,8 @@
             <input class="set-in" type="time" data-change="quiet-end" value="${esc(a.quiet_end || "08:00")}" />
           </div>`
         )}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   /* ── 天气页 ──────────────────────────────────────────────────── */

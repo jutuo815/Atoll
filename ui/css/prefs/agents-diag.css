@@ -24,10 +24,27 @@
 .ag-row-actions {
   flex: none;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   margin-left: auto;
   align-items: center;
+}
+
+/* 本机发现列表里的接入方式微标签（如 极速 CLI Hook / 本地只读探针） */
+.ag-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  margin-left: 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--divider);
+  color: var(--t2);
+  font-size: var(--fs-2xs);
+  font-weight: 500;
+  vertical-align: 1px;
+  white-space: nowrap;
 }
 
 /* ── 徽章预览（诊断详情里的大号徽章）────────────────────── */

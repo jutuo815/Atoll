@@ -48,8 +48,9 @@ body.pw::before {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
-  padding: 0 10px 0 16px;
+  height: 46px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--divider);
   box-sizing: border-box;
 }
 
@@ -85,9 +86,10 @@ body.pw::before {
 }
 
 .pw-x {
-  width: 26px;
-  height: 26px;
-  margin-left: 4px;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  flex: none;
   border: 0;
   border-radius: var(--r-ctrl);
   background: transparent;
@@ -96,7 +98,7 @@ body.pw::before {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .pw-x svg {
@@ -127,12 +129,24 @@ body.pw::before {
 }
 
 .pw-body::-webkit-scrollbar {
-  width: 8px;
+  width: 5px;
+}
+
+.pw-body::-webkit-scrollbar-button {
+  display: none;
+}
+
+.pw-body::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .pw-body::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--t3) 35%, transparent);
-  border-radius: 4px;
+  background: color-mix(in srgb, var(--t3) 32%, transparent);
+  border-radius: 999px;
+}
+
+.pw-body::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--t3) 55%, transparent);
 }
 
 /* ── 分组卡片 ─────────────────────────────────────────── */
@@ -151,22 +165,37 @@ body.pw::before {
   padding: 0 4px 6px;
 }
 
-/* 分组卡片：浅色下纯白上浮、深色下略高于外壳面，发丝边 + 微弱接触影 */
+/* 分组卡片：浅色下纯白上浮、深色下略高于外壳面，发丝边 + 顶部微高光 + 轻接触影 */
 .set-card {
   background: var(--shell-elevated);
-  border: 1px solid var(--shell-border);
+  border: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
   border-radius: var(--r-card);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--mix-dark) 6%, transparent);
-  padding: 2px 12px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--t1) 4%, transparent),
+    0 1px 3px color-mix(in srgb, var(--mix-dark) 8%, transparent);
+  padding: 4px 16px;
+}
+
+/* 卡片内部小节标题：统一留白与底部分隔线 */
+.set-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0 9px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--t1);
+  border-bottom: 1px solid var(--divider);
 }
 
 .set-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  min-height: 44px;
-  padding: 7px 0;
+  gap: 16px;
+  min-height: 48px;
+  padding: 10px 0;
 }
 
 .set-row + .set-row {
