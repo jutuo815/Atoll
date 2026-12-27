@@ -30,6 +30,7 @@
       key: "g.group.modules",
       pages: [
         { id: "modules", key: "g.modules", icon: "grid" },
+        { id: "assistant", key: "g.assistant", icon: "sparkle", module: "assistant" },
         { id: "agents", key: "g.agents", icon: "cpu", module: "agents" },
         { id: "quota", key: "g.quota", icon: "wallet", module: "quota" },
         { id: "weather", key: "g.weather", icon: "weather", module: "weather" },
@@ -53,6 +54,7 @@
 
   /* 模块 id → 设置页 id */
   B.PAGE_BY_MODULE = {
+    assistant: "assistant",
     agents: "agents",
     quota: "quota",
     weather: "weather",
@@ -173,6 +175,7 @@
   f.agentsCfg = () => f.cfg().agents || {};
   f.quotaCfg = () => f.cfg().quota || {};
   f.calCfg = () => f.cfg().calendar || {};
+  f.assistantCfg = () => f.cfg().assistant || {};
   f.hotkeysCfg = () => f.cfg().hotkeys || {};
   f.updatesCfg = () => f.cfg().updates || {};
 
@@ -322,7 +325,7 @@
   f.chip = (label, attrs, on) =>
     `<button class="chip${on ? " on" : ""}" ${attrs || ""}>${f.esc(label)}</button>`;
 
-  /** 通用设置行：副标题折第二行；meta={k, title, desc, kw} 写入 data-set-* 供搜索索引 */
+  /** 通用设置行：简洁单行标题（desc 仅保留到搜索索引，不占视觉版面） */
   f.row = (label, desc, control, meta) => {
     const m = meta || {};
     const descText = desc || "";
@@ -331,12 +334,12 @@
     return `<div class="set-row" data-set-key="${f.esc(m.k || title)}" data-set-title="${f.esc(title)}" data-set-desc="${f.esc(
       descText
     )}" data-set-keywords="${f.esc(m.kw || "")}">
-      <div class="set-l"><b>${f.esc(title)}</b>${descText ? `<span>${f.esc(descText)}</span>` : ""}</div>
+      <div class="set-l"><b>${f.esc(title)}</b></div>
       ${control || ""}
     </div>`;
   };
 
-  /** 自定义行：meta 在前，控件 HTML 自行组织（多行表单 / 复选组等） */
+  /** 自定义行：meta 在前，控件 HTML 自行组织（desc 仅保留到搜索索引） */
   f.ctlRow = (meta, label, desc, controlHtml) => {
     const m = meta || {};
     const descText = desc || "";
@@ -345,7 +348,7 @@
     return `<div class="set-ctl-row" data-set-key="${f.esc(m.k || title)}" data-set-title="${f.esc(title)}" data-set-desc="${f.esc(
       descText
     )}" data-set-keywords="${f.esc(m.kw || "")}">
-      <div class="set-l"><b>${f.esc(title)}</b>${descText ? `<span>${f.esc(descText)}</span>` : ""}</div>
+      <div class="set-l"><b>${f.esc(title)}</b></div>
       ${controlHtml || ""}
     </div>`;
   };

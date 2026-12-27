@@ -43,6 +43,23 @@
           </div>
         </div>
       </div>
+
+      <!-- 环礁助手云朵气泡：浮在岛下方，仅收起态且有真实提醒队列时逐条显示，播完静默 -->
+      <div class="atoll-cloud-wrap" id="atollCloudWrap" hidden>
+        <div class="atoll-cloud" id="atollCloud" data-no-drag role="button" tabindex="0" title="点击打开环礁助手">
+          <span class="ac-tail ac-tail-sm" aria-hidden="true"></span>
+          <span class="ac-tail ac-tail-md" aria-hidden="true"></span>
+          <span class="ac-puff ac-puff-1" aria-hidden="true"></span>
+          <span class="ac-puff ac-puff-2" aria-hidden="true"></span>
+          <span class="ac-puff ac-puff-3" aria-hidden="true"></span>
+          <span class="ac-puff ac-puff-4" aria-hidden="true"></span>
+          <span class="ac-body">
+            <i class="ac-dot" aria-hidden="true"></i>
+            <span class="ac-txt" id="atollCloudTxt"></span>
+            <button type="button" class="ac-close" id="atollCloudClose" data-no-drag title="关闭此条" aria-label="关闭">×</button>
+          </span>
+        </div>
+      </div>
     </div>
 
     <!-- 框架层：顺序不能乱（ns → 图标 → 配置 → 注册表 → 仓 → 时钟 → 外壳 → 主题） -->
@@ -56,9 +73,11 @@
     <script src="js/core/theme.js"></script>
     <script src="js/core/i18n.js"></script>
     <script src="js/core/appearance.js"></script>
+    <script src="js/shared/notify-sound.js"></script>
 
     <!-- 模块：加一个模块就在这里加一行 -->
     <script src="js/modules/calendar.js"></script>
+    <script src="js/modules/assistant.js"></script>
     <script src="js/modules/agents-dom.js"></script>
     <script src="js/modules/agents.js"></script>
     <script src="js/modules/quota.js"></script>

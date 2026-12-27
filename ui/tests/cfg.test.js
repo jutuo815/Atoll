@@ -15,12 +15,12 @@ test("cfg：深合并默认值，save patch 不抹未配置键", async () => {
 
   await I.cfg.load();
   assert.equal(I.cfg.get().theme, "ink");
-  assert.deepEqual(I.cfg.get().bar.right, ["calendar", "weather", "quota", "clip", "search", "clipboard"]);
+  assert.deepEqual(I.cfg.get().bar.right, ["calendar", "weather", "quota", "clip", "search", "clipboard", "assistant"]);
   assert.equal(I.cfg.get().ui.hover_close_ms, 1500);
 
   await I.cfg.save({ ui: { hover_close_ms: 900 } });
   assert.equal(saved.ui.hover_close_ms, 900);
-  assert.deepEqual(saved.bar.right, ["calendar", "weather", "quota", "clip", "search", "clipboard"]);
+  assert.deepEqual(saved.bar.right, ["calendar", "weather", "quota", "clip", "search", "clipboard", "assistant"]);
   assert.equal(I.cfg.get().ui.hover_close_ms, 900);
 });
 

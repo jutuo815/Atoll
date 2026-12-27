@@ -18,6 +18,7 @@
     appearance: "pageAppearance",
     dock: "pageDock",
     modules: "pageModules",
+    assistant: "pageAssistant",
     agents: "pageAgents",
     quota: "pageQuota",
     weather: "pageWeather",
@@ -67,7 +68,13 @@
       <span class="pw-ver">${esc(S.appVersion ? "v" + S.appVersion : "—")}</span>
       <span class="pw-dot ${dotCls}"></span>
     </div>`;
+    const prevNavTop = R.nav.scrollTop || 0;
+    const prevGroups = R.nav.querySelector && R.nav.querySelector(".pw-nav-groups");
+    const prevGroupsTop = prevGroups ? prevGroups.scrollTop || 0 : 0;
     R.nav.innerHTML = `<div class="pw-nav-groups">${String(html)}</div>${String(footer)}`;
+    R.nav.scrollTop = prevNavTop;
+    const nextGroups = R.nav.querySelector && R.nav.querySelector(".pw-nav-groups");
+    if (nextGroups) nextGroups.scrollTop = prevGroupsTop;
   }
 
   /* ── 页面 ───────────────────────────────────────────────────── */
@@ -120,13 +127,18 @@
     }
   }
 
+  let lastPage = null;
+
   function renderPage() {
     if (B.agentActs) B.agentActs.stopAllDiagPolls();
     S.searchIndex = [];
+    const samePage = lastPage === S.page;
+    const prevTop = samePage ? R.root.scrollTop || 0 : 0;
+    lastPage = S.page;
     const name = RENDERERS[S.page] || "pageGeneral";
     const html = RND[name] ? RND[name]() : RND.pageGeneral();
     R.root.innerHTML = html + defaultsFooter();
-    R.root.scrollTop = 0;
+    R.root.scrollTop = prevTop;
     if (B.agentActs) B.agentActs.restartOpenDiagPolls();
     applySearch();
   }
@@ -600,7 +612,7 @@
       if (!f.validHotkey(combo)) return;
       S.hotkeyDraft[S.recording] = combo;
       S.recording = null;
-      renderPage();
+      await act("hotkeys-apply", {});
     });
 
     const closePrefs = () => {

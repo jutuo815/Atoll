@@ -40,6 +40,10 @@ pub(crate) fn codex_row() -> Value {
             attach_tokens(&mut row, &st);
             row
         }
-        None => none_row("Codex", "暂无本地用量数据"),
+        None => {
+            let mut row = none_row("Codex", "暂无本地用量数据 · 可连接 ChatGPT 账号读取额度");
+            row["can_connect"] = json!(true);
+            row
+        }
     }
 }

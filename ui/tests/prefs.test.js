@@ -16,7 +16,7 @@ function elStub() {
 }
 
 const RENDERERS = [
-  "pageGeneral", "pageAppearance", "pageDock", "pageModules", "pageAgents", "pageQuota",
+  "pageGeneral", "pageAppearance", "pageDock", "pageModules", "pageAssistant", "pageAgents", "pageQuota",
   "pageWeather", "pageCalendar", "pageClipboard", "pageSearch", "pageClip", "pageHotkeys",
   "pageNetwork", "pageData", "pageAbout",
 ];
@@ -81,13 +81,13 @@ test("prefs 拆分：桥接对象与 15 个渲染器注册齐全", () => {
   }
 });
 
-test("prefs 信息架构：3 分组、15 页、模块页映射齐全", () => {
+test("prefs 信息架构：3 分组、16 页、模块页映射齐全", () => {
   const I = setup();
   const B = I.__prefs;
   assert.equal(B.NAV_GROUPS.length, 3, "共 3 个分组");
   const ids = B.PAGES.map((p) => p.id);
-  assert.equal(ids.length, 15, "共 15 页");
-  for (const id of ["general", "dock", "appearance", "modules", "agents", "quota", "weather",
+  assert.equal(ids.length, 16, "共 16 页");
+  for (const id of ["general", "dock", "appearance", "modules", "assistant", "agents", "quota", "weather",
     "calendar", "clipboard", "search", "clip", "hotkeys", "network", "data", "about"]) {
     assert.ok(ids.includes(id), `页 ${id} 在侧栏表中`);
   }
@@ -268,4 +268,46 @@ test("热键应用：写入 hotkeys 并同步 legacy clip/search/stash", async (
   assert.ok(hk, "hotkeys 已落盘");
   assert.equal(hk.hotkeys.clip, "Ctrl+Alt+P");
   assert.ok(B.saveCalls.some((p) => p.clip && p.clip.hotkey === "Ctrl+Alt+P"), "截图热键 legacy 同步");
+});
+
+test("Agents 页：开启语音播报时正常渲染音色下拉、语速与试听按钮", () => {
+  const I = setup();
+  const base = I.cfg.get();
+  I.cfg.get = () => ({
+    ...base,
+    agents: {
+      sound_notify: true,
+      sound_mode: "tts",
+      tts_voice: "zh-CN-XiaoxiaoNeural",
+      tts_rate: 0,
+    },
+  });
+  const html = I.__prefs.f.renderers.pageAgents();
+  assert.ok(html.includes('id="agentTtsVoice"'), "包含音色下拉框");
+  assert.ok(html.includes('data-change="tts-voice"'), "音色下拉绑定 tts-voice");
+  assert.ok(html.includes('data-act="agent-tts-preview"'), "包含试听按钮");
+  assert.ok(html.includes('data-act="agent-sound-mode"'), "包含提示方式分段控件");
+  assert.ok(html.includes('data-act="agent-tts-rate"'), "包含语速分段控件");
+});
+
+test("左侧导航切换页时保持滚动位置不回顶", () => {
+  const I = setup();
+  const B = I.__prefs;
+  B.refs.nav.scrollTop = 180;
+  B.state.page = "hotkeys";
+  B.api.render();
+  assert.equal(B.refs.nav.scrollTop, 180, "切换页后左侧栏 scrollTop 保持不变");
+});
+
+test("同页重渲染保持右侧内容区滚动位置，切页才回顶", () => {
+  const I = setup();
+  const B = I.__prefs;
+  B.state.page = "agents";
+  B.api.renderPage();
+  B.refs.root.scrollTop = 320;
+  B.api.renderPage();
+  assert.equal(B.refs.root.scrollTop, 320, "同页点击控件重渲染时不弹回顶部");
+  B.state.page = "hotkeys";
+  B.api.renderPage();
+  assert.equal(B.refs.root.scrollTop, 0, "切换到其它设置页时回到顶部");
 });

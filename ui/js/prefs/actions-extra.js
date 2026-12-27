@@ -6,7 +6,7 @@
   const S = B.state;
 
   const DEF_STASH = B.DEF_STASH;
-  const HK_ACTIONS = ["clip", "search", "stash", "toggle_island", "toggle_pause", "open_prefs"];
+  const HK_ACTIONS = ["assistant", "clip", "search", "stash", "toggle_island", "toggle_pause", "open_prefs"];
 
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || lo));
 
@@ -95,6 +95,42 @@
       return true;
     }
     if (name === "agent-quiet-hours") return await savePatch({ agents: { ...agentsCfg(), quiet_hours: !agentsCfg().quiet_hours } }), renderPage(), true;
+    if (name === "ast-open") {
+      I.invoke("assistant_open", { seed: "" }).catch(() => {});
+      return true;
+    }
+    if (name === "ast-voice") {
+      const a = f.assistantCfg ? f.assistantCfg() : (f.cfg().assistant || {});
+      await savePatch({ assistant: { ...a, voice_remind: a.voice_remind === false } });
+      renderPage();
+      return true;
+    }
+    if (name === "ast-save") {
+      const a = f.assistantCfg ? f.assistantCfg() : (f.cfg().assistant || {});
+      const provider = readVal("astProvider") || a.provider || "magpie";
+      const base_url = readVal("astBaseUrl") || a.base_url || "";
+      const model = readVal("astModel");
+      const rawKey = readVal("astApiKey");
+      const api_key = rawKey || a.api_key || "";
+      await savePatch({ assistant: { ...a, provider, base_url, model, api_key } });
+      toast(savedMsg2(isEn));
+      renderPage();
+      return true;
+    }
+    if (name === "agent-sound-mode") return await savePatch({ agents: { ...agentsCfg(), sound_mode: d.val === "chime" ? "chime" : "tts" } }), renderPage(), true;
+    if (name === "agent-tts-rate") return await savePatch({ agents: { ...agentsCfg(), tts_rate: clamp(d.val, -50, 50) } }), renderPage(), true;
+    if (name === "agent-tts-preview") {
+      const a = agentsCfg();
+      const v = readVal("agentTtsVoice") || a.tts_voice || "zh-CN-XiaoxiaoNeural";
+      const r = Number(a.tts_rate) || 0;
+      toast(isEn() ? "Playing Microsoft voice…" : "正在试听微软在线语音…");
+      if (I.notifySound && I.notifySound.preview) {
+        I.notifySound.preview(v, r).then((ok) => {
+          if (!ok) toast(isEn() ? "Online voice unavailable, fell back to local" : "微软在线语音暂不可用，已回退本地语音");
+        });
+      }
+      return true;
+    }
 
     /* ── 额度 ── */
     if (name === "quota-refresh") return await savePatch({ quota: { ...f.quotaCfg(), refresh_secs: Number(d.val) || 30 } }), renderPage(), true;
@@ -229,8 +265,7 @@
     }
     if (name === "hk-clear") {
       S.hotkeyDraft[d.id] = "";
-      renderPage();
-      return true;
+      return tryExtraAct("hotkeys-apply", {}, ctx);
     }
     if (name === "hotkeys-apply") {
       const HK = f.hotkeysCfg();
@@ -243,17 +278,23 @@
         }
         next[a] = v;
       }
-      await savePatch({ hotkeys: next });
       await savePatch({
+        hotkeys: next,
         clip: { ...clips(), hotkey: next.clip },
         search: { ...searchs(), hotkey: next.search },
         stash: { ...DEF_STASH, ...stashc(), hotkey: next.stash },
       });
+      S.hotkeyDraft = {};
       try {
         const r = await I.invoke("hotkeys_reapply");
         S.hotkeys.items = (r && r.items) || [];
       } catch (_) {}
-      toast(isEn() ? "Hotkeys re-registered" : "热键已重新注册");
+      const bad = (S.hotkeys.items || []).filter((x) => x.configured && !x.ok);
+      if (bad.length) {
+        toast(`热键冲突：${bad.map((x) => `${x.label}(${x.configured})`).join("、")}`);
+      } else {
+        toast(isEn() ? "Hotkeys applied" : "热键已生效");
+      }
       renderPage();
       return true;
     }
@@ -334,6 +375,23 @@
     if (key === "quiet-start" || key === "quiet-end") {
       const field = key === "quiet-start" ? "quiet_start" : "quiet_end";
       await savePatch({ agents: { ...agentsCfg(), [field]: String(val || "") } });
+      return true;
+    }
+    if (key === "tts-voice") {
+      await savePatch({ agents: { ...agentsCfg(), tts_voice: String(val || "zh-CN-XiaoxiaoNeural") } });
+      return true;
+    }
+    if (key === "ast-provider") {
+      const a = f.assistantCfg ? f.assistantCfg() : (f.cfg().assistant || {});
+      const p = (f.AST_PROVIDERS || []).find((x) => x.v === val);
+      const nextBase = val === "magpie"
+        ? (clips().gw_base || (p && p.base) || "http://127.0.0.1:3425/v1")
+        : (p && p.base) || a.base_url || "";
+      const nextModel = val === "magpie"
+        ? (clips().gw_model || "")
+        : (p && p.model != null ? p.model : a.model || "");
+      await savePatch({ assistant: { ...a, provider: String(val || "magpie"), base_url: nextBase, model: nextModel } });
+      ctx.renderPage && ctx.renderPage();
       return true;
     }
     if (key === "alert-percent") {

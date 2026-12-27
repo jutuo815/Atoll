@@ -160,7 +160,7 @@
       const a = agentsCfg();
       await savePatch({ agents: { ...a, sound_notify: !a.sound_notify } });
       I.invoke("refresh_module", { id: "agents" }).catch(() => {});
-      toast(!a.sound_notify ? "已开启柔和提示音" : "已关闭提示音");
+      toast(!a.sound_notify ? "已开启语音播报与提示音" : "已关闭语音播报与提示音");
       renderPage();
       return true;
     }

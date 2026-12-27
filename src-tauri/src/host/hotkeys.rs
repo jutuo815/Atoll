@@ -42,7 +42,8 @@ fn record(mut st: HotkeyState) {
 }
 
 /// 统一热键表的固定顺序（前端按 id 展示）。
-const ORDER: [&str; 6] = [
+const ORDER: [&str; 7] = [
+    "assistant",
     "clip",
     "search",
     "stash",
@@ -254,6 +255,23 @@ pub fn setup_hotkeys(app: &tauri::AppHandle, cfg: &Config) {
         "暂停或恢复 Island",
         &cfg.hotkeys.toggle_pause,
         on_pause,
+    ));
+
+    // ── 一键呼出环礁助手 ──
+    let app_ast = app.clone();
+    let on_ast = move || {
+        let h = app_ast.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = crate::modules::assistant::open(&h, "") {
+                log_line(&format!("[hotkey] 打开环礁助手失败：{e}"));
+            }
+        });
+    };
+    record(register(
+        "assistant",
+        "打开环礁助手",
+        &cfg.hotkeys.assistant,
+        on_ast,
     ));
 
     // ── 打开设置 ──

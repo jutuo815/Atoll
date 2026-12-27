@@ -40,6 +40,10 @@ pub(crate) fn claude_row() -> Value {
             attach_tokens(&mut row, &st);
             row
         }
-        None => none_row("Claude Code", "暂无本地用量数据"),
+        None => {
+            let mut row = none_row("Claude Code", "暂无本地用量数据 · 可连接官方账号读取 5h / 7d 额度");
+            row["can_connect"] = json!(true);
+            row
+        }
     }
 }

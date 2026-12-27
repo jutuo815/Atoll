@@ -855,6 +855,7 @@ impl Module for Agents {
             "summary": {
                 "running": running,
                 "total": total,
+                "configured": entries.len(),
                 "waiting": waiting,
                 "active_sessions": active_session_total,
             },

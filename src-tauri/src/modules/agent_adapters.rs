@@ -1015,78 +1015,36 @@ pub fn integration_prompt() -> String {
     let token_hint = agentbridge::current_token().unwrap_or_else(|| "<从 bridge.json 读取>".into());
 
     format!(
-        r#"请帮我把当前工具 / 指定 Agent 接入我本机的桌面灵动岛 Atoll（无需修改 Atoll 源码，全部走标准接口）。
+        r#"请帮我把指定 Agent 接入我本机的桌面灵动岛 Atoll（无需修改 Atoll 源码，要求 **10 秒内完成**）。
 
-## Atoll 本机信息
+## ⚡ 通用极速一键接入（最高优先级，无需预设，1 条命令 < 2 秒完成）
+**任意新的 AI Agent 都直接运行这一条命令，不要先做 `--inspect`、不要写复杂脚本、不要循环排查**：
+```
+"{exe}" --connect "<任意 Agent 名称>"
+```
+可选参数（已知时顺手带上，仍是一条命令完成）：
+- `--process <进程名>`（桌面端进程名，不含 `.exe`）
+- `--signal-only`（纯 Hook / API / 网页信号型 Agent）
+- `--exe <exe路径>` / `--icon <图标路径>` / `--color <#RRGGBB>`
+- 该命令在 1 秒内自动检测运行中窗口、生成通用开箱探针并写入 `{agents_dir}\<id>.json`，同时热通知 Atoll 立即刷新灵动岛与「设置 → 我的 Agent」。
+- 只要返回 JSON 里 `"ok": true`，**立刻结束并向用户回报**（App 名、配置文件路径、耗时 `elapsed_ms`），无需再跑 `--test-agent` 或额外脚本！
+
+---
+
+## 仅当 `--connect` 无法满足时的进阶接口
 - 桥接健康检查：`GET http://127.0.0.1:{port}/health`
-- 标准状态上报：`POST http://127.0.0.1:{port}/signal`
-- 极速命令行转发：`"{exe}" --signal`（从 stdin 读 JSON，<15ms 转发；Atoll 未开时静默 exit 0，**免 Token**）
-- 声明式 Agent 目录：`{agents_dir}`（写入 `<id>.json` 后热加载，无需重启 Atoll）
-- 鉴权文件：`{bridge_file}`，字段 `port` / `token`
+- 标准状态上报：`POST http://127.0.0.1:{port}/signal`（收到真实信号会自动登记到「设置 → 我的 Agent」）
+- 极速命令行转发：`"{exe}" --signal`（从 stdin 读 JSON，<15ms 转发，**免 Token**）
+- 声明式 Agent 目录：`{agents_dir}`（写入 `<id>.json` 后热加载）
+- 鉴权文件：`{bridge_file}`，直连 HTTP 必须带请求头 `Authorization: Bearer {token_hint}`（否则 401）
 
-## 鉴权规则（照抄否则 401）
-- 路径一（优先）：走 `"{exe}" --signal`，CLI 自动从 bridge.json 带 Token，业务侧无需关心鉴权。
-- 路径二（直连 HTTP）：必须先读 `{bridge_file}` 里的 `token`，请求头带
-  `Authorization: Bearer {token_hint}`（也支持 `X-Atoll-Token` 或 query `?token=`）；
-  没有 Token 或 Token 不匹配时 `/signal` 返回 401。
-
-## 方式 A：支持 Hook / 插件 / 脚本的 Coding Agent
-在「开始思考 / 调用工具 / 等待审批 / 完成 / 出错」生命周期向 `/signal` 发送标准 JSON：
+### 方式 A：支持 Hook / 脚本的 Agent（发送 `/signal`）
 ```json
-{{
-  "app": "<显示名，如 Claude Code / MyAgent>",
-  "session_id": "<会话唯一ID，防多窗口覆盖>",
-  "state": "thinking | run | wait_approval | wait | done | err | idle",
-  "text": "<一句话说明，如 正在改登录页>",
-  "tool": "<可选：当前工具名>",
-  "cwd": "<可选：当前项目目录>",
-  "pid": "<可选：进程号>",
-  "exe": "<可选：exe 路径>"
-}}
+{{ "app": "<显示名>", "session_id": "<会话ID>", "state": "thinking | run | wait_approval | done | err | idle", "text": "<一句话说明>" }}
 ```
 
-## 方式 B：无 Hook 的 GUI 桌面端 / 日志型软件（豆包 / Muse / Kimi / 元宝 / 自定义工具）
-在 `{agents_dir}\<id>.json` 写入一份标准声明式适配器。探针分四层：`probes.uia`（窗口无障碍）、
-`probes.io_stream`（进程树流式脉冲，最小化也能识别）、`probes.watch`（文件写入）、`probes.title`（标题匹配）。
-```json
-{{
-  "app": "<显示名>",
-  "letter": "<首字>",
-  "process": "<进程名，不含 .exe>",
-  "desktop": true,
-  "enabled": true,
-  "icon": {{ "path": "<可选：本地 png/ico/svg/jpg，支持 %VAR%>" }},
-  "probes": {{
-    "uia": {{
-      "busy_buttons": ["停止", "停止生成", "Stop", "取消"],
-      "wait_buttons": ["允许", "确认", "继续生成"],
-      "busy_match": ["停止", "Stop"],
-      "wait_match": ["确认", "Approve"],
-      "region": "bottom",
-      "wake_chromium": true
-    }},
-    "io_stream": {{
-      "enabled": true,
-      "include_child_processes": true,
-      "min_bytes_per_sec": 256,
-      "max_bytes_per_sec": 600000,
-      "min_ops_per_sec": 4,
-      "enter_secs": 2,
-      "exit_secs": 3
-    }},
-    "watch": {{ "paths": ["%LOCALAPPDATA%\\<目录>\\*\\*.log"] }},
-    "title": {{ "busy_patterns": ["生成中"], "wait_patterns": ["审批"] }}
-  }}
-}}
-```
-
-## 必须走完的四步闭环
-1. **侦察**：运行 `"{exe}" --inspect <进程名>`，读取进程树、顶层窗口、底部区域 UIA 控件清单与实时 I/O；
-2. **写配置**：按侦察结果在 `{agents_dir}\<id>.json` 填好 `icon` / `probes.uia` / `probes.io_stream`（其余层按需）；
-3. **验证**：运行 `"{exe}" --test-agent <id>`，连续采样 3 秒，确认徽章与状态（正在生成 / 等待 / 待命）符合预期；
-4. **连通确认**：`GET /health` 在线后，发一条测试 `/signal`（或 `--signal`）验证零 401。
-
-完成后请回报：进程名、命中的探针层、徽章状态与耗时。"#
+### 方式 B：自定义桌面端探针（`{agents_dir}\<id>.json`）
+可按需配置 `probes.uia`（窗口按钮）、`probes.io_stream`（进程树流式脉冲）、`probes.watch`（文件监控）、`probes.title`（标题匹配）；需要深调时再用 `"{exe}" --inspect <进程名>`。"#
     )
 }
 

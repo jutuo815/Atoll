@@ -8,7 +8,7 @@
     row = f.row, seg = f.seg, sw = f.sw, chip = f.chip, num = f.num,
     esc = f.esc, t = f.t, isEn = f.isEn;
 
-  const HK_ACTIONS = ["clip", "search", "stash", "toggle_island", "toggle_pause", "open_prefs"];
+  const HK_ACTIONS = ["assistant", "clip", "search", "stash", "toggle_island", "toggle_pause", "open_prefs"];
 
   function legacyHotkey(action) {
     if (action === "clip") return clips().hotkey;
@@ -59,7 +59,6 @@
 
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.hotkeys"))}</div>
-      <div class="set-hint">${esc(isEn() ? "Press Record, then press the combo. Esc cancels recording." : "点击录制后按下组合键；Esc 取消录制。")}</div>
       <div class="set-card">
         ${rows}
         <div class="set-form" style="justify-content:flex-end">
@@ -115,7 +114,6 @@
           { k: "update_check", kw: "update 检查 更新 安装 apply releases 下载" }
         )}
         ${upd.text ? `<div class="set-sub">${esc(upd.text)}</div>` : ""}
-        <div class="set-sub" style="color:var(--t3)">${esc(t("set.net.auto_download_off"))}</div>
       </div>
     </div>`;
   }
@@ -228,7 +226,60 @@
     </div>`;
   }
 
+  const AST_PROVIDERS = [
+    { v: "magpie", label: "Magpie（本机网关 · 免 Key）", base: "http://127.0.0.1:3425/v1", model: "" },
+    { v: "deepseek", label: "DeepSeek", base: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    { v: "openai", label: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    { v: "siliconflow", label: "硅基流动 SiliconFlow", base: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V3" },
+    { v: "qwen", label: "通义千问 Qwen", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+    { v: "zhipu", label: "智谱 GLM", base: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash" },
+    { v: "kimi", label: "月之暗面 Kimi", base: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
+    { v: "doubao", label: "豆包火山引擎 Ark", base: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-1-5-pro-32k-250115" },
+    { v: "openrouter", label: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+    { v: "ollama", label: "Ollama（本地 · 免 Key）", base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+    { v: "custom", label: "自定义（OpenAI 兼容）", base: "", model: "" },
+  ];
+  f.AST_PROVIDERS = AST_PROVIDERS;
+
+  /* ── 环礁助手页 ──────────────────────────────────────────────── */
+  function pageAssistant() {
+    const a = f.assistantCfg ? f.assistantCfg() : (f.cfg().assistant || {});
+    const prov = a.provider || "magpie";
+    const noKey = prov === "magpie" || prov === "ollama";
+    const masked = a.api_key === "__ATOLL_SECRET_SET__";
+    const baseVal = a.base_url || (prov === "magpie" ? (clips().gw_base || "http://127.0.0.1:3425/v1") : "");
+    const modelVal = a.model || (prov === "magpie" ? (clips().gw_model || "") : "");
+    return `<div class="pw-page">
+      <div class="pw-title">${esc(t("g.assistant"))}</div>
+      <div class="set-card">
+        ${row(t("set.ast.open"), "", `<button class="chip on" data-act="ast-open">${esc(t("set.ast.open.btn"))}</button>`, {
+          k: "ast_open", kw: "assistant today 环礁 助手 待办 记忆 对话",
+        })}
+        ${row(t("set.ast.voice"), "", sw("ast-voice", a.voice_remind !== false), {
+          k: "ast_voice", kw: "assistant voice 语音 提醒",
+        })}
+      </div>
+      <div class="set-card">
+        ${f.ctlRow({ k: "ast_provider", title: t("set.ast.provider"), desc: "", kw: "provider 供应商 magpie deepseek openai kimi qwen zhipu ollama" },
+          t("set.ast.provider"), "",
+          f.select("astProvider", AST_PROVIDERS, prov, 'data-change="ast-provider"'))}
+        ${f.ctlRow({ k: "ast_base", title: t("set.ast.base"), desc: "", kw: "assistant base url magpie deepseek openai ollama" },
+          t("set.ast.base"), "",
+          `<input class="set-in full" id="astBaseUrl" value="${esc(baseVal)}" placeholder="http://127.0.0.1:3425/v1" />`)}
+        ${f.ctlRow({ k: "ast_model", title: t("set.ast.model"), desc: "", kw: "assistant model 模型 deepseek-chat" },
+          t("set.ast.model"), "",
+          `<input class="set-in full" id="astModel" value="${esc(modelVal)}" placeholder="${esc(prov === "magpie" ? "留空自动跟随 Magpie 路由" : "deepseek-chat")}" />`)}
+        ${f.ctlRow({ k: "ast_key", title: t("set.ast.key"), desc: "", kw: "assistant api key 密钥" },
+          t("set.ast.key"), "",
+          `<div class="set-form">
+            <input class="set-in grow" id="astApiKey" type="password" autocomplete="off" placeholder="${esc(noKey ? "免 Key（可留空）" : masked ? "已保存（留空保持不变）" : "sk-…")}" />
+            <button class="chip on" data-act="ast-save">${esc(t("btn.save"))}</button>
+          </div>`)}
+      </div>
+    </div>`;
+  }
+
   f.renderers = Object.assign(f.renderers || {}, {
-    pageHotkeys, pageNetwork, pageData, pageAbout,
+    pageHotkeys, pageNetwork, pageData, pageAbout, pageAssistant,
   });
 })(window.Atoll);

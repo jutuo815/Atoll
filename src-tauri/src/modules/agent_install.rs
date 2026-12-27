@@ -467,7 +467,7 @@ pub fn install_hook(id: &str) -> Result<String, String> {
                 Some(item),
             )?;
             write_json_atomic(&p, &cfg)?;
-            Ok("已写入 Claude Code 原生 HTTP Hook（重开会话生效）".into())
+            Ok("已写入 Claude Code 极速 CLI Hook（重开会话生效）".into())
         }
         "codex" => {
             let p = home.join(".codex").join("hooks.json");
@@ -733,25 +733,49 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
         {
             caps.push("I/O 流式");
         }
-        let mode_label = if caps.is_empty() {
-            "进程窗口".into()
+        let hook_info = base
+            .items
+            .iter()
+            .find(|it| it.app.eq_ignore_ascii_case(&sp.app));
+        let (kind, mode_label) = if let Some(hi) = hook_info {
+            if hi.hook_installed && hi.can_install {
+                ("hook".to_string(), "极速 CLI Hook".to_string())
+            } else if hi.mode == "probe" {
+                ("probe".to_string(), "本地只读探针".to_string())
+            } else if !caps.is_empty() {
+                ("adapter".to_string(), caps.join(" + "))
+            } else if hi.can_install {
+                ("hook".to_string(), "待装 Hook".to_string())
+            } else {
+                ("adapter".to_string(), "进程窗口".to_string())
+            }
+        } else if caps.is_empty() {
+            if sp.process.trim().is_empty() {
+                ("adapter".to_string(), "桥接信号".to_string())
+            } else {
+                ("adapter".to_string(), "进程窗口".to_string())
+            }
         } else {
-            caps.join(" + ")
+            ("adapter".to_string(), caps.join(" + "))
         };
         added.push(ManagedAgent {
             id: if !sp.id.trim().is_empty() {
                 sp.id.clone()
+            } else if let Some(hi) = hook_info {
+                hi.id.clone()
             } else {
                 format!("adapter:{}", sp.app)
             },
             app: sp.app.clone(),
-            kind: "adapter".into(),
+            kind,
             mode_label,
-            note: if sp.process.is_empty() {
-                "自定义适配器".into()
-            } else {
-                format!("进程 {}", sp.process)
-            },
+            note: sp.notes.clone().unwrap_or_else(|| {
+                if sp.process.is_empty() {
+                    "自定义适配器".into()
+                } else {
+                    format!("进程 {}", sp.process)
+                }
+            }),
             can_edit: true,
             spec: Some(sp.clone()),
         });
@@ -811,6 +835,39 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
         });
     }
 
+    // 4. 其它常见 AI IDE（Kiro / Trae / Trae CN）：仅本机检测到安装且未添加时出现在 discovered
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let kiro_installed = PathBuf::from(&la).join("Programs\\Kiro\\Kiro.exe").is_file()
+        || PathBuf::from(&appdata).join("Kiro").is_dir();
+    if kiro_installed && !seen_apps.contains(&"kiro".to_string()) {
+        discovered.push(DiscoveredAgent {
+            id: "kiro".into(),
+            app: "Kiro".into(),
+            mode_label: "进程感知 + 积分额度".into(),
+            note: "自动读取 Kiro 进程状态与本地 OAuth 积分".into(),
+        });
+    }
+    let trae_installed = PathBuf::from(&la).join("Programs\\Trae\\Trae.exe").is_file()
+        || PathBuf::from(&appdata).join("Trae").is_dir();
+    if trae_installed && !seen_apps.contains(&"trae".to_string()) {
+        discovered.push(DiscoveredAgent {
+            id: "trae".into(),
+            app: "Trae".into(),
+            mode_label: "进程感知 + 月度额度".into(),
+            note: "自动感知运行态，可在额度页连接账号读取月度积分".into(),
+        });
+    }
+    let trae_cn_installed = PathBuf::from(&la).join("Programs\\Trae CN\\Trae CN.exe").is_file()
+        || PathBuf::from(&appdata).join("Trae CN").is_dir();
+    if trae_cn_installed && !seen_apps.contains(&"trae cn".to_string()) {
+        discovered.push(DiscoveredAgent {
+            id: "trae_cn".into(),
+            app: "Trae CN".into(),
+            mode_label: "进程感知 + 月度额度".into(),
+            note: "自动感知运行态，可在额度页连接账号读取月度积分".into(),
+        });
+    }
+
     AgentManageState {
         port: base.port,
         listening: base.listening,
@@ -819,27 +876,27 @@ pub fn manage_state(added_cfg: &[String], hidden: &[String]) -> AgentManageState
     }
 }
 
-/// 一键添加「发现」里的某个 Agent（装 Hook，或用注册表模板生成 agents/<id>.json）。
+/// 一键添加「发现」里的某个 Agent：统一落盘注册表 `agents/<id>.json`（单一事实来源），
+/// 支持 CLI Hook 的同步写入对应 Hook。
 pub fn add_discovered(id: &str) -> Result<(String, String), String> {
+    let tpl = registry::template_for(id)
+        .ok_or_else(|| format!("未知发现项：{id}"))?;
+    let app = tpl.app.clone();
     match id {
         "claude" | "codex" | "cursor" | "gemini" | "windsurf" => {
-            let msg = install_hook(id)?;
-            let app = match id {
-                "claude" => "Claude Code",
-                "codex" => "Codex",
-                "cursor" => "Cursor",
-                "gemini" => "Gemini",
-                _ => "Windsurf",
-            };
-            Ok((app.into(), msg))
+            let hook_msg = install_hook(id)?;
+            registry::save(tpl)?;
+            Ok((app, hook_msg))
         }
-        "opencode" => Ok(("OpenCode".into(), "已启用 OpenCode 本地只读探针".into())),
-        "antigravity" => Ok(("Antigravity".into(), "已启用 Antigravity 本地只读探针".into())),
-        "doubao" | "muse" => {
-            // GUI 模板走注册表落盘：生成 agents/<id>.json，热加载即上岛，绝不内置强注。
-            let tpl = registry::template_for(id)
-                .ok_or_else(|| format!("未找到模板：{id}"))?;
-            let app = tpl.app.clone();
+        "opencode" => {
+            registry::save(tpl)?;
+            Ok((app, "已添加 OpenCode（启用本地只读探针）".into()))
+        }
+        "antigravity" => {
+            registry::save(tpl)?;
+            Ok((app, "已添加 Antigravity（启用本地只读探针）".into()))
+        }
+        "kiro" | "trae" | "trae_cn" | "doubao" | "muse" => {
             let msg = registry::save(tpl)?;
             Ok((app, msg))
         }

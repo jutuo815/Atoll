@@ -289,6 +289,7 @@ fn run_host_loop() -> i32 {
         match read_message(&mut stdin) {
             Ok(Some(raw)) => match parse_event(&raw) {
                 Some(ev) => {
+                    let app_name = ev.app.clone();
                     agent_store::ingest_signal(agent_store::SignalEvent {
                         app: ev.app,
                         session_id: ev.session_id,
@@ -299,6 +300,9 @@ fn run_host_loop() -> i32 {
                         pid: None,
                         now_ms: crate::engine::clock::unix_ms(),
                     });
+                    if crate::modules::agent_registry::ensure_registered_signal(&app_name, None, None) {
+                        crate::modules::agentbridge::notify_reload();
+                    }
                     // ack 只回固定 JSON，不回显事件内容，避免正文在管道里留痕。
                     let _ = write_message(&mut stdout, r#"{"ok":true}"#);
                 }

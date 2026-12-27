@@ -64,6 +64,7 @@ pub async fn save_config(
             let hk = cfg.hotkeys.clip != next.hotkeys.clip
                 || cfg.hotkeys.search != next.hotkeys.search
                 || cfg.hotkeys.stash != next.hotkeys.stash
+                || cfg.hotkeys.assistant != next.hotkeys.assistant
                 || cfg.hotkeys.toggle_island != next.hotkeys.toggle_island
                 || cfg.hotkeys.toggle_pause != next.hotkeys.toggle_pause
                 || cfg.hotkeys.open_prefs != next.hotkeys.open_prefs;

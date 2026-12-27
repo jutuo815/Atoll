@@ -61,10 +61,14 @@
     const ss = String(s).padStart(2, "0");
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
   }
-  function beep() {
+  function beep(msg) {
     try {
       const ui = (I.cfg && I.cfg.get && I.cfg.get().ui) || {};
       if (ui.paused) return;
+      if (I.notifySound && I.notifySound.play) {
+        void I.notifySound.play("done", "", msg || "计时已结束");
+        return;
+      }
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       const ac = new AC();
@@ -94,7 +98,7 @@
       T.running = false;
       T.leftSec = 0;
       T.done = true;
-      beep();
+      beep("倒计时已结束");
     } else if (T.phase === "work") {
       T.cycles = (T.cycles || 0) + 1;
       T.phase = "break";
@@ -103,14 +107,14 @@
       T.leftSec = POMO_BREAK;
       T.running = true;
       T.done = false;
-      beep();
+      beep("番茄专注完成，休息一下");
     } else {
       T.phase = "work";
       T.totalSec = POMO_WORK;
       T.leftSec = POMO_WORK;
       T.endAt = 0;
       T.running = false;
-      beep();
+      beep("休息结束，可以开始下一轮专注");
     }
     saveT();
   }

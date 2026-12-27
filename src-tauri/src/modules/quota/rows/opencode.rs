@@ -68,6 +68,10 @@ pub(crate) fn opencode_row() -> Value {
             attach_tokens(&mut row, &st);
             row
         }
-        None => none_row("OpenCode", "暂无本地用量数据"),
+        None => {
+            let mut row = none_row("OpenCode", "暂无本地用量数据 · 可配置 API Key 查询余额");
+            row["can_connect"] = json!(true);
+            row
+        }
     }
 }

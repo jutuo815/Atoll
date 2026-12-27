@@ -31,6 +31,10 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 ed25519-dalek = { version = "2.1", features = ["pkcs8"] }
 # 安全随机数（桥接 token 生成）；OsRng 走 getrandom，不引入额外系统依赖
 rand_core = { version = "0.6", features = ["std"] }
+# 微软在线神经语音（Edge TTS WSS）：复用已在 Cargo.lock 里的 rustls / webpki-roots，零额外下载
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "0.26"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

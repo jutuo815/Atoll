@@ -221,3 +221,50 @@
 .set-block-in .set-check + .set-check {
   margin-top: 6px;
 }
+
+/* ── 精简表单提示与折叠区（高级桥接 / 更多 API 余额源）────── */
+.pw-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ag-form-tip {
+  font-size: var(--fs-xs);
+  color: var(--t3);
+  line-height: 1.45;
+}
+
+.set-adv-details,
+.q-more-keys {
+  border-top: 1px solid var(--divider);
+  margin-top: 4px;
+  padding-top: 8px;
+}
+
+.set-adv-details > summary,
+.q-more-keys > summary {
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--t2);
+  list-style: none;
+  user-select: none;
+  padding: 2px 0 4px;
+}
+
+.set-adv-details > summary::before,
+.q-more-keys > summary::before {
+  content: "▸ ";
+  color: var(--t3);
+}
+
+.set-adv-details[open] > summary::before,
+.q-more-keys[open] > summary::before {
+  content: "▾ ";
+}
+
+.q-more-keys > .q-method {
+  margin-top: 8px;
+}

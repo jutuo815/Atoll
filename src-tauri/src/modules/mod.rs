@@ -17,6 +17,7 @@ pub mod agent_uia;
 pub mod agent_webbridge;
 pub mod agentbridge;
 pub mod agents;
+pub mod assistant;
 pub mod bus;
 pub mod calendar;
 pub mod clip;
@@ -39,6 +40,7 @@ pub type CfgHandle = Arc<Mutex<Config>>;
 pub fn build(cfg: CfgHandle) -> Vec<Arc<dyn Module>> {
     let mut list: Vec<Arc<dyn Module>> = vec![
         Arc::from(calendar::module(cfg.clone())),
+        Arc::from(assistant::module(cfg.clone())),
         Arc::from(agents::module(cfg.clone())),
         Arc::from(quota::module(cfg.clone())),
         Arc::from(weather::module(cfg.clone())),

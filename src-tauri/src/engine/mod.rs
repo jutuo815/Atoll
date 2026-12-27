@@ -15,5 +15,6 @@ pub mod resample;
 pub mod secret;
 pub mod shot;
 pub mod snapshot;
+pub mod tts;
 pub mod update;
 pub mod window_pos;

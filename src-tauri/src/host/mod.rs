@@ -4,6 +4,7 @@
 //! 各命令域模块只认这里暴露的公共类型与帮助函数，不再互相直调内部实现。
 
 pub mod agents;
+pub mod assistant;
 pub mod clip;
 pub mod data;
 pub mod hotkeys;
@@ -26,6 +27,7 @@ use crate::engine::snapshot::{Snapshot, Store};
 
 // ── 模块 id 常量（命令层 / 配置对齐用，避免裸字面量散落各处）──────────────────
 pub const MODULE_CALENDAR: &str = "calendar";
+pub const MODULE_ASSISTANT: &str = "assistant";
 pub const MODULE_AGENTS: &str = "agents";
 pub const MODULE_QUOTA: &str = "quota";
 pub const MODULE_WEATHER: &str = "weather";

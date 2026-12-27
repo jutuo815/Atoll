@@ -248,7 +248,6 @@
       .join("");
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.modules"))}</div>
-      <div class="set-hint">${esc(t("set.modules.desc"))}</div>
       <div class="set-card">${rows || `<div class="set-empty">—</div>`}</div>
     </div>`;
   }

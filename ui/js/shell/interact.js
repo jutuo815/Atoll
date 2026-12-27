@@ -173,6 +173,10 @@
 
     const item = base.closest("[data-item]");
     if (item) {
+      if (item.dataset.item === "assistant") {
+        I.invoke("assistant_open", { seed: "" }).catch(() => {});
+        return;
+      }
       f.gotoModule(item.dataset.item);
       return;
     }

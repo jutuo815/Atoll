@@ -148,15 +148,26 @@ impl Module for Quota {
             .filter(|a| !hidden.iter().any(|h| h.eq_ignore_ascii_case(a)))
             .collect();
         // 展示策略：默认「显示所有已配置/已绑定的 Agent」，运行中的排前面并亮标；
+        // 统一合并注册表（agents/*.json）与兼容名单 config.agents.added，避免两者脱节；
         // 关闭后回到严格的「仅显示运行中」。
         let mut active: Vec<String> = running.clone();
         if show_all {
-            for a in &added {
-                if !hidden.iter().any(|h| h.eq_ignore_ascii_case(a))
-                    && !active.iter().any(|x| x.eq_ignore_ascii_case(a))
+            let mut push_if_allowed = |name: &str| {
+                let name = name.trim();
+                if !name.is_empty()
+                    && !hidden.iter().any(|h| h.eq_ignore_ascii_case(name))
+                    && !active.iter().any(|x| x.eq_ignore_ascii_case(name))
                 {
-                    active.push(a.clone());
+                    active.push(name.to_string());
                 }
+            };
+            for entry in crate::modules::agent_registry::list() {
+                if entry.spec.enabled {
+                    push_if_allowed(&entry.spec.app);
+                }
+            }
+            for a in &added {
+                push_if_allowed(a);
             }
         }
 
@@ -342,7 +353,28 @@ fn methods_for(app: &str) -> Value {
                 }
             ])
         }
-        _ => json!([]),
+        _ => {
+            // 自定义适配器若声明了 api_key 额度源，也在额度页暴露对应 Key 输入框
+            if let Some(entry) = crate::modules::agent_registry::get(app) {
+                if let Some(q) = entry.spec.quota {
+                    if q.kind.trim().eq_ignore_ascii_case("api_key") {
+                        let prov = q.provider.trim().to_ascii_lowercase();
+                        if !prov.is_empty() {
+                            return json!([{
+                                "id": prov,
+                                "label": format!("{} API Key", q.provider.trim()),
+                                "type": if prov == "relay" { "relay" } else { "key" },
+                                "configured": accounts::has_key(&prov),
+                                "base_url": if prov == "relay" { accounts::relay_base().unwrap_or_default() } else { String::new() },
+                                "placeholder": "sk-…",
+                                "hint": "自定义适配器声明的余额查询 Key",
+                            }]);
+                        }
+                    }
+                }
+            }
+            json!([])
+        }
     }
 }
 
@@ -501,10 +533,16 @@ mod tests {
 
     #[test]
     fn empty_active_returns_empty_rows() {
+        let dir = std::env::temp_dir().join(format!("atoll-quota-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::modules::agent_registry::set_dir(Some(&dir));
         let q = Quota {
             cfg: Arc::new(Mutex::new(Config::default())),
         };
         let out = q.fetch().unwrap();
+        crate::modules::agent_registry::set_dir(None);
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out["rows"], json!([]));
         assert_eq!(out["active"], json!([]));
     }

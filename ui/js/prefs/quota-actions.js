@@ -50,6 +50,14 @@
       toast(r && r.ok ? (isEn() ? "Connected" : "连接成功") : isEn() ? "Test failed, see card" : "测试失败，详见卡片提示");
       return true;
     }
+    if (name === "quota-refresh-now") {
+      try {
+        await I.invoke("quota_refresh");
+      } catch (_) {}
+      await quotaSync();
+      toast(isEn() ? "Quota refreshed" : "已刷新额度");
+      return true;
+    }
     if (name === "quota-show-all") {
       const ag = agentsCfg();
       const cur = ag.quota_show_all !== false;

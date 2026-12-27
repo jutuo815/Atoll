@@ -324,8 +324,8 @@ fn build_icon_hint(exe: Option<&str>, icon: Option<&str>) -> Option<String> {
     }
 }
 
-/// 通用 `/signal` 解析并写入内存 SessionStore
-pub fn ingest_generic_signal(raw: &str) -> Result<String, String> {
+/// 通用 `/signal` 解析并写入内存 SessionStore；返回 `(日志摘要, 是否本次新登记到注册表)`
+pub fn ingest_generic_signal(raw: &str) -> Result<(String, bool), String> {
     let v: Value = serde_json::from_str(raw).map_err(|e| format!("不是合法 JSON：{e}"))?;
     let obj = v
         .as_object()
@@ -386,7 +386,14 @@ pub fn ingest_generic_signal(raw: &str) -> Result<String, String> {
 
     let label = format!("{app}({session_id}) → {norm}");
     agent_store::upsert_session(rec);
-    Ok(label)
+    // 真实信号自动登记到注册表（跳过设置页临时测试信号 atoll-test），
+    // 确保接入后「设置 → 我的 Agent」立刻显示该 Agent。
+    let auto_registered = if session_id != "atoll-test" {
+        crate::modules::agent_registry::ensure_registered_signal(&app, exe, icon)
+    } else {
+        false
+    };
+    Ok((label, auto_registered))
 }
 
 /// 处理 Claude Code 原生 HTTP Hook（返回需要回给 Claude Code 的 JSON 字符串）
@@ -860,11 +867,23 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
     let text = String::from_utf8_lossy(&body).to_string();
 
     let result = match path {
-        "/signal" | "/hook" => ingest_generic_signal(&text).map(|label| {
+        "/signal" | "/hook" => ingest_generic_signal(&text).map(|(label, auto_registered)| {
             crate::log_line(&format!("[agent-bridge] {label}"));
             trigger_refresh(app);
+            if auto_registered {
+                use tauri::Emitter;
+                let _ = app.emit("atoll://cfg-changed", ());
+            }
             r#"{"ok":true}"#.to_string()
         }),
+        "/agents/reload" => {
+            trigger_refresh(app);
+            {
+                use tauri::Emitter;
+                let _ = app.emit("atoll://cfg-changed", ());
+            }
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "/hook/claude" | "/hook/claude/permission" => {
             serde_json::from_str::<Value>(&text)
                 .map_err(|e| format!("JSON 解析失败：{e}"))
@@ -1080,6 +1099,31 @@ pub fn maybe_run_cli_hook() -> Option<i32> {
         }
     }
     Some(0)
+}
+
+/// 通知正在运行的 Atoll GUI 进程热刷新 Agent 注册表（设置页 + 灵动岛）。
+/// Atoll 未运行时 300ms 内静默返回 false。
+pub fn notify_reload() -> bool {
+    let (file_port, file_token) = read_bridge_file().unwrap_or((PORT, String::new()));
+    if file_token.is_empty() || contains_crlf(&file_token) {
+        return false;
+    }
+    let addr: SocketAddr = ([127, 0, 0, 1], file_port).into();
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let req = format!(
+        "POST /agents/reload HTTP/1.1\r\nHost: 127.0.0.1:{file_port}\r\nAuthorization: Bearer {file_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    let mut resp = [0u8; 64];
+    let n = stream.read(&mut resp).unwrap_or(0);
+    String::from_utf8_lossy(&resp[..n]).contains("200 OK")
 }
 
 #[cfg(test)]

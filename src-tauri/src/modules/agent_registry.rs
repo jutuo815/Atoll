@@ -219,18 +219,86 @@ pub fn save(mut spec: AgentAdapterSpec) -> Result<String, String> {
     if spec.process.is_empty() && spec.watch.is_none() {
         return Err("至少需要填写进程名或监控文件路径".into());
     }
+    write_spec_atomic(&spec)
+}
+
+/// 原子写任意规格（允许纯信号 / 网页桥接型 Agent 不填进程名，供 `--connect` 与自动注册使用）。
+pub fn save_any(mut spec: AgentAdapterSpec) -> Result<String, String> {
+    normalize_spec(&mut spec);
+    if spec.app.is_empty() {
+        return Err("Agent 名称不能为空".into());
+    }
+    write_spec_atomic(&spec)
+}
+
+fn write_spec_atomic(spec: &AgentAdapterSpec) -> Result<String, String> {
     let dir = dir();
     fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
-    let id = resolve_id(&spec)?;
+    let id = resolve_id(spec)?;
     let path = dir.join(format!("{id}.json"));
     if path.parent() != Some(dir.as_path()) {
         return Err("非法的 Agent 目标路径".into());
     }
-    let text = serde_json::to_string_pretty(&spec).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(spec).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &text).map_err(|e| format!("写入失败：{e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("落盘失败：{e}"))?;
-    Ok(format!("已保存 Agent：{}", path.display()))
+    Ok(path.display().to_string())
+}
+
+/// 收到真实 `/signal` 或 Web Bridge 事件时，如该 Agent 尚未登记在 `agents/*.json`，
+/// 自动落盘一条注册表记录，确保「设置 → 我的 Agent」立刻能看到并管理它。
+/// 返回 `true` 表示本次新登记了记录。
+pub fn ensure_registered_signal(
+    app: &str,
+    exe: Option<&str>,
+    icon_data_url: Option<&str>,
+) -> bool {
+    #[cfg(test)]
+    if DIR_OVERRIDE.with(|c| c.borrow().is_none()) {
+        return false;
+    }
+    let app = app.trim();
+    if app.is_empty() || get(app).is_some() {
+        return false;
+    }
+    let mut spec = template_for(app).unwrap_or_else(|| AgentAdapterSpec {
+        id: String::new(),
+        app: app.to_string(),
+        letter: String::new(),
+        process: exe
+            .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
+            .unwrap_or("")
+            .to_string(),
+        aliases: Vec::new(),
+        desktop: false,
+        enabled: true,
+        brand_color: None,
+        uwp_host: false,
+        package_family: None,
+        uia: None,
+        watch: None,
+        quota: None,
+        icon: None,
+        probes: None,
+        notes: Some("通过桥接信号自动接入".into()),
+    });
+    spec.app = app.to_string();
+    if exe.is_some() || icon_data_url.is_some() {
+        let mut ic = spec.icon.unwrap_or(IconRule {
+            path: None,
+            data_url: None,
+            exe: None,
+        });
+        if ic.exe.is_none() {
+            ic.exe = exe.map(|s| s.to_string());
+        }
+        if ic.data_url.is_none() {
+            ic.data_url = icon_data_url.map(|s| s.to_string());
+        }
+        spec.icon = Some(ic);
+    }
+    save_any(spec).is_ok()
 }
 
 /// 真删文件（能加就能删）；找不到文件返回 Err，不静默成功。
@@ -248,10 +316,170 @@ pub fn remove(app_or_id: &str) -> Result<String, String> {
     Ok(format!("已移除 Agent：{}", entry.spec.app))
 }
 
-/// 内置只读模板库（豆包 / Muse …）。
+/// 内置只读模板库（Coding / IDE / GUI Agent）。
 /// 仅用于「本机发现」展示与「+ 添加」生成初始 JSON，绝不自动上岛。
 pub fn templates() -> Vec<AgentAdapterSpec> {
+    let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let exe_in_la = |rel: &str| {
+        if la.is_empty() {
+            None
+        } else {
+            Some(format!("{la}\\{rel}"))
+        }
+    };
+    let simple = |id: &str,
+                  app: &str,
+                  letter: &str,
+                  process: &str,
+                  aliases: &[&str],
+                  desktop: bool,
+                  color: &str,
+                  exe: Option<String>,
+                  pkg: Option<&str>,
+                  notes: &str| AgentAdapterSpec {
+        id: id.into(),
+        app: app.into(),
+        letter: letter.into(),
+        process: process.into(),
+        aliases: aliases.iter().map(|s| (*s).into()).collect(),
+        desktop,
+        enabled: true,
+        brand_color: Some(color.into()),
+        uwp_host: false,
+        package_family: pkg.map(|s| s.into()),
+        uia: None,
+        watch: None,
+        quota: None,
+        icon: exe.map(|e| IconRule {
+            path: None,
+            data_url: None,
+            exe: Some(e),
+        }),
+        probes: None,
+        notes: Some(notes.into()),
+    };
+
     vec![
+        simple(
+            "claude",
+            "Claude Code",
+            "C",
+            "claude",
+            &["claude-code"],
+            false,
+            "#D97757",
+            exe_in_la("AnthropicClaude\\claude.exe"),
+            None,
+            "极速 CLI Hook + 本地 JSONL 探针（支持岛内直批与官方 5h/7d 额度）",
+        ),
+        simple(
+            "codex",
+            "Codex",
+            "X",
+            "codex",
+            &["codex-cli"],
+            false,
+            "#10A37F",
+            exe_in_la("Programs\\codex\\Codex.exe"),
+            None,
+            "极速 CLI Hook + 本地 JSONL 探针（支持 ChatGPT 5h/7d 额度）",
+        ),
+        simple(
+            "cursor",
+            "Cursor",
+            "R",
+            "cursor",
+            &[],
+            true,
+            "#2563EB",
+            exe_in_la("Programs\\cursor\\Cursor.exe"),
+            None,
+            "Cursor Hooks + 本机免登额度与工作区统计",
+        ),
+        simple(
+            "opencode",
+            "OpenCode",
+            "O",
+            "opencode-desktop",
+            &["opencode"],
+            true,
+            "#6366F1",
+            exe_in_la("Programs\\ai.opencode.desktop\\opencode-desktop.exe"),
+            None,
+            "内置只读 SQLite 多会话探针 + 本地词元与多供应商 API 余额",
+        ),
+        simple(
+            "antigravity",
+            "Antigravity",
+            "A",
+            "antigravity",
+            &[],
+            true,
+            "#4285F4",
+            exe_in_la("Programs\\antigravity\\Antigravity.exe"),
+            None,
+            "内置会话库写入探针 + 本机 Language Server / agy CLI 额度",
+        ),
+        simple(
+            "gemini",
+            "Gemini",
+            "G",
+            "gemini",
+            &["gemini-cli"],
+            true,
+            "#3B82F6",
+            None,
+            Some("Google.Gemini*"),
+            "Gemini CLI Hook + 本地会话探针与配额",
+        ),
+        simple(
+            "windsurf",
+            "Windsurf",
+            "W",
+            "windsurf",
+            &[],
+            true,
+            "#06B6D4",
+            exe_in_la("Programs\\Windsurf\\Windsurf.exe"),
+            None,
+            "Cascade Hooks + 本地套餐积分读取",
+        ),
+        simple(
+            "kiro",
+            "Kiro",
+            "K",
+            "kiro",
+            &[],
+            true,
+            "#8B5CF6",
+            exe_in_la("Programs\\Kiro\\Kiro.exe"),
+            None,
+            "Kiro 桌面端进程感知 + 本地 OAuth 积分额度",
+        ),
+        simple(
+            "trae",
+            "Trae",
+            "T",
+            "trae",
+            &[],
+            true,
+            "#14B8A6",
+            exe_in_la("Programs\\Trae\\Trae.exe"),
+            None,
+            "Trae 桌面端进程感知 + 月度额度与积分",
+        ),
+        simple(
+            "trae_cn",
+            "Trae CN",
+            "T",
+            "trae cn",
+            &["trae"],
+            true,
+            "#14B8A6",
+            exe_in_la("Programs\\Trae CN\\Trae CN.exe"),
+            None,
+            "Trae CN 桌面端进程感知 + 月度额度与积分",
+        ),
         AgentAdapterSpec {
             id: "doubao".into(),
             app: "豆包".into(),
@@ -410,7 +638,7 @@ pub fn templates() -> Vec<AgentAdapterSpec> {
     ]
 }
 
-/// 按 id / 显示名 / 进程名查内置模板（仅在用户点「+ 添加」时用来生成真实 JSON）。
+/// 按 id / 显示名 / 进程名查内置模板（仅用于已有的核心模板；任意新 Agent 无需预设即可通过 `--connect` 或 `/signal` 接入）。
 pub fn template_for(id_or_app: &str) -> Option<AgentAdapterSpec> {
     let key = id_or_app.trim().to_ascii_lowercase();
     if key.is_empty() {
@@ -611,6 +839,26 @@ mod tests {
 
         set_dir(None);
         set_legacy(None, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generic_agent_signal_auto_register_without_preset() {
+        assert!(template_for("BrandNewAI").is_none(), "任意新 Agent 不需要内置预设");
+
+        let dir = std::env::temp_dir().join(format!(
+            "atoll-reg-sig-{}",
+            crate::engine::clock::unix_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        set_dir(Some(&dir));
+
+        assert!(ensure_registered_signal("BrandNewAI", None, None));
+        assert!(!ensure_registered_signal("BrandNewAI", None, None));
+        assert!(get("BrandNewAI").is_some());
+
+        set_dir(None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

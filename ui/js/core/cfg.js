@@ -12,7 +12,7 @@
 (function (I) {
   const DEFAULTS = {
     theme: null,
-    bar: { left: [], right: ["calendar", "weather", "quota", "clip", "search", "clipboard"] },
+    bar: { left: [], right: ["calendar", "weather", "quota", "clip", "search", "clipboard", "assistant"] },
     window: { edge: "top", anchor: 0.5, monitor: null, cx: null, cy: null },
     weather: {
       lat: 39.9042,
@@ -48,6 +48,9 @@
       quiet_hours: false,
       quiet_start: "22:00",
       quiet_end: "08:00",
+      sound_mode: "tts",
+      tts_voice: "zh-CN-XiaoxiaoNeural",
+      tts_rate: 0,
     },
     modules: {},
     privacy: true,
@@ -55,6 +58,7 @@
     proxy_url: "",
     updates: { enabled: false, manifest_url: "", auto_check: false },
     calendar: { week_start: "mon", show_lunar: true, show_terms: true, show_holidays: true, view: "month" },
+    assistant: { provider: "magpie", base_url: "http://127.0.0.1:3425/v1", api_key: "", model: "", voice_remind: true },
     quota: { refresh_secs: 30, display_mode: "remaining", alert_enabled: false, alert_percent: 20, forecast_warn: false },
     clip: {
       hotkey: "Alt+Shift+S",
@@ -83,7 +87,7 @@
       max_image_mb: 10,
       max_storage_gb: 2,
     },
-    hotkeys: { clip: "Alt+Shift+S", search: "Alt+Space", stash: "Alt+V", toggle_island: "", toggle_pause: "", open_prefs: "" },
+    hotkeys: { clip: "Ctrl+Alt+S", search: "Ctrl+Alt+F", stash: "Ctrl+Alt+V", assistant: "Ctrl+Alt+A", toggle_island: "", toggle_pause: "", open_prefs: "" },
   };
 
   let cfg = null;

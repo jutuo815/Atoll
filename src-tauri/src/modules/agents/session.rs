@@ -119,7 +119,7 @@ pub fn session_json_from_record(
         "project": rec.project,
         "branch": rec.branch,
         "state": effective_state,
-        "fine_state": fine_state_of(rec.state.as_str(), rec.tool_name.is_some()),
+        "fine_state": fine_state_of(effective_state, rec.tool_name.is_some()),
         "coarse": if needs_action { "wait" } else if coarse == "err" { "err" } else if coarse == "run" && is_up { "run" } else { "" },
         "activity": if is_acked { format!("{text} · 已处理") } else { text },
         "when": agent_probes::human_ago(rec.updated_at),

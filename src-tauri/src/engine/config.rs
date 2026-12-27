@@ -33,6 +33,7 @@ impl Default for BarCfg {
                 "clip".into(),
                 "search".into(),
                 "clipboard".into(),
+                "assistant".into(),
             ],
         }
     }
@@ -291,6 +292,12 @@ pub struct AgentsCfg {
     pub quiet_start: String,
     /// 静默结束时间 HH:MM；默认 08:00
     pub quiet_end: String,
+    /// 提示音方式：tts（微软在线人声播报，默认）| chime（柔和提示音）
+    pub sound_mode: String,
+    /// 微软在线语音音色 ID（默认 zh-CN-XiaoxiaoNeural 晓晓）
+    pub tts_voice: String,
+    /// 语音播报语速百分比（-50..=50，默认 0）
+    pub tts_rate: i32,
 }
 
 impl Default for AgentsCfg {
@@ -308,6 +315,9 @@ impl Default for AgentsCfg {
             quiet_hours: false,
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),
+            sound_mode: "tts".into(),
+            tts_voice: "zh-CN-XiaoxiaoNeural".into(),
+            tts_rate: 0,
         }
     }
 }
@@ -376,6 +386,8 @@ pub struct HotkeysCfg {
     pub clip: String,
     pub search: String,
     pub stash: String,
+    /// 一键呼出环礁助手
+    pub assistant: String,
     /// 显示 / 隐藏岛
     pub toggle_island: String,
     /// 暂停 / 恢复 Island
@@ -387,9 +399,10 @@ pub struct HotkeysCfg {
 impl Default for HotkeysCfg {
     fn default() -> Self {
         Self {
-            clip: "Alt+Shift+S".into(),
-            search: "Alt+Space".into(),
-            stash: "Alt+V".into(),
+            clip: "Ctrl+Alt+S".into(),
+            search: "Ctrl+Alt+F".into(),
+            stash: "Ctrl+Alt+V".into(),
+            assistant: "Ctrl+Alt+A".into(),
             toggle_island: String::new(),
             toggle_pause: String::new(),
             open_prefs: String::new(),
@@ -533,6 +546,30 @@ impl Default for StashCfg {
     }
 }
 
+/// 个人助手配置（支持 Magpie 本机网关免 Key + 主流供应商预设 + 自定义 OpenAI 兼容）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantCfg {
+    /// 供应商 id：magpie / deepseek / openai / siliconflow / qwen / zhipu / kimi / doubao / openrouter / ollama / custom
+    pub provider: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub voice_remind: bool,
+}
+
+impl Default for AssistantCfg {
+    fn default() -> Self {
+        Self {
+            provider: "magpie".into(),
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            api_key: String::new(),
+            model: String::new(),
+            voice_remind: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -555,6 +592,8 @@ pub struct Config {
     pub quota: QuotaCfg,
     /// 日历显示设置（P1）
     pub calendar: CalendarCfg,
+    /// 个人助手（今日待办 / 长期记忆 / BYOK 对话）
+    pub assistant: AssistantCfg,
     /// 统一热键表（P0+P1）；legacy clip.hotkey / search.hotkey / stash.hotkey 与其同步
     pub hotkeys: HotkeysCfg,
     /// 热键默认值迁移版本（0/缺省 = 老的 Alt+S / Alt+`；1 = Alt+Space / Alt+Shift+S；2 = 已迁入统一 hotkeys 表）
@@ -614,9 +653,10 @@ impl Default for Config {
             stash: StashCfg::default(),
             quota: QuotaCfg::default(),
             calendar: CalendarCfg::default(),
+            assistant: AssistantCfg::default(),
             hotkeys: HotkeysCfg::default(),
-            hotkey_rev: 2,
-            bar_rev: 2,
+            hotkey_rev: 3,
+            bar_rev: 3,
         }
     }
 }
@@ -710,6 +750,24 @@ impl Config {
             self.hotkey_rev = 2;
             changed = true;
         }
+        if self.hotkey_rev < 3 {
+            // rev 2→3：把容易与系统/QQ/微信冲突的 Alt+* 默认热键升级为不易冲突的 Ctrl+Alt+*
+            // （只迁移旧默认值，用户自定义的热键一律保留）
+            if self.hotkeys.clip == "Alt+Shift+S" {
+                self.hotkeys.clip = "Ctrl+Alt+S".into();
+            }
+            if self.hotkeys.search == "Alt+Space" || self.hotkeys.search == "Alt+S" {
+                self.hotkeys.search = "Ctrl+Alt+F".into();
+            }
+            if self.hotkeys.stash == "Alt+V" {
+                self.hotkeys.stash = "Ctrl+Alt+V".into();
+            }
+            if self.hotkeys.assistant == "Alt+A" || self.hotkeys.assistant.trim().is_empty() {
+                self.hotkeys.assistant = "Ctrl+Alt+A".into();
+            }
+            self.hotkey_rev = 3;
+            changed = true;
+        }
         // 统一表为唯一事实来源：同步回 legacy 字段
         if self.clip.hotkey != self.hotkeys.clip {
             self.clip.hotkey = self.hotkeys.clip.clone();
@@ -787,6 +845,12 @@ impl Config {
         );
         self.agents.quiet_start = normalize_hhmm(&self.agents.quiet_start, "22:00");
         self.agents.quiet_end = normalize_hhmm(&self.agents.quiet_end, "08:00");
+        self.agents.sound_mode = match self.agents.sound_mode.as_str() {
+            "chime" => "chime".into(),
+            _ => "tts".into(),
+        };
+        self.agents.tts_voice = crate::engine::tts::normalize_voice(&self.agents.tts_voice);
+        self.agents.tts_rate = self.agents.tts_rate.clamp(-50, 50);
 
         self.quota.refresh_secs = match self.quota.refresh_secs {
             30 | 60 | 300 | 900 => self.quota.refresh_secs,
@@ -930,6 +994,16 @@ impl Config {
             self.bar_rev = 2;
         }
 
+        if self.bar_rev < 3 {
+            let exists = self.bar.left.iter().any(|x| x == "assistant")
+                || self.bar.right.iter().any(|x| x == "assistant");
+            if !exists {
+                self.bar.right.push("assistant".to_string());
+                changed = true;
+            }
+            self.bar_rev = 3;
+        }
+
         changed
     }
 
@@ -970,6 +1044,11 @@ impl Config {
             {
                 needs_migration = true;
             }
+            if !self.assistant.api_key.is_empty()
+                && !self.assistant.api_key.starts_with(crate::engine::secret::PREFIX)
+            {
+                needs_migration = true;
+            }
             if Self::proxy_has_auth(&self.proxy_url)
                 && !self.proxy_url.starts_with(crate::engine::secret::PREFIX)
             {
@@ -988,6 +1067,13 @@ impl Config {
             Err(e) => {
                 crate::host::log_line(&format!("[atoll] api_key 解密失败，已置空：{e}"));
                 self.clip.api_key = String::new();
+            }
+        }
+        match crate::engine::secret::open(&self.assistant.api_key) {
+            Ok(plain) => self.assistant.api_key = plain,
+            Err(e) => {
+                crate::host::log_line(&format!("[atoll] assistant.api_key 解密失败，已置空：{e}"));
+                self.assistant.api_key = String::new();
             }
         }
         match crate::engine::secret::open(&self.proxy_url) {
@@ -1011,6 +1097,10 @@ impl Config {
             c.clip.api_key = crate::engine::secret::seal(&c.clip.api_key)
                 .map_err(|e| format!("api_key 加密失败，拒绝明文落盘：{e}"))?;
         }
+        if !c.assistant.api_key.is_empty() {
+            c.assistant.api_key = crate::engine::secret::seal(&c.assistant.api_key)
+                .map_err(|e| format!("assistant.api_key 加密失败，拒绝明文落盘：{e}"))?;
+        }
         // 代理 URL 含认证信息（@）时落盘走 DPAPI，避免明文密码留在 config.json
         if Self::proxy_has_auth(&c.proxy_url) && !c.proxy_url.starts_with(crate::engine::secret::PREFIX) {
             c.proxy_url = crate::engine::secret::seal(&c.proxy_url)
@@ -1029,6 +1119,9 @@ impl Config {
         if !c.clip.api_key.is_empty() {
             c.clip.api_key = SECRET_MASK.to_string();
         }
+        if !c.assistant.api_key.is_empty() {
+            c.assistant.api_key = SECRET_MASK.to_string();
+        }
         c.proxy_url = Self::mask_proxy_url(&c.proxy_url);
         c
     }
@@ -1041,6 +1134,9 @@ impl Config {
         if self.clip.api_key == SECRET_MASK {
             self.clip.api_key = current.clip.api_key.clone();
         }
+        if self.assistant.api_key == SECRET_MASK {
+            self.assistant.api_key = current.assistant.api_key.clone();
+        }
         if !current.proxy_url.is_empty() && self.proxy_url == Self::mask_proxy_url(&current.proxy_url) {
             self.proxy_url = current.proxy_url.clone();
         }
@@ -1049,7 +1145,7 @@ impl Config {
     pub fn load() -> Self {
         let p = path();
         match std::fs::read_to_string(&p) {
-            Ok(text) => match serde_json::from_str::<Config>(&text) {
+            Ok(text) => match Self::parse_json(&text) {
                 Ok(mut c) => {
                     // 解密落盘的密文凭据（旧明文兼容）；若发现存量明文则立即迁移写回密文
                     let mut changed = c.unseal_secrets();
@@ -1075,6 +1171,11 @@ impl Config {
         }
     }
 
+    /// 解析配置 JSON：兼容 Windows 工具写入的 UTF-8 BOM（\u{feff}），避免误判损坏。
+    pub(crate) fn parse_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}'))
+    }
+
     /// 原子写：先写同目录临时文件，再 rename 覆盖（写到一半崩了不会留下半截 JSON）。
     /// 敏感字段在落盘副本里写回 DPAPI 密文，内存里仍是明文。
     pub fn save(&self) -> Result<(), String> {
@@ -1093,6 +1194,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bom_prefixed_config_loads_cleanly() {
+        let with_bom = "\u{feff}{\"theme\":\"ink\",\"weather\":{\"source\":\"qweather\",\"place\":\"乌苏\"}}";
+        let c = Config::parse_json(with_bom).expect("带 UTF-8 BOM 的 config.json 也必须能解析");
+        assert_eq!(c.weather.source, "qweather");
+        assert_eq!(c.weather.place, "乌苏");
+    }
 
     #[test]
     fn old_v2_config_loads_with_v3_defaults() {
@@ -1128,21 +1237,21 @@ mod tests {
         assert!(c.migrate_bar());
         assert_eq!(
             c.bar.right,
-            vec!["calendar", "weather", "quota", "clipboard", "clip", "search"]
+            vec!["calendar", "weather", "quota", "clipboard", "clip", "search", "assistant"]
         );
-        assert_eq!(c.bar_rev, 2);
+        assert_eq!(c.bar_rev, 3);
         assert!(!c.migrate_bar(), "只迁一次");
         // 用户之后手动移除搜索，下次加载不能再补回来
         let after = serde_json::to_string(&c).unwrap();
         let mut again: Config = serde_json::from_str(&after).unwrap();
-        assert_eq!(again.bar_rev, 2);
+        assert_eq!(again.bar_rev, 3);
         assert!(!again.migrate_bar());
         // 已在左侧或右侧出现的不重复追加
         let custom = r#"{"bar":{"left":["clip"],"right":["search"]}}"#;
         let mut c2: Config = serde_json::from_str(custom).unwrap();
         assert!(c2.migrate_bar());
         assert_eq!(c2.bar.left, vec!["clip"]);
-        assert_eq!(c2.bar.right, vec!["search"]);
+        assert_eq!(c2.bar.right, vec!["search", "assistant"]);
     }
 
     #[test]
@@ -1152,8 +1261,8 @@ mod tests {
         let mut c: Config = serde_json::from_str(old).unwrap();
         assert!(c.migrate_bar());
         assert_eq!(c.bar.left, vec!["clipboard"]);
-        assert_eq!(c.bar.right, vec!["calendar", "clipboard"]);
-        assert_eq!(c.bar_rev, 2);
+        assert_eq!(c.bar.right, vec!["calendar", "clipboard", "assistant"]);
+        assert_eq!(c.bar_rev, 3);
         assert!(!c.migrate_bar(), "只迁一次");
     }
 
@@ -1161,15 +1270,16 @@ mod tests {
     fn old_config_missing_hotkey_rev_migrates_once() {
         let old = r#"{"clip":{"hotkey":"Alt+`"},"search":{"hotkey":"Alt+S"}}"#;
         let mut c: Config = serde_json::from_str(old).unwrap();
-        assert_eq!(c.hotkey_rev, 0, "老配置缺 hotkey_rev 必须是 0，不能吃容器默认值 1");
+        assert_eq!(c.hotkey_rev, 0, "老配置缺 hotkey_rev 必须是 0，不能吃容器默认值");
         assert_eq!(c.stash.hotkey, "Alt+V");
         assert!(c.migrate_hotkeys());
-        assert_eq!(c.search.hotkey, "Alt+Space");
-        assert_eq!(c.clip.hotkey, "Alt+Shift+S");
-        assert_eq!(c.hotkey_rev, 2);
-        assert_eq!(c.hotkeys.search, "Alt+Space", "legacy 回填统一热键表");
-        assert_eq!(c.hotkeys.clip, "Alt+Shift+S");
-        assert_eq!(c.hotkeys.stash, "Alt+V");
+        assert_eq!(c.search.hotkey, "Ctrl+Alt+F");
+        assert_eq!(c.clip.hotkey, "Ctrl+Alt+S");
+        assert_eq!(c.hotkey_rev, 3);
+        assert_eq!(c.hotkeys.search, "Ctrl+Alt+F", "冲突默认热键升级为 Ctrl+Alt+F");
+        assert_eq!(c.hotkeys.clip, "Ctrl+Alt+S");
+        assert_eq!(c.hotkeys.stash, "Ctrl+Alt+V");
+        assert_eq!(c.hotkeys.assistant, "Ctrl+Alt+A");
         assert_eq!(c.hotkeys.toggle_island, "", "新动作默认未绑定");
         assert!(!c.migrate_hotkeys(), "只迁一次");
         // 用户自定义的热键不能被覆盖，并迁入统一表
@@ -1180,7 +1290,7 @@ mod tests {
         assert_eq!(c2.search.hotkey, "Alt+F");
         assert_eq!(c2.hotkeys.clip, "Ctrl+Shift+X");
         assert_eq!(c2.hotkeys.search, "Alt+F");
-        assert_eq!(c2.hotkey_rev, 2);
+        assert_eq!(c2.hotkey_rev, 3);
         // 统一表为唯一事实来源：改 hotkeys 后再次 migrate 会把 legacy 字段同步过去
         c2.hotkeys.clip = "Ctrl+Alt+P".into();
         assert!(c2.migrate_hotkeys());
@@ -1193,7 +1303,7 @@ mod tests {
             "clip":{"hotkey":"Alt+Shift+S"}}"#;
         let mut c: Config = serde_json::from_str(raw).unwrap();
         c.migrate_hotkeys();
-        assert_eq!(c.hotkey_rev, 2, "rev=2 不再改写迁移版本");
+        assert_eq!(c.hotkey_rev, 3, "rev=2 升到 rev=3 且保留自定义热键");
         c.normalize();
         assert_eq!(c.hotkeys.clip, "Ctrl+Shift+1");
         assert_eq!(c.clip.hotkey, "Ctrl+Shift+1", "统一表覆盖 legacy 字段");
@@ -1370,7 +1480,7 @@ mod tests {
         assert_eq!(q["quota"]["refresh_secs"], 30);
         assert_eq!(q["agents"]["quota_show_all"], true);
         let h = Config::page_defaults("hotkeys");
-        assert_eq!(h["hotkeys"]["clip"], "Alt+Shift+S");
+        assert_eq!(h["hotkeys"]["clip"], "Ctrl+Alt+S");
         assert_eq!(h["hotkeys"]["toggle_island"], "");
         let w = Config::page_defaults("weather");
         assert_eq!(w["weather"]["unit"], "c");

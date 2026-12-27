@@ -32,38 +32,12 @@
   const prevStateByApp = new Map();
   // 面板内「诊断」展开态按 App 记忆：增量刷新不重建节点，只切 class
   const diagOpenByApp = new Set();
-  let audioCtx = null;
 
-  /** 柔和提示音（Web Audio 合成，零外部资源；仅在用户开启且非全屏时响） */
-  function playChime(kind) {
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-      const now = audioCtx.currentTime;
-      const playTone = (freq, start, dur, gainPeak) => {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq, start);
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(gainPeak, start + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start(start);
-        osc.stop(start + dur + 0.02);
-      };
-      if (kind === "wait") {
-        playTone(660, now, 0.14, 0.055);
-        playTone(880, now + 0.12, 0.18, 0.055);
-      } else if (kind === "err") {
-        playTone(330, now, 0.22, 0.06);
-      } else {
-        playTone(587.3, now, 0.16, 0.045);
-      }
-    } catch (_) {}
+  /** 播放提醒：默认走微软在线语音播报（可在设置里切换音色 / 语速 / 柔和提示音） */
+  function playAlert(kind, appName) {
+    if (I.notifySound && I.notifySound.play) {
+      void I.notifySound.play(kind, appName);
+    }
   }
 
   /* Agent 通知配置：事件勾选 / 静默时段 / 暂停（cfg 实时读取） */
@@ -110,13 +84,13 @@
       if (prev !== undefined && prev !== cur && canSound) {
         const kind = eventKind(cur, prev, r);
         if (kind === "wait" && enabled.includes("wait")) {
-          playChime("wait");
+          playAlert("wait", r.app);
         } else if (kind === "error" && enabled.includes("error")) {
-          playChime("err");
+          playAlert("error", r.app);
         } else if (kind === "low_quota" && enabled.includes("low_quota")) {
-          playChime("err");
+          playAlert("low_quota", r.app);
         } else if (kind === "done" && enabled.includes("done") && (r.elapsed_ms || 0) >= minMs) {
-          playChime("done");
+          playAlert("done", r.app);
         }
       }
       prevStateByApp.set(r.app, cur);
@@ -167,6 +141,13 @@
     if (!r.online && !r.running) return "没在运行";
     if (r.activity && r.activity.startsWith("做完了")) return r.activity;
     return "在线 · 待命";
+  }
+
+  function emptyHtml(data) {
+    const n = Number(data && data.summary && data.summary.configured) || 0;
+    const msg = n > 0 ? `已添加 ${n} 个 Agent · 当前均未运行` : "暂无运行中的 Agent";
+    const btn = n > 0 ? "管理 Agent" : "+ 添加 / 管理";
+    return `<div class="agent-empty"><span>${msg}</span><button class="agent-empty-btn" data-open-agent-prefs="1">${btn}</button></div>`;
   }
 
   function rowsOf(data) {
@@ -280,11 +261,12 @@
 
     let empty = list.querySelector(":scope > .agent-empty");
     if (!rows.length) {
-      if (!empty) {
-        empty = document.createElement("div");
-        empty.className = "agent-empty";
-        empty.innerHTML = `<span>暂无运行中的 Agent</span><button class="agent-empty-btn" data-open-agent-prefs="1">+ 添加 / 管理</button>`;
-        list.appendChild(empty);
+      const wantHtml = emptyHtml(data);
+      if (!empty || empty.outerHTML !== wantHtml) {
+        if (empty) empty.remove();
+        const tmp = document.createElement("div");
+        tmp.innerHTML = wantHtml;
+        list.appendChild(tmp.firstElementChild);
       }
     } else if (empty) {
       empty.remove();
@@ -643,9 +625,7 @@
 
     render: ({ data }) => {
       const rows = rowsOf(data);
-      const list = rows.length
-        ? rows.map(rowHtml).join("")
-        : `<div class="agent-empty"><span>暂无运行中的 Agent</span><button class="agent-empty-btn" data-open-agent-prefs="1">+ 添加 / 管理</button></div>`;
+      const list = rows.length ? rows.map(rowHtml).join("") : emptyHtml(data);
       const hidden =
         data && data.hidden
           ? `<div class="row muted agent-hidden"><span class="name" style="width:auto">另有 ${data.hidden} 条也在等你</span></div>`

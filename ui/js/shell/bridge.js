@@ -10,6 +10,7 @@
   /* ── 常量（尺寸 / 留白 / 动画）────────────────────────────── */
   B.consts = {
     BAR_H: 40,
+    CLOUD_H: 76,
     PAD_X: 12,
     PAD_BOTTOM: 16,
     PAD_TOP_FLOAT: 8,
@@ -75,6 +76,7 @@
     hoverSuppressUntil: 0,
     lastClickTarget: null,
     fullscreen: false,
+    cloudVisible: false,
     sentKey: "",
   };
 
@@ -196,12 +198,13 @@
   f.pads = pads;
   f.contentW = () => (f.vertical() ? C.RAIL_W + (B.S.windowOpen ? C.DRAWER_W : 0) : B.S.w);
   f.contentH = () => (f.vertical() ? B.S.railH : C.BAR_H + (B.S.windowOpen ? B.S.drawerH : 0));
+  f.cloudExtraH = () => (!f.vertical() && !B.S.windowOpen && B.S.cloudVisible ? C.CLOUD_H : 0);
   f.winW = () => {
     const p = pads();
     return f.contentW() + p.l + p.r;
   };
   f.winH = () => {
     const p = pads();
-    return f.contentH() + p.t + p.b;
+    return f.contentH() + p.t + p.b + f.cloudExtraH();
   };
 })(window.Atoll);

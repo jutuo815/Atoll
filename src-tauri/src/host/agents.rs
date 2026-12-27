@@ -457,3 +457,40 @@ pub fn agent_webbridge_unregister() -> Result<String, String> {
     crate::modules::agent_webbridge::unregister_host()?;
     Ok("已卸载 Web Bridge 宿主注册".into())
 }
+
+/// 微软在线神经语音合成：在后台阻塞线程池执行网络请求，返回 `data:audio/mpeg;base64,...`。
+#[tauri::command]
+pub async fn tts_speak(
+    state: State<'_, AtollState>,
+    text: String,
+    voice: Option<String>,
+    rate: Option<i32>,
+) -> Result<String, String> {
+    let (def_voice, def_rate, proxy) = state
+        .cfg
+        .lock()
+        .map(|c| {
+            (
+                c.agents.tts_voice.clone(),
+                c.agents.tts_rate,
+                c.proxy_url.clone(),
+            )
+        })
+        .unwrap_or_else(|_| ("zh-CN-XiaoxiaoNeural".into(), 0, String::new()));
+    let v = voice.unwrap_or(def_voice);
+    let r = rate.unwrap_or(def_rate);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::engine::tts::synthesize_data_url(
+            &text,
+            Some(&v),
+            Some(r),
+            if proxy.trim().is_empty() {
+                None
+            } else {
+                Some(proxy.as_str())
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("语音线程异常：{e}"))?
+}
