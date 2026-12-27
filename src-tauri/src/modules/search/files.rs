@@ -308,6 +308,30 @@ fn has_illegal_path_char(path: &str) -> bool {
     path.chars().any(|c| c == '"' || c.is_ascii_control())
 }
 
+/// 仅当路径是开始菜单或桌面目录下的应用快捷方式（.lnk/.url）时，才允许 `action=focus/new` 直接启动；
+/// 任意目录下的 .exe/.bat/.cmd 或非信任位置快捷方式仍强制走资源管理器定位，防止绕过可执行文件保护。
+fn is_trusted_app_shortcut(p: &std::path::Path) -> bool {
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "lnk" | "url") {
+        return false;
+    }
+    let norm = p.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    norm.contains("\\microsoft\\windows\\start menu\\programs\\")
+        || norm.contains("\\desktop\\")
+}
+
+fn should_force_reveal(p: &std::path::Path, reveal: bool, action: &str) -> bool {
+    if reveal {
+        return true;
+    }
+    let trusted_app = matches!(action, "focus" | "new") && is_trusted_app_shortcut(p);
+    is_dangerous_executable(p) && !trusted_app
+}
+
 /// 用系统默认程序打开一个文件 / 在资源管理器里定位它（仅测试用便捷包装）
 #[cfg(test)]
 pub(crate) fn hit(path: &str, reveal: bool) -> Result<String, String> {
@@ -347,15 +371,10 @@ pub(crate) fn hit_with_action(
         if !p.exists() {
             return Err("这个文件已经不在了（索引可能已过期，过期后会自动重建，请稍后再搜）".into());
         }
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
         let action = app_action.unwrap_or("").trim();
         let app_intent = !reveal
             && matches!(action, "focus" | "new")
-            && matches!(ext.as_str(), "lnk" | "exe" | "bat" | "cmd" | "url");
+            && is_trusted_app_shortcut(p);
         if app_intent && action == "focus" {
             if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                 if !stem.trim().is_empty() {
@@ -367,8 +386,8 @@ pub(crate) fn hit_with_action(
             // 没在跑 → 继续往下走正常启动
         }
         // 可执行程序或脚本文件默认仅在资源管理器中定位，避免搜索接口被滥用为任意命令执行；
-        // 但用户显式选择了「应用打开方式」且命中应用类路径时，允许直接启动。
-        let effective_reveal = reveal || (is_dangerous_executable(p) && !app_intent);
+        // 仅当命中开始菜单 / 桌面的受信任快捷方式（.lnk/.url）且显式指定 focus/new 时才允许直接启动。
+        let effective_reveal = should_force_reveal(p, reveal, action);
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
         let (file, params, verb) = if effective_reveal {
@@ -450,5 +469,32 @@ mod tests {
         assert!(has_illegal_path_char("a\"b"));
         assert!(has_illegal_path_char("a\nb"));
         assert!(!has_illegal_path_char("C:\\fake\\file.txt"));
+    }
+
+    #[test]
+    fn action_focus_new_cannot_bypass_reveal_for_arbitrary_executables() {
+        // 任意目录的 .exe / .bat / .cmd / .lnk 即使带 action=new 或 focus 也必须强制定位，不能直接执行
+        for path in [
+            r"C:\Downloads\evil.exe",
+            r"C:\Downloads\evil.bat",
+            r"C:\Downloads\evil.cmd",
+            r"C:\Downloads\evil.lnk",
+            r"C:\Users\Admin\Desktop\script.bat",
+            r"C:\Users\Admin\Desktop\tool.exe",
+        ] {
+            let p = std::path::Path::new(path);
+            assert!(should_force_reveal(p, false, "new"), "{path} 不得绕过 reveal");
+            assert!(should_force_reveal(p, false, "focus"), "{path} 不得绕过 reveal");
+        }
+        // 开始菜单与桌面快捷方式（.lnk / .url）在显式 focus/new 时允许直接打开
+        for ok in [
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Cursor.lnk",
+            r"C:\Users\Admin\Desktop\Atoll.lnk",
+        ] {
+            let p = std::path::Path::new(ok);
+            assert!(!should_force_reveal(p, false, "focus"), "{ok} 应允许 focus");
+            assert!(!should_force_reveal(p, false, "new"), "{ok} 应允许 new");
+            assert!(should_force_reveal(p, true, "new"), "reveal=true 永远优先");
+        }
     }
 }

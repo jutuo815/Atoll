@@ -48,7 +48,7 @@
       quiet_hours: false,
       quiet_start: "22:00",
       quiet_end: "08:00",
-      sound_mode: "tts",
+      sound_mode: "chime",
       tts_voice: "zh-CN-XiaoxiaoNeural",
       tts_rate: 0,
     },
@@ -58,7 +58,7 @@
     proxy_url: "",
     updates: { enabled: false, manifest_url: "", auto_check: false },
     calendar: { week_start: "mon", show_lunar: true, show_terms: true, show_holidays: true, view: "month" },
-    assistant: { provider: "magpie", base_url: "http://127.0.0.1:3425/v1", api_key: "", model: "", voice_remind: true },
+    assistant: { provider: "magpie", base_url: "http://127.0.0.1:3425/v1", api_key: "", model: "", voice_remind: false },
     quota: { refresh_secs: 30, display_mode: "remaining", alert_enabled: false, alert_percent: 20, forecast_warn: false },
     clip: {
       hotkey: "Alt+Shift+S",

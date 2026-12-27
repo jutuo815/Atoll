@@ -56,6 +56,7 @@
         if (!r || !r.title) continue;
         out.push({
           key: `due:${r.id || r.title}`,
+          todoId: r.id || 0,
           text: `提醒：${r.title}`,
           tone: "warn",
           mood: "alert",
@@ -235,6 +236,9 @@
     const next = queue.shift();
     currentItem = next;
     seenUntil.set(next.key, Date.now() + (next.cooldown || 15 * 60000));
+    if (next.todoId && I.invoke) {
+      I.invoke("assistant_ack_reminder", { id: next.todoId }).catch(() => {});
+    }
     syncCloudDom(next);
     if (!moodOverride && next.mood) syncDomMood(next.mood);
     showTimer = setTimeout(finishCurrent, SHOW_MS);
@@ -366,6 +370,7 @@
     for (const r of data.due_reminders) {
       if (!r || !r.id || spokenIds.has(r.id)) continue;
       spokenIds.add(r.id);
+      if (I.invoke) I.invoke("assistant_ack_reminder", { id: r.id }).catch(() => {});
       flashMood("speak", 3800);
       if (I.notifySound && I.notifySound.play) {
         void I.notifySound.play("done", "", `提醒：${r.title || ""}`);

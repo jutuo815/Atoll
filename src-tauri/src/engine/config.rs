@@ -292,7 +292,7 @@ pub struct AgentsCfg {
     pub quiet_start: String,
     /// 静默结束时间 HH:MM；默认 08:00
     pub quiet_end: String,
-    /// 提示音方式：tts（微软在线人声播报，默认）| chime（柔和提示音）
+    /// 提示音方式：chime（本地柔和提示音，默认，零外联）| tts（可选微软在线人声播报）
     pub sound_mode: String,
     /// 微软在线语音音色 ID（默认 zh-CN-XiaoxiaoNeural 晓晓）
     pub tts_voice: String,
@@ -315,7 +315,7 @@ impl Default for AgentsCfg {
             quiet_hours: false,
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),
-            sound_mode: "tts".into(),
+            sound_mode: "chime".into(),
             tts_voice: "zh-CN-XiaoxiaoNeural".into(),
             tts_rate: 0,
         }
@@ -565,7 +565,7 @@ impl Default for AssistantCfg {
             base_url: "http://127.0.0.1:3425/v1".into(),
             api_key: String::new(),
             model: String::new(),
-            voice_remind: true,
+            voice_remind: false,
         }
     }
 }
@@ -846,8 +846,8 @@ impl Config {
         self.agents.quiet_start = normalize_hhmm(&self.agents.quiet_start, "22:00");
         self.agents.quiet_end = normalize_hhmm(&self.agents.quiet_end, "08:00");
         self.agents.sound_mode = match self.agents.sound_mode.as_str() {
-            "chime" => "chime".into(),
-            _ => "tts".into(),
+            "tts" => "tts".into(),
+            _ => "chime".into(),
         };
         self.agents.tts_voice = crate::engine::tts::normalize_voice(&self.agents.tts_voice);
         self.agents.tts_rate = self.agents.tts_rate.clamp(-50, 50);

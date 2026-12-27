@@ -233,7 +233,7 @@ pub fn parse_due_from_text(text: &str, now_ms: i64) -> (String, Option<i64>) {
 
 pub fn list_todos() -> Result<Vec<TodoItem>, String> {
     let conn = open_db()?;
-    let now_ms = clock::unix_ms() as i64;
+    let now_ms = clock::unix_ms();
     let mut stmt = conn
         .prepare(
             "SELECT id, title, done, due_at, created_at FROM todos
@@ -257,7 +257,7 @@ pub fn list_todos() -> Result<Vec<TodoItem>, String> {
 }
 
 pub fn add_todo(raw_title: &str, due_at: Option<i64>) -> Result<TodoItem, String> {
-    let now_ms = clock::unix_ms() as i64;
+    let now_ms = clock::unix_ms();
     let (parsed_title, parsed_due) = if due_at.is_some() {
         (raw_title.trim().to_string(), due_at)
     } else {
@@ -325,7 +325,7 @@ pub fn add_memory(content: &str, category: Option<&str>) -> Result<MemoryItem, S
     }
     let cat = category.unwrap_or("fact").trim();
     let cat = if cat.is_empty() { "fact" } else { cat };
-    let now_ms = clock::unix_ms() as i64;
+    let now_ms = clock::unix_ms();
     let conn = open_db()?;
     conn.execute(
         "INSERT INTO memories (content, category, created_at) VALUES (?1, ?2, ?3)",
@@ -371,7 +371,7 @@ pub fn list_messages() -> Result<Vec<ChatMessage>, String> {
 
 fn save_message(role: &str, content: &str) -> Result<(), String> {
     let conn = open_db()?;
-    let now_ms = clock::unix_ms() as i64;
+    let now_ms = clock::unix_ms();
     conn.execute(
         "INSERT INTO messages (role, content, created_at) VALUES (?1, ?2, ?3)",
         params![role, content, now_ms],
@@ -387,8 +387,8 @@ pub fn clear_messages() -> Result<(), String> {
     Ok(())
 }
 
-/// 检查到期但尚未播报的提醒，并标记为已通知（每 15 秒轮询调用一次）
-fn take_due_reminders(now_ms: i64) -> Vec<TodoItem> {
+/// 只读查询到期但尚未确认的提醒（绝不在 fetch 中提前置 notified=1，避免快照未送达前端即丢提醒）
+fn list_due_reminders(now_ms: i64) -> Vec<TodoItem> {
     let Ok(conn) = open_db() else {
         return Vec::new();
     };
@@ -399,25 +399,28 @@ fn take_due_reminders(now_ms: i64) -> Vec<TodoItem> {
     ) else {
         return Vec::new();
     };
-    let items: Vec<TodoItem> = stmt
-        .query_map(params![now_ms], |r| {
-            let due_at: Option<i64> = r.get(3)?;
-            Ok(TodoItem {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                done: false,
-                due_at,
-                due_label: format_due_label(due_at, now_ms),
-                created_at: r.get(4)?,
-            })
+    stmt.query_map(params![now_ms], |r| {
+        let due_at: Option<i64> = r.get(3)?;
+        Ok(TodoItem {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            done: false,
+            due_at,
+            due_label: format_due_label(due_at, now_ms),
+            created_at: r.get(4)?,
         })
-        .ok()
-        .map(|it| it.flatten().collect())
-        .unwrap_or_default();
-    for item in &items {
-        let _ = conn.execute("UPDATE todos SET notified = 1 WHERE id = ?1", params![item.id]);
-    }
-    items
+    })
+    .ok()
+    .map(|it| it.flatten().collect())
+    .unwrap_or_default()
+}
+
+/// 前端实际展示/播报到期提醒后调用，将 notified 置为 1
+pub fn ack_reminder(id: i64) -> Result<(), String> {
+    let conn = open_db()?;
+    conn.execute("UPDATE todos SET notified = 1 WHERE id = ?1", params![id])
+        .map_err(|e| format!("确认提醒失败：{e}"))?;
+    Ok(())
 }
 
 pub fn state_json(cfg: &Config) -> Value {
@@ -894,7 +897,7 @@ pub fn chat(
         return Err("助手 API 地址必须是 https:// 或本机回环地址".into());
     }
 
-    let now_ms = clock::unix_ms() as i64;
+    let now_ms = clock::unix_ms();
     let now_str = local_now_string(now_ms);
     let memories = list_memories().unwrap_or_default();
     let todos = list_todos().unwrap_or_default();
@@ -1089,8 +1092,8 @@ impl Module for AssistantMod {
         Cost::THREAD
     }
     fn fetch(&self) -> Result<Value, String> {
-        let now_ms = clock::unix_ms() as i64;
-        let due_reminders = take_due_reminders(now_ms);
+        let now_ms = clock::unix_ms();
+        let due_reminders = list_due_reminders(now_ms);
         let todos = list_todos().unwrap_or_default();
         let pending: Vec<TodoItem> = todos.into_iter().filter(|t| !t.done).collect();
         let memories_count = list_memories().map(|v| v.len()).unwrap_or(0);
@@ -1219,5 +1222,18 @@ mod tests {
         assert!(ctx.contains("DeepSeek"));
         assert!(ctx.contains("Claude"));
         assert!(ctx.contains("18%"));
+    }
+
+    #[test]
+    fn due_reminder_stays_pending_until_acked() {
+        with_temp_db(|| {
+            let now = clock::unix_ms();
+            let item = add_todo("喝水", Some(now - 1000)).unwrap();
+            assert_eq!(list_due_reminders(now).len(), 1);
+            // 再次 fetch 读取仍存在，不会丢失
+            assert_eq!(list_due_reminders(now).len(), 1);
+            ack_reminder(item.id).unwrap();
+            assert!(list_due_reminders(now).is_empty());
+        });
     }
 }

@@ -604,7 +604,13 @@ mod tests {
 
     #[test]
     fn providers_list_only_known_active_or_installed() {
+        let dir = std::env::temp_dir().join(format!("atoll-quota-prov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::modules::agent_registry::set_dir(Some(&dir));
         let v = providers_value(&[]);
+        crate::modules::agent_registry::set_dir(None);
+        let _ = std::fs::remove_dir_all(&dir);
         for agent in v["agents"].as_array().unwrap() {
             let app = agent["app"].as_str().unwrap();
             assert!(

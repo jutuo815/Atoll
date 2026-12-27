@@ -117,6 +117,7 @@ fn main() {
             host::assistant::assistant_add_memory,
             host::assistant::assistant_delete_memory,
             host::assistant::assistant_clear_messages,
+            host::assistant::assistant_ack_reminder,
             host::assistant::assistant_chat,
             host::agents::peek_app,
             host::agents::ack_agent,

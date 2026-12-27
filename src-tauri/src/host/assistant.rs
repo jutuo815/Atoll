@@ -83,6 +83,13 @@ pub fn assistant_clear_messages() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn assistant_ack_reminder(state: State<'_, AtollState>, id: i64) -> Result<(), String> {
+    assistant::ack_reminder(id)?;
+    state.registry.refresh(MODULE_ASSISTANT);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn assistant_chat(
     state: State<'_, AtollState>,
     text: String,
