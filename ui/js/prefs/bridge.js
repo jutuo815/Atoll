@@ -146,7 +146,7 @@
   };
 
   B.DEF_STASH = {
-    hotkey: "Alt+V",
+    hotkey: "Ctrl+Alt+V",
     auto_capture: true,
     max_items: 200,
     max_days: 30,

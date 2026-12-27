@@ -83,7 +83,7 @@
     if (name === "bridge-port-save") {
       const port = clamp(readVal("agentBridgePort"), 1024, 65535);
       await savePatch({ agents: { ...agentsCfg(), bridge_port: port } });
-      toast(savedMsg2(isEn));
+      toast(isEn() ? "Port saved; restart Atoll to take effect" : "端口已保存，重启 Atoll 后生效");
       renderPage();
       return true;
     }
@@ -114,6 +114,15 @@
       const api_key = rawKey || a.api_key || "";
       await savePatch({ assistant: { ...a, provider, base_url, model, api_key } });
       toast(savedMsg2(isEn));
+      renderPage();
+      return true;
+    }
+    if (name === "ast-clear-key") {
+      const a = f.assistantCfg ? f.assistantCfg() : (f.cfg().assistant || {});
+      await savePatch({ assistant: { ...a, api_key: "" } });
+      const el = document.getElementById("astApiKey");
+      if (el) el.value = "";
+      toast(isEn() ? "API key cleared" : "已清除 API Key");
       renderPage();
       return true;
     }
@@ -359,6 +368,7 @@
     if (key === "bridge-port") {
       const port = clamp(val, 1024, 65535);
       await savePatch({ agents: { ...agentsCfg(), bridge_port: port } });
+      ctx.toast && ctx.toast(ctx.isEn && ctx.isEn() ? "Port saved; restart Atoll to take effect" : "端口已保存，重启 Atoll 后生效");
       return true;
     }
     if (key === "agent-sound-min") {

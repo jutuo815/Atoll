@@ -336,11 +336,8 @@
         ${row(
           t("set.clip.format"),
           "",
-          seg("clip-format", c.format || "png", [
-            { v: "png", label: "PNG" },
-            { v: "jpeg", label: "JPEG" },
-          ]),
-          { k: "format", kw: "format 格式 png jpeg 截图" }
+          `<span class="set-val"><span class="dim">PNG</span></span>`,
+          { k: "format", kw: "format 格式 png 截图" }
         )}
         ${row(t("set.clip.auto_save"), "", sw("clip-auto-save", c.auto_save !== false), { k: "auto_save", kw: "auto 自动 保存" })}
         ${f.ctlRow(

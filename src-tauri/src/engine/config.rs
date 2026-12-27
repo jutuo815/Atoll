@@ -949,6 +949,7 @@ impl Config {
             }),
             "weather" => json!({ "weather": d.weather }),
             "calendar" => json!({ "calendar": d.calendar }),
+            "assistant" => json!({ "assistant": d.assistant }),
             "agents" => json!({ "agents": d.agents }),
             "quota" => json!({ "quota": d.quota, "agents": { "quota_show_all": d.agents.quota_show_all } }),
             "clipboard" => json!({ "stash": d.stash }),
@@ -1086,8 +1087,8 @@ impl Config {
         needs_migration
     }
 
-    /// 生成一份用于落盘的副本：敏感字段写回 DPAPI 密文；加密失败拒绝落盘，绝不静默回退明文。
-    fn sealed_clone(&self) -> Result<Self, String> {
+    /// 生成一份用于落盘 / 含密文导出的副本：敏感字段写回 DPAPI 密文；加密失败拒绝落盘，绝不静默回退明文。
+    pub(crate) fn sealed_clone(&self) -> Result<Self, String> {
         let mut c = self.clone();
         if !c.clip.zen_key.is_empty() {
             c.clip.zen_key = crate::engine::secret::seal(&c.clip.zen_key)
@@ -1123,6 +1124,18 @@ impl Config {
             c.assistant.api_key = SECRET_MASK.to_string();
         }
         c.proxy_url = Self::mask_proxy_url(&c.proxy_url);
+        c
+    }
+
+    /// 生成非凭据导出的副本：全部密钥与带认证的代理 URL 置空，不残留 SECRET_MASK。
+    pub(crate) fn scrubbed_for_export(&self) -> Self {
+        let mut c = self.masked_for_ui();
+        c.clip.zen_key = String::new();
+        c.clip.api_key = String::new();
+        c.assistant.api_key = String::new();
+        if Self::proxy_has_auth(&self.proxy_url) {
+            c.proxy_url = String::new();
+        }
         c
     }
 
@@ -1187,7 +1200,10 @@ impl Config {
         let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+        crate::engine::secret::lock_down_file(&tmp);
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+        crate::engine::secret::lock_down_file(&p);
+        Ok(())
     }
 }
 
@@ -1604,5 +1620,29 @@ mod tests {
         #[cfg(windows)]
         assert!(migrated);
         let _ = migrated;
+    }
+
+    #[test]
+    fn assistant_key_is_sealed_and_scrubbed_on_export() {
+        let mut c = Config::default();
+        c.assistant.api_key = "sk-ast-secret-789".into();
+        c.clip.api_key = "sk-clip-secret-789".into();
+        c.proxy_url = "http://bob:pw@127.0.0.1:7890".into();
+
+        let sealed = c.sealed_clone().expect("加密应成功");
+        #[cfg(windows)]
+        {
+            assert!(sealed.assistant.api_key.starts_with("dpapi:"));
+            assert!(!sealed.assistant.api_key.contains("sk-ast-secret-789"));
+        }
+        let scrubbed = c.scrubbed_for_export();
+        assert_eq!(scrubbed.assistant.api_key, "");
+        assert_eq!(scrubbed.clip.api_key, "");
+        assert_eq!(scrubbed.clip.zen_key, "");
+        assert_eq!(scrubbed.proxy_url, "");
+        assert!(!serde_json::to_string(&scrubbed).unwrap().contains(SECRET_MASK));
+
+        let def = Config::page_defaults("assistant");
+        assert!(def.get("assistant").is_some(), "assistant 页应支持恢复默认");
     }
 }

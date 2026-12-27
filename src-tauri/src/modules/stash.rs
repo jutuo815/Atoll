@@ -136,6 +136,7 @@ impl StashStore {
 
     pub fn open_in(dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir.join("files")).map_err(|e| format!("建中转站目录失败：{e}"))?;
+        crate::engine::secret::lock_down_path(dir);
         match Self::open_raw(dir) {
             Ok(s) => Ok(s),
             Err(first_err) => {

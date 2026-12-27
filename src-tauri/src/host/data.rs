@@ -138,35 +138,16 @@ pub fn config_export(include_secrets: bool) -> Result<String, String> {
     let path = exports_dir().join(format!("atoll-config-{}.json", timestamp_stamp()));
 
     let value: Value = if include_secrets {
-        let mut sealed = cfg.clone();
-        if !sealed.clip.zen_key.is_empty() {
-            sealed.clip.zen_key = crate::engine::secret::seal(&sealed.clip.zen_key)
-                .map_err(|e| format!("zen_key 加密失败：{e}"))?;
-        }
-        if !sealed.clip.api_key.is_empty() {
-            sealed.clip.api_key = crate::engine::secret::seal(&sealed.clip.api_key)
-                .map_err(|e| format!("api_key 加密失败：{e}"))?;
-        }
-        if sealed.proxy_url.contains('@')
-            && !sealed.proxy_url.starts_with(crate::engine::secret::PREFIX)
-        {
-            sealed.proxy_url = crate::engine::secret::seal(&sealed.proxy_url)
-                .map_err(|e| format!("proxy_url 加密失败：{e}"))?;
-        }
+        let sealed = cfg.sealed_clone()?;
         serde_json::to_value(&sealed).map_err(|e| e.to_string())?
     } else {
-        let mut masked = cfg.masked_for_ui();
-        // 非凭据导出：key 一律清空；带认证的代理 URL 一并清空
-        masked.clip.api_key = String::new();
-        masked.clip.zen_key = String::new();
-        if cfg.proxy_url.contains('@') {
-            masked.proxy_url = String::new();
-        }
-        serde_json::to_value(&masked).map_err(|e| e.to_string())?
+        let scrubbed = cfg.scrubbed_for_export();
+        serde_json::to_value(&scrubbed).map_err(|e| e.to_string())?
     };
 
     let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
     std::fs::write(&path, &text).map_err(|e| format!("写入失败：{e}"))?;
+    crate::engine::secret::lock_down_file(&path);
     Ok(path.display().to_string())
 }
 
@@ -233,15 +214,20 @@ pub async fn config_import(
 pub fn config_backup() -> Result<String, String> {
     let dir = backups_dir().join(format!("backup-{}", timestamp_stamp()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("建备份目录失败：{e}"))?;
+    crate::engine::secret::lock_down_path(&dir);
     let cfg = crate::engine::paths::config_file();
     if cfg.exists() {
-        std::fs::copy(&cfg, dir.join("config.json"))
+        let dst = dir.join("config.json");
+        std::fs::copy(&cfg, &dst)
             .map_err(|e| format!("复制 config.json 失败：{e}"))?;
+        crate::engine::secret::lock_down_file(&dst);
     }
     let qa = crate::engine::paths::quota_accounts_file();
     if qa.exists() {
-        std::fs::copy(&qa, dir.join("quota-accounts.json"))
+        let dst = dir.join("quota-accounts.json");
+        std::fs::copy(&qa, &dst)
             .map_err(|e| format!("复制 quota-accounts.json 失败：{e}"))?;
+        crate::engine::secret::lock_down_file(&dst);
     }
     Ok(dir.display().to_string())
 }
@@ -396,6 +382,7 @@ pub fn diagnostics_export(state: State<'_, AtollState>) -> Result<String, String
     let path = exports_dir().join(format!("atoll-diagnostics-{}.json", timestamp_stamp()));
     let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     std::fs::write(&path, &text).map_err(|e| format!("写入失败：{e}"))?;
+    crate::engine::secret::lock_down_file(&path);
     Ok(path.display().to_string())
 }
 

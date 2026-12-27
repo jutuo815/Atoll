@@ -129,7 +129,14 @@ pub fn unregister_host() -> Result<(), String> {
     Ok(())
 }
 
-/// CLI 短路：识别 `--webbridge-host`（或浏览器直接传入的宿主名）后进入 stdio 宿主循环。
+/// 判断启动参数是否来自浏览器 Native Messaging 宿主拉起（含 Chromium 传入的 `chrome-extension://<id>/`）。
+fn is_host_cli_args(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "--webbridge-host" || a == HOST_NAME || a.starts_with("chrome-extension://")
+    })
+}
+
+/// CLI 短路：识别 `--webbridge-host`（或浏览器直接传入的宿主名 / origin）后进入 stdio 宿主循环。
 ///
 /// 返回 `Some(exit_code)` 表示已作为宿主进程处理，调用方应直接退出；
 /// `None` 表示普通启动流程，继续走 GUI。
@@ -137,9 +144,7 @@ pub fn unregister_host() -> Result<(), String> {
 /// 不能被「已有实例」逻辑挡掉。
 pub fn maybe_run_host_cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let is_host = args.iter().any(|a| a == "--webbridge-host")
-        || args.iter().any(|a| a == HOST_NAME);
-    if !is_host {
+    if !is_host_cli_args(&args) {
         return None;
     }
     Some(run_host_loop())
@@ -278,7 +283,57 @@ fn write_message<W: Write>(writer: &mut W, payload: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// stdio 宿主循环：逐条读扩展事件 → 归一化 → 送统一状态机 → 回一条 ack。
+/// 跨进程把已归一化的网页 AI 事件 POST 到本机主 GUI 进程的 `/signal` 路由。
+fn forward_to_bridge(ev: &ParsedEvent) -> bool {
+    let Some(text) = std::fs::read_to_string(crate::modules::agentbridge::bridge_file_path()).ok()
+    else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let port = meta
+        .get("port")
+        .and_then(|x| x.as_u64())
+        .filter(|&p| (1024..=65535).contains(&p))
+        .unwrap_or(crate::modules::agentbridge::PORT as u64) as u16;
+    let token = meta
+        .get("token")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    if token.is_empty() || token.contains('\r') || token.contains('\n') {
+        return false;
+    }
+    let body = serde_json::json!({
+        "app": ev.app,
+        "session_id": ev.session_id,
+        "state": ev.state,
+        "text": ev.title,
+    })
+    .to_string();
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+    let Ok(mut stream) =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300))
+    else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+    let req = format!(
+        "POST /signal HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    let mut resp = [0u8; 64];
+    let n = stream.read(&mut resp).unwrap_or(0);
+    String::from_utf8_lossy(&resp[..n]).contains("200 OK")
+}
+
+/// stdio 宿主循环：逐条读扩展事件 → 归一化 → 转发主 GUI 桥接端口 → 回一条 ack。
 ///
 /// 任何一条坏消息都只丢弃并记日志，循环继续；只有 stdin 关闭 / 读失败才退出。
 fn run_host_loop() -> i32 {
@@ -289,22 +344,19 @@ fn run_host_loop() -> i32 {
         match read_message(&mut stdin) {
             Ok(Some(raw)) => match parse_event(&raw) {
                 Some(ev) => {
-                    let app_name = ev.app.clone();
-                    agent_store::ingest_signal(agent_store::SignalEvent {
-                        app: ev.app,
-                        session_id: ev.session_id,
-                        source: "web",
-                        confidence: agent_store::CONF_WEB,
-                        state: ev.state.to_string(),
-                        text: ev.title,
-                        pid: None,
-                        now_ms: crate::engine::clock::unix_ms(),
-                    });
-                    if crate::modules::agent_registry::ensure_registered_signal(&app_name, None, None) {
-                        crate::modules::agentbridge::notify_reload();
+                    let ok = forward_to_bridge(&ev);
+                    if !ok {
+                        crate::log_line("[webbridge] 转发到主进程 /signal 失败（Atoll 可能未启动）");
                     }
                     // ack 只回固定 JSON，不回显事件内容，避免正文在管道里留痕。
-                    let _ = write_message(&mut stdout, r#"{"ok":true}"#);
+                    let _ = write_message(
+                        &mut stdout,
+                        if ok {
+                            r#"{"ok":true}"#
+                        } else {
+                            r#"{"ok":false,"error":"bridge unavailable"}"#
+                        },
+                    );
                 }
                 None => {
                     crate::log_line("[webbridge] 丢弃非法事件（缺字段 / 未知状态 / 非 JSON）");
@@ -482,5 +534,16 @@ mod tests {
         assert_eq!(ev.session_id, "default");
         assert_eq!(ev.state, "done");
         assert_eq!(ev.title, "完成");
+    }
+
+    #[test]
+    fn recognizes_chromium_extension_origin_cli_arg() {
+        assert!(is_host_cli_args(&["--webbridge-host".to_string()]));
+        assert!(is_host_cli_args(&[HOST_NAME.to_string()]));
+        assert!(is_host_cli_args(&[
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/".to_string()
+        ]));
+        assert!(!is_host_cli_args(&[]));
+        assert!(!is_host_cli_args(&["--doctor".to_string()]));
     }
 }

@@ -23,13 +23,11 @@
     : null;
   if (!rule) return;
 
-  // ── 运行时状态 ──────────────────────────────────────────────────────
-  let streamOpen = 0;          // 在途生成请求数（fetch + EventSource）
-  let stopVisible = false;      // 停止按钮当前是否可见
-  let pendingThinking = false; // 用户刚提交，等待首个流
+  // ── 运行时状态（仅依赖 DOM 停止按钮与 aria-busy，避免 MV3 隔离世界无效的 fetch 覆写）──
+  let stopVisible = false;      // 停止按钮或 aria-busy 当前是否可见
+  let pendingThinkingUntil = 0; // 用户刚提交后的短思考窗口（6s 超时自动收敛）
   let wasRunning = false;       // 上一轮是否处于生成中（用于 run → done 跳转）
   let lastState = 'idle';
-  let errUntil = 0;             // err 状态保持到的时间戳（之后自动回落）
   let disabled = false;
 
   const MAX_TITLE = 60;
@@ -75,26 +73,27 @@
   }
 
   function refreshStopButton() {
-    stopVisible = rule.stop.some((sel) => {
+    const hasStop = rule.stop.some((sel) => {
       const el = document.querySelector(sel);
       // offsetParent === null 表示元素或祖先被隐藏（display:none / 不可见）
       return !!el && el.offsetParent !== null;
     });
+    const hasAriaBusy = !!document.querySelector('[aria-busy="true"]');
+    stopVisible = hasStop || hasAriaBusy;
   }
 
-  // 状态推导：err 短期保持；流在途或停止按钮在 → run；刚提交 → thinking；
+  // 状态推导：停止按钮/aria-busy 可见 → run；刚提交（6s 窗口内）→ thinking；
   // 一轮生成结束（run → 空闲）→ done；其余 → idle。
   function recompute() {
     if (disabled) return;
     refreshStopButton();
 
     let next;
-    if (Date.now() < errUntil) {
-      next = 'err';
-    } else if (streamOpen > 0 || stopVisible) {
+    if (stopVisible) {
       next = 'run';
+      pendingThinkingUntil = 0;
       wasRunning = true;
-    } else if (pendingThinking) {
+    } else if (Date.now() < pendingThinkingUntil) {
       next = 'thinking';
     } else if (wasRunning) {
       next = 'done';
@@ -118,59 +117,11 @@
     }, 400);
   }
 
-  // ── 网络流生命周期钩子 ────────────────────────────────────────────────
-
-  function streamStart() {
-    streamOpen += 1;
-    pendingThinking = false;
-    scheduleRecompute();
-  }
-
-  // ok=false 表示流以错误/中断结束；err 保持 4 秒后自动回落，避免永久挂在 err。
-  function streamEnd(hadError) {
-    streamOpen = Math.max(0, streamOpen - 1);
-    if (hadError) errUntil = Date.now() + 4000;
-    scheduleRecompute();
-  }
-
-  function installFetchHook() {
-    if (window.__atollFetchHooked) return;
-    window.__atollFetchHooked = true;
-    const origFetch = window.fetch.bind(window);
-    window.fetch = function (input, init) {
-      const method = ((init && init.method) ||
-        (input && input.method) || 'GET').toUpperCase();
-      // GET 多为静态资源/轮询，不计入生成流；只拦 POST/PUT 等写入类请求。
-      if (method === 'GET') return origFetch(input, init);
-      streamStart();
-      const p = origFetch(input, init);
-      p.then(() => streamEnd(false)).catch(() => streamEnd(true));
-      return p;
-    };
-  }
-
-  function installEventSourceHook() {
-    if (window.__atollEsHooked || typeof window.EventSource === 'undefined') return;
-    window.__atollEsHooked = true;
-    const OrigES = window.EventSource;
-    function AtollEventSource(url, opts) {
-      const es = new OrigES(url, opts);
-      streamStart();
-      es.addEventListener('error', () => streamEnd(true));
-      return es;
-    }
-    AtollEventSource.prototype = OrigES.prototype;
-    AtollEventSource.CONNECTING = OrigES.CONNECTING;
-    AtollEventSource.OPEN = OrigES.OPEN;
-    AtollEventSource.CLOSED = OrigES.CLOSED;
-    window.EventSource = AtollEventSource;
-  }
-
   // ── 提交动作识别 ─────────────────────────────────────────────────────
 
-  // 点发送按钮 / 在输入框回车：先记为 thinking，等流起来再转 run。
+  // 点发送按钮 / 在输入框回车：给 6s thinking 窗口，等停止按钮出现或自动收敛。
   function markThinking() {
-    pendingThinking = true;
+    pendingThinkingUntil = Date.now() + 6000;
     scheduleRecompute();
   }
 
@@ -230,8 +181,6 @@
   chrome.storage.local.get(['disabledSites'], (res) => {
     const off = Array.isArray(res.disabledSites) && res.disabledSites.includes(rule.id);
     applyDisabled(off);
-    installFetchHook();
-    installEventSourceHook();
     installComposerHooks();
     installObserver();
   });

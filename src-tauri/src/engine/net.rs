@@ -6,6 +6,36 @@
 // 其余一律拒绝，防止 `http://localhost.evil.com`、`http://localhost:80@evil.com` 这类
 // 前缀匹配绕过导致 API Key 明文外泄。
 
+/// 是否为本机回环 HTTP 地址（严格解析 URL 主机名，拒绝 `localhost.evil.com` 与 userinfo 绕过）。
+pub fn is_loopback_http(raw: &str) -> bool {
+    let Ok(u) = tauri::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if u.scheme() != "http" {
+        return false;
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback();
+    }
+    let v6 = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = v6.parse::<std::net::Ipv6Addr>() {
+        return ip.is_loopback();
+    }
+    false
+}
+
 /// 是否允许作为携带凭据的请求地址：https（有主机）或 http 回环（无 userinfo）。
 pub fn is_https_or_loopback(raw: &str) -> bool {
     let Ok(u) = tauri::Url::parse(raw.trim()) else {
@@ -13,35 +43,7 @@ pub fn is_https_or_loopback(raw: &str) -> bool {
     };
     match u.scheme() {
         "https" => u.host().is_some(),
-        "http" => {
-            // 带 userinfo 的 http 一律拒绝：`http://localhost:80@evil.com` 实际主机是 evil.com
-            if !u.username().is_empty() || u.password().is_some() {
-                return false;
-            }
-            if u.host().is_none() {
-                return false;
-            }
-            let Some(host) = u.host_str() else {
-                return false;
-            };
-            // 域名只认精确的 localhost（url 解析结果已小写；不接受 localhost. 等形式）
-            if host.eq_ignore_ascii_case("localhost") {
-                return true;
-            }
-            // IPv4 回环：127.0.0.0/8
-            if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-                return ip.is_loopback();
-            }
-            // IPv6 回环：::1（host_str 带方括号）
-            let v6 = host
-                .strip_prefix('[')
-                .and_then(|h| h.strip_suffix(']'))
-                .unwrap_or(host);
-            if let Ok(ip) = v6.parse::<std::net::Ipv6Addr>() {
-                return ip.is_loopback();
-            }
-            false
-        }
+        "http" => is_loopback_http(raw),
         _ => false,
     }
 }
@@ -100,5 +102,16 @@ mod tests {
                 "应放行：{u}"
             );
         }
+    }
+
+    #[test]
+    fn is_loopback_http_rejects_prefix_spoofing() {
+        assert!(is_loopback_http("http://127.0.0.1:3425/v1"));
+        assert!(is_loopback_http("http://localhost:11434/v1"));
+        assert!(is_loopback_http("http://[::1]:8080/v1"));
+        assert!(!is_loopback_http("http://localhost.evil.com/v1"));
+        assert!(!is_loopback_http("http://127.evil.com/v1"));
+        assert!(!is_loopback_http("http://alice:pw@127.0.0.1:7890"));
+        assert!(!is_loopback_http("https://127.0.0.1:8080"));
     }
 }

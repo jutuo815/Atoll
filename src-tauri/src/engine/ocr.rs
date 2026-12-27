@@ -59,22 +59,22 @@ pub fn recognize_file(path: &std::path::Path) -> Result<String, String> {
         .get()
         .map_err(|e| format!("取位图失败：{e}"))?;
 
-    // 先按系统已安装的识别语言来；没有就试中文 / 英文；都不行就明说
-    let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
-        Ok(e) => e,
-        Err(_) => {
-            let mut made = None;
-            for tag in ["zh-Hans-CN", "zh-Hans", "en-US"] {
-                let lang = windows::Globalization::Language::CreateLanguage(&HSTRING::from(tag))
-                    .map_err(|e| format!("语言初始化失败：{e}"))?;
-                if let Ok(e) = OcrEngine::TryCreateFromLanguage(&lang) {
-                    made = Some(e);
-                    break;
-                }
-            }
-            made.ok_or_else(|| crate::engine::ocr::MISSING_LANG_PACK.to_string())?
-        }
-    };
+    // 按配置的 OCR 语言偏好优先创建识别引擎，失败后回退用户 Profile 语言与中/英候选
+    let pref = crate::host::config_snapshot()
+        .map(|c| c.clip.ocr_lang)
+        .unwrap_or_else(|| "zh-en".into());
+    let engine = match pref.as_str() {
+        "ja" => try_create_engine_for(&["ja-JP", "ja"])
+            .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+            .or_else(|| try_create_engine_for(&["zh-Hans-CN", "zh-Hans", "en-US"])),
+        "en" => try_create_engine_for(&["en-US", "en-GB"])
+            .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+            .or_else(|| try_create_engine_for(&["zh-Hans-CN", "zh-Hans"])),
+        _ => OcrEngine::TryCreateFromUserProfileLanguages()
+            .ok()
+            .or_else(|| try_create_engine_for(&["zh-Hans-CN", "zh-Hans", "en-US"])),
+    }
+    .ok_or_else(|| crate::engine::ocr::MISSING_LANG_PACK.to_string())?;
 
     let result = engine
         .RecognizeAsync(&bitmap)
@@ -112,6 +112,20 @@ pub fn recognize_file(path: &std::path::Path) -> Result<String, String> {
         return Err("图里没有认出文字".into());
     }
     Ok(tidy.join("\n"))
+}
+
+#[cfg(windows)]
+fn try_create_engine_for(tags: &[&str]) -> Option<windows::Media::Ocr::OcrEngine> {
+    use windows::core::HSTRING;
+    use windows::Media::Ocr::OcrEngine;
+    for tag in tags {
+        if let Ok(lang) = windows::Globalization::Language::CreateLanguage(&HSTRING::from(*tag)) {
+            if let Ok(e) = OcrEngine::TryCreateFromLanguage(&lang) {
+                return Some(e);
+            }
+        }
+    }
+    None
 }
 
 /// 汉字 / 中文标点（Windows OCR 常在中文逐字之间塞空格）

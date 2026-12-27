@@ -2,6 +2,26 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] · 环礁助手、16 页设置重组、统一热键与安全加固
+
+### 新功能与体验
+
+- **环礁助手（`assistant`）**：新增常驻岛右侧的 3D 环礁小精灵、独立对话窗（`Ctrl+Alt+A`）、本地 SQLite 待办/到期提醒/长期记忆/对话历史，以及岛下顺序浮云提醒队列；支持本机 Magpie 免 Key 接入与 11 种 OpenAI 兼容供应商预设。默认仅开启高价值提醒（到期提醒、Agent 待审批、天气预警、低额度告警），避免过度打扰。
+- **设置中心重组**：重整为 3 分组 16 页（通用 / 停靠 / 外观 / 模块 / 助手 / Agent / 额度 / 天气 / 日历 / 剪贴板 / 搜索 / 截图 / 热键 / 网络与更新 / 数据与隐私 / 关于），新增全局搜索、数据导出/导入/备份/恢复与诊断包导出。
+- **统一热键表**：默认热键升级为不易冲突的 `Ctrl+Alt+A`（助手）、`Ctrl+Alt+S`（截图）、`Ctrl+Alt+F`（搜索）、`Ctrl+Alt+V`（剪贴板）。
+- **语音播报**：默认走本地柔和提示音（零外联）；用户主动开启「微软在线神经语音（Edge TTS）」后支持多音色与语速试听。主动点击「朗读 / 语音简报」时，在提示音模式下优先使用本机离线语音合成。
+- **OCR 语言偏好**：截图 OCR 支持优先按设置页选择的语言（中英 / 英文 / 日文）初始化识别引擎。
+
+### 安全与稳定性加固
+
+- **配置导出凭据加密与脱敏**：`config_export` 统一复用 `Config::sealed_clone()` / `scrubbed_for_export()`，修复导出时遗漏 `assistant.api_key` 的问题；导出、备份与诊断文件统一收紧 Windows DACL。
+- **Windows 本地文件 DACL 统一收敛**：消除 `agentbridge.rs` 中重复的 SDDL 实现，统一复用 `engine::secret::lock_down_path()`；OAuth 续期临时备份（`.atoll.bak` / `.atoll-tmp`）、`config.json`、`assistant.db` 与 `stash.db` 均收紧访问权限。
+- **环礁助手防间接提示词注入与事务一致**：对剪贴板与岛内实时快照添加不可信数据围栏；附带剪贴板时禁止自动执行 `SAVE_MEMORY` / `DONE_TODO`；仅在模型成功响应后成对落库对话消息，避免失败重试产生连续 `user` 触发 HTTP 400。
+- **网络代理一致性**：`assistant` 与 `tts` 统一继承环境变量与 Windows 系统代理（`tts` 补充 `Proxy-Authorization: Basic`）；`clip` 改为读内存 `config_snapshot()` 消除无锁读盘竞态。
+- **热更新与“假开关”收敛**：`host/update.rs` 补齐 `updates.enabled` 运行时门禁；未注入公钥时隐藏设置页热更新清单输入与自动检查开关；`clip.format` 收敛为诚实的无损 PNG；`bridge_port` 修改后提示需重启生效。
+- **Web Bridge 修复**：宿主 CLI 增加识别 Chromium 传入的 `chrome-extension://` 参数并通过本机 HTTP `/signal` 转发至主 GUI 进程；移除扩展 `content.js` 中在 MV3 隔离世界无效的 `fetch/EventSource` 覆写。
+- **环礁助手生命周期与 i18n**：移除 `render()` 内副作用与 IPC，模块禁用时清理 5s 定时器；设置页支持清空 `assistant.api_key` 并支持「恢复本页默认」；补齐 `assistant` 独立窗与模块双语词典。
+
 ## [0.1.2] · 发布流水线修复、文档对齐与上线前顺手修
 
 > v0.1.1 的 tag 因 CI 偶发失败与发布 job 缺陷未产出正式 Release（tag 不再移动），本版本包含 [0.1.1] 的全部变更并补齐以下修复，是首个公开发布的正式版本。

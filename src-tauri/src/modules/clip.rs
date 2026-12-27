@@ -649,6 +649,10 @@ fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
     if base.is_empty() {
         return Err("翻译通道是 Magpie，但网关地址是空的（设置 → 热键与翻译）".into());
     }
+    let parsed = tauri::Url::parse(&base).map_err(|_| "Magpie 网关地址不是合法 URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Magpie 网关地址必须使用 http:// 或 https://".into());
+    }
     Ok(Route {
         url: format!("{base}/chat/completions"),
         model: cfg.clip.gw_model.clone(),
@@ -660,7 +664,7 @@ fn route_of(cfg: &crate::engine::config::Config) -> Result<Route, String> {
 /// 列出 Magpie 网关里能选的路由组/模型，给设置页做选择器。
 /// 网关没起来不算错——返回空列表 + 一句人话，页面照样能开。
 pub fn routes() -> Value {
-    let cfg = crate::engine::config::Config::load();
+    let cfg = crate::host::config_snapshot().unwrap_or_else(crate::engine::config::Config::load);
     let base = cfg.clip.gw_base.trim().trim_end_matches('/').to_string();
     let mut out: Vec<Value> = Vec::new();
     let mut note = String::new();
@@ -724,7 +728,7 @@ pub fn translate(name: &str) -> Result<Value, String> {
     use base64::Engine;
 
     let path = shot::shots_dir().join(sanitize(name)?);
-    let cfg = crate::engine::config::Config::load();
+    let cfg = crate::host::config_snapshot().unwrap_or_else(crate::engine::config::Config::load);
     let route = route_of(&cfg)?;
 
     let bytes = std::fs::read(&path).map_err(|e| format!("读图失败：{e}"))?;

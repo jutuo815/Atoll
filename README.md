@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.2-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.2.0-111827?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-30c48d?style=flat-square" alt="License" />
 </p>
@@ -38,7 +38,7 @@
 - **额度与积分**：独立额度引擎，不依赖任何外部网关。免登录直读本机用量（Claude Code / Codex / Cursor / OpenCode / Antigravity / Gemini / Trae / Kiro…），也可按需填 API Key 或连接官方账号获取精准余额；支持 One-API / New-API 中转站余额。
 - **天气**：Open-Meteo 免 Key 开箱即用（未来 6 小时、7 天预报、降雨/降雪/预警推算）；可选接入和风天气官方数据。
 - **万年历**：公历 / 农历 / 节气 / 法定节假日与调休。
-- **剪贴板中转站**：自动收藏文字 / 图片 / 文件，SQLite 持久化，`Alt+V` 浮层快取。
+- **剪贴板中转站**：自动收藏文字 / 图片 / 文件，SQLite 持久化，`Ctrl+Alt+V` 浮层快取。
 - **本地搜索**：全盘文件名 + 拼音首字母 + 剪贴板历史 + 截图 OCR 文字，`Ctrl+Alt+F` 唤起。
 - **截图**：全屏框选 → 保存 / OCR 提取文字 / 翻译（任意 OpenAI 兼容接口或 Zen）/ 置顶贴图，`Ctrl+Alt+S` 唤起。
 - **环礁助手**：常驻岛右侧的 3D 活环礁小精灵，支持独立对话窗（`Ctrl+Alt+A`）、本地 SQLite 待办/到期提醒/长期记忆、全岛实时数据感知（天气/Agent/额度/日历）与岛下顺序浮云提醒；支持本机 Magpie 免 Key 接入或 11 种 BYOK OpenAI 兼容供应商预设。
@@ -87,7 +87,7 @@ pwsh -File tools\deploy-desktop.ps1
 pwsh -File tools\deploy-local.ps1
 
 # 打安装包（NSIS + MSI + 更新清单）
-pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.1.2"
+pwsh -File tools\build-installer.ps1 -DownloadBaseUrl "https://你的下载域/atoll/0.2.0"
 ```
 
 也可直接 `cd src-tauri; cargo run` 调试运行。注意：前端资源在编译期嵌入二进制，改 `ui/` 后必须重新 `cargo build`。

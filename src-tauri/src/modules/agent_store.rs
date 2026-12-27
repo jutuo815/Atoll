@@ -28,6 +28,7 @@ pub const MAX_HISTORY: usize = 10;
 // 仍要留着，否则调用方只能写魔法数字。
 #[allow(dead_code)]
 pub const CONF_HOOK: u8 = 100;
+#[allow(dead_code)]
 pub const CONF_WEB: u8 = 90;
 pub const CONF_DB: u8 = 80;
 pub const CONF_UIA: u8 = 70;

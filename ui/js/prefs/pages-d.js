@@ -94,26 +94,38 @@
       </div>
       <div class="set-card">
         <div class="set-h">${esc(isEn() ? "Updates" : "更新")}</div>
-        ${row(t("set.net.auto_check"), t("set.net.auto_check.desc"), sw("updates-auto-check", !!u.auto_check), {
-          k: "auto_check", kw: "update 更新 自动检查 check auto",
-        })}
-        ${f.ctlRow(
-          { k: "manifest_url", title: t("set.net.manifest"), desc: t("set.net.manifest.desc"), kw: "manifest 清单 更新地址 url update" },
-          t("set.net.manifest"), t("set.net.manifest.desc"),
-          `<div class="set-form" style="flex-basis:100%">
-            <input class="set-in grow" id="updateManifestUrl" data-change="update-url" value="${esc(u.manifest_url || "")}" placeholder="https://…/releases/latest" />
-          </div>`
-        )}
-        ${row(
-          t("set.net.check"), "",
-          `<span class="set-val">
-            <button class="chip" data-act="update-check" ${upd.busy ? "disabled" : ""}>${esc(upd.busy ? t("set.net.checking") : t("set.net.check"))}</button>
-            <button class="chip on" data-act="update-apply" ${hasUpdate ? "" : "disabled"}>${esc(t("set.net.apply"))}</button>
-            <button class="chip" data-act="open-releases">${esc(t("set.net.releases"))}</button>
-          </span>`,
-          { k: "update_check", kw: "update 检查 更新 安装 apply releases 下载" }
-        )}
-        ${upd.text ? `<div class="set-sub">${esc(upd.text)}</div>` : ""}
+        ${u.enabled ? `
+          ${row(t("set.net.auto_check"), t("set.net.auto_check.desc"), sw("updates-auto-check", !!u.auto_check), {
+            k: "auto_check", kw: "update 更新 自动检查 check auto",
+          })}
+          ${f.ctlRow(
+            { k: "manifest_url", title: t("set.net.manifest"), desc: t("set.net.manifest.desc"), kw: "manifest 清单 更新地址 url update" },
+            t("set.net.manifest"), t("set.net.manifest.desc"),
+            `<div class="set-form" style="flex-basis:100%">
+              <input class="set-in grow" id="updateManifestUrl" data-change="update-url" value="${esc(u.manifest_url || "")}" placeholder="https://…/releases/latest" />
+            </div>`
+          )}
+          ${row(
+            t("set.net.check"), "",
+            `<span class="set-val">
+              <button class="chip" data-act="update-check" ${upd.busy ? "disabled" : ""}>${esc(upd.busy ? t("set.net.checking") : t("set.net.check"))}</button>
+              <button class="chip on" data-act="update-apply" ${hasUpdate ? "" : "disabled"}>${esc(t("set.net.apply"))}</button>
+              <button class="chip" data-act="open-releases">${esc(t("set.net.releases"))}</button>
+            </span>`,
+            { k: "update_check", kw: "update 检查 更新 安装 apply releases 下载" }
+          )}
+          ${upd.text ? `<div class="set-sub">${esc(upd.text)}</div>` : ""}
+        ` : `
+          ${row(
+            t("set.about.updates"),
+            t("set.about.updates.desc"),
+            `<span class="set-val">
+              <span class="dim">${esc(S.appVersion ? "v" + S.appVersion : "")}</span>
+              <button class="chip on" data-act="open-releases">${esc(t("set.net.releases"))}</button>
+            </span>`,
+            { k: "update_check", kw: "update 检查 更新 releases 下载" }
+          )}
+        `}
       </div>
     </div>`;
   }
@@ -274,6 +286,7 @@
           `<div class="set-form">
             <input class="set-in grow" id="astApiKey" type="password" autocomplete="off" placeholder="${esc(noKey ? "免 Key（可留空）" : masked ? "已保存（留空保持不变）" : "sk-…")}" />
             <button class="chip on" data-act="ast-save">${esc(t("btn.save"))}</button>
+            ${masked ? `<button class="chip" data-act="ast-clear-key">${esc(t("set.ast.clear_key"))}</button>` : ""}
           </div>`)}
       </div>
     </div>`;

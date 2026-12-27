@@ -417,11 +417,30 @@ pub fn synthesize_data_url(
     Ok(data_url)
 }
 
-/// 建立 TCP 连接（若用户配置了 HTTP 代理则先走 CONNECT 隧道）
+/// 构造 HTTP 代理 CONNECT 请求报文（若 URL 含 user:pass 则附加 Proxy-Authorization: Basic）。
+fn build_proxy_connect_req(u: &tauri::Url, host: &str, port: u16) -> String {
+    let mut req = format!(
+        "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+    );
+    if !u.username().is_empty() || u.password().is_some() {
+        let raw = format!("{}:{}", u.username(), u.password().unwrap_or(""));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
+        req.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
+    }
+    req.push_str("\r\n");
+    req
+}
+
+/// 建立 TCP 连接（显式代理 > 环境变量 / Windows 系统代理；支持 HTTP CONNECT + Basic 鉴权）
 fn connect_tcp(proxy_url: Option<&str>) -> Result<TcpStream, String> {
     let timeout = Duration::from_secs(6);
-    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(u) = tauri::Url::parse(proxy) {
+    let resolved = proxy_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| crate::modules::quota::remote::resolve_proxy(true).map(|p| p.url));
+    if let Some(proxy) = resolved {
+        if let Ok(u) = tauri::Url::parse(&proxy) {
             if matches!(u.scheme(), "http" | "https") {
                 if let Some(host) = u.host_str() {
                     let port = u.port().unwrap_or(8080);
@@ -434,9 +453,7 @@ fn connect_tcp(proxy_url: Option<&str>) -> Result<TcpStream, String> {
                         .map_err(|e| format!("连接代理失败：{e}"))?;
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                    let connect_req = format!(
-                        "CONNECT {EDGE_HOST}:{EDGE_PORT} HTTP/1.1\r\nHost: {EDGE_HOST}:{EDGE_PORT}\r\n\r\n"
-                    );
+                    let connect_req = build_proxy_connect_req(&u, EDGE_HOST, EDGE_PORT);
                     stream
                         .write_all(connect_req.as_bytes())
                         .map_err(|e| format!("代理握手发送失败：{e}"))?;
@@ -729,5 +746,17 @@ mod tests {
     fn normalize_voice_falls_back_to_xiaoxiao() {
         assert_eq!(normalize_voice("zh-CN-YunxiNeural"), "zh-CN-YunxiNeural");
         assert_eq!(normalize_voice("invalid-voice"), DEFAULT_VOICE);
+    }
+
+    #[test]
+    fn build_proxy_connect_req_includes_basic_auth_when_present() {
+        let auth_url = tauri::Url::parse("http://alice:secret@127.0.0.1:7890").unwrap();
+        let req = build_proxy_connect_req(&auth_url, EDGE_HOST, EDGE_PORT);
+        let expected = base64::engine::general_purpose::STANDARD.encode(b"alice:secret");
+        assert!(req.contains(&format!("Proxy-Authorization: Basic {expected}\r\n")));
+
+        let plain_url = tauri::Url::parse("http://127.0.0.1:7890").unwrap();
+        let req2 = build_proxy_connect_req(&plain_url, EDGE_HOST, EDGE_PORT);
+        assert!(!req2.contains("Proxy-Authorization:"));
     }
 }

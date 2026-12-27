@@ -15,45 +15,45 @@
           <span class="la-orbit" aria-hidden="true"></span>
           <img class="la-img" id="astMascotImg" src="assets/atoll/idle.png" alt="环礁" draggable="false" />
         </span>
-        <span class="ast-brand" data-tauri-drag-region>环礁助手</span>
+        <span class="ast-brand" data-tauri-drag-region data-i18n="ast.title">环礁助手</span>
         <div class="ast-tabs">
-          <button class="ast-tab on" data-tab="chat">对话</button>
-          <button class="ast-tab" data-tab="todos">待办</button>
-          <button class="ast-tab" data-tab="memory">记忆</button>
+          <button class="ast-tab on" data-tab="chat" data-i18n="ast.tab.chat">对话</button>
+          <button class="ast-tab" data-tab="todos" data-i18n="ast.tab.todos">待办</button>
+          <button class="ast-tab" data-tab="memory" data-i18n="ast.tab.memory">记忆</button>
         </div>
-        <button class="ast-x" id="astClose" title="关闭（Esc）" aria-label="关闭">
+        <button class="ast-x" id="astClose" title="关闭（Esc）" aria-label="关闭" data-i18n-title="win.close_title" data-i18n-aria="win.close">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </header>
 
       <section class="ast-pane" id="paneChat">
         <div class="ast-quick">
-          <button class="ast-chip" data-quick="今日简报">今日简报</button>
-          <button class="ast-chip" data-quick="总结剪贴板">总结剪贴板</button>
-          <button class="ast-chip" id="astClearChat">清空</button>
+          <button class="ast-chip" data-quick="今日简报" data-i18n="ast.quick.brief">今日简报</button>
+          <button class="ast-chip" data-quick="总结剪贴板" data-i18n="ast.quick.clip">总结剪贴板</button>
+          <button class="ast-chip" id="astClearChat" data-i18n="ast.quick.clear">清空</button>
         </div>
         <div class="ast-msgs" id="astMsgs"></div>
         <form class="ast-bar" id="astChatForm">
           <label class="ast-clip-chk">
-            <input type="checkbox" id="astUseClip" /> 剪贴板
+            <input type="checkbox" id="astUseClip" /> <span data-i18n="ast.clip_chk">剪贴板</span>
           </label>
-          <input id="astInput" class="ast-in" type="text" autocomplete="off" placeholder="说句话、记待办或设提醒（如 10分钟后提醒我喝水）…" />
-          <button class="ast-send" id="astSend" type="submit">发送</button>
+          <input id="astInput" class="ast-in" type="text" autocomplete="off" placeholder="说句话、记待办或设提醒（如 10分钟后提醒我喝水）…" data-i18n-placeholder="ast.chat.ph" />
+          <button class="ast-send" id="astSend" type="submit" data-i18n="ast.send">发送</button>
         </form>
       </section>
 
       <section class="ast-pane" id="paneTodos" hidden>
         <form class="ast-bar" id="astTodoForm">
-          <input id="astTodoIn" class="ast-in" type="text" autocomplete="off" placeholder="添加待办（支持 18:30 开会 / 10分钟后喝水）…" />
-          <button class="ast-send" type="submit">添加</button>
+          <input id="astTodoIn" class="ast-in" type="text" autocomplete="off" placeholder="添加待办（支持 18:30 开会 / 10分钟后喝水）…" data-i18n-placeholder="ast.todo.ph" />
+          <button class="ast-send" type="submit" data-i18n="ast.add">添加</button>
         </form>
         <div class="ast-list-box" id="astTodoList"></div>
       </section>
 
       <section class="ast-pane" id="paneMemory" hidden>
         <form class="ast-bar" id="astMemForm">
-          <input id="astMemIn" class="ast-in" type="text" autocomplete="off" placeholder="添加一条长期记忆（偏好、习惯、背景）…" />
-          <button class="ast-send" type="submit">记住</button>
+          <input id="astMemIn" class="ast-in" type="text" autocomplete="off" placeholder="添加一条长期记忆（偏好、习惯、背景）…" data-i18n-placeholder="ast.mem.ph" />
+          <button class="ast-send" type="submit" data-i18n="ast.remember">记住</button>
         </form>
         <div class="ast-list-box" id="astMemList"></div>
       </section>

@@ -136,92 +136,10 @@ fn write_bridge_file(port: u16, token: &str) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     // 先收紧临时文件 ACL，再 rename 原子落盘（消除 rename 前后 ACL 宽松的时间窗）。
-    #[cfg(any(windows, unix))]
-    lock_down_file(&tmp);
+    crate::engine::secret::lock_down_file(&tmp);
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    #[cfg(any(windows, unix))]
-    lock_down_file(&path);
+    crate::engine::secret::lock_down_file(&path);
     Ok(())
-}
-
-#[cfg(unix)]
-fn lock_down_file(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(windows)]
-fn current_user_sid_string() -> Result<String, String> {
-    crate::engine::secret::current_user_sid_string()
-}
-
-#[cfg(windows)]
-fn lock_down_file(path: &std::path::Path) {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{BOOL, HLOCAL, LocalFree};
-    use windows::Win32::Security::ACL;
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
-    use windows::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR,
-    };
-
-    let sid = match current_user_sid_string() {
-        Ok(s) => s,
-        Err(e) => {
-            crate::log_line(&format!("[agent-bridge] 获取当前用户 SID 失败，bridge.json ACL 未收紧：{e}"));
-            return;
-        }
-    };
-    // D:P = 显式保护型 DACL（阻断继承）；每个 ACE 固定 5 个分号：
-    // (A;ace_flags;rights;object_guid;inherit_object_guid;account_sid)
-    // 仅允许当前用户 SID、SYSTEM（SY）与本地管理员组（BA）完全控制。
-    let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)");
-    unsafe {
-        let sddl_w: Vec<u16> = sddl.encode_utf16().chain([0u16]).collect();
-        let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-        if let Err(e) = ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(sddl_w.as_ptr()),
-            1,
-            &mut sd,
-            None,
-        ) {
-            crate::log_line(&format!("[agent-bridge] 解析 SDDL 失败：{e}"));
-            return;
-        }
-        let mut present = BOOL(0);
-        let mut defaulted = BOOL(0);
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        if let Err(e) = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) {
-            let _ = LocalFree(HLOCAL(sd.0));
-            crate::log_line(&format!("[agent-bridge] 提取 DACL 失败：{e}"));
-            return;
-        }
-        let path_w: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain([0u16])
-            .collect();
-        let r = SetNamedSecurityInfoW(
-            PCWSTR(path_w.as_ptr()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(dacl as *const ACL),
-            None,
-        );
-        let _ = LocalFree(HLOCAL(sd.0));
-        if r.0 != 0 {
-            crate::log_line(&format!(
-                "[agent-bridge] bridge.json ACL 收紧失败（Win32 错误 {}）",
-                r.0
-            ));
-        }
-    }
 }
 
 fn inline_approval_enabled() -> bool {

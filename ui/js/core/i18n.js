@@ -211,7 +211,17 @@
     "win.ob.city_step": "选一个城市", "win.ob.edge_step": "把岛停在哪条边？",
     "win.ob.edge_top": "顶部居中", "win.ob.default": "默认",
     "win.ob.edge_left": "左侧居中", "win.ob.edge_right": "右侧居中",
-    "win.ob.autostart": "开机自动启动 Atoll", "win.ob.done": "完成"
+    "win.ob.autostart": "开机自动启动 Atoll", "win.ob.done": "完成",
+    "set.ast.clear_key": "清除密钥",
+    "ast.title": "环礁助手", "ast.tab.chat": "对话", "ast.tab.todos": "待办", "ast.tab.memory": "记忆",
+    "ast.quick.brief": "今日简报", "ast.quick.clip": "总结剪贴板", "ast.quick.clear": "清空",
+    "ast.clip_chk": "剪贴板", "ast.send": "发送", "ast.add": "添加", "ast.remember": "记住",
+    "ast.speak": "朗读", "ast.done": "完成", "ast.open": "打开助手", "ast.ask_clip": "问剪贴板", "ast.voice_brief": "语音简报",
+    "ast.chat.ph": "说句话、记待办或设提醒（如 10分钟后提醒我喝水）…",
+    "ast.todo.ph": "添加待办（支持 18:30 开会 / 10分钟后喝水）…",
+    "ast.mem.ph": "添加一条长期记忆（偏好、习惯、背景）…",
+    "ast.chat.empty": "可直接说“10分钟后提醒我喝水”、“记住 …”或点上方快捷指令",
+    "ast.todos.empty": "今日暂无待办", "ast.mem.empty": "暂无长期记忆"
   };
 
 const EN = {
@@ -414,7 +424,17 @@ const EN = {
     "win.ob.city_step": "Pick a city", "win.ob.edge_step": "Which edge should the dock sit on?",
     "win.ob.edge_top": "Top center", "win.ob.default": "Default",
     "win.ob.edge_left": "Left center", "win.ob.edge_right": "Right center",
-    "win.ob.autostart": "Launch Atoll at sign-in", "win.ob.done": "Done"
+    "win.ob.autostart": "Launch Atoll at sign-in", "win.ob.done": "Done",
+    "set.ast.clear_key": "Clear key",
+    "ast.title": "Atoll Assistant", "ast.tab.chat": "Chat", "ast.tab.todos": "Todos", "ast.tab.memory": "Memory",
+    "ast.quick.brief": "Daily brief", "ast.quick.clip": "Summarize clipboard", "ast.quick.clear": "Clear",
+    "ast.clip_chk": "Clipboard", "ast.send": "Send", "ast.add": "Add", "ast.remember": "Save",
+    "ast.speak": "Read", "ast.done": "Done", "ast.open": "Open Assistant", "ast.ask_clip": "Ask clipboard", "ast.voice_brief": "Voice brief",
+    "ast.chat.ph": "Chat, add a todo, or set a reminder (e.g. drink water in 10 min)…",
+    "ast.todo.ph": "Add todo (supports 18:30 meeting / in 10 min)…",
+    "ast.mem.ph": "Add a long-term memory (preference, habit, context)…",
+    "ast.chat.empty": "Try “remind me to drink water in 10 min”, “remember …”, or use the quick actions above",
+    "ast.todos.empty": "No todos for today", "ast.mem.empty": "No long-term memories yet"
   };
 
 const DICT = { zh: ZH, en: EN };

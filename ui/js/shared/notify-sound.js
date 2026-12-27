@@ -158,7 +158,7 @@
 
   function play(kind, appName, customText) {
     const a = (I.cfg && I.cfg.get && I.cfg.get().agents) || {};
-    const mode = a.sound_mode || "tts";
+    const mode = a.sound_mode || "chime";
     if (mode === "chime") {
       playChime(kind);
       return Promise.resolve(true);
@@ -169,6 +169,20 @@
     return speakOnline(text, voice, rate, kind);
   }
 
+  /** 用户主动点击「朗读 / 语音简报」：仅在已开启在线语音时走 Edge TTS，默认 chime 模式下走本机离线朗读 */
+  function speakText(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return Promise.resolve(false);
+    const a = (I.cfg && I.cfg.get && I.cfg.get().agents) || {};
+    const voice = a.tts_voice || "zh-CN-XiaoxiaoNeural";
+    const rate = Number(a.tts_rate) || 0;
+    if (a.sound_mode === "tts") {
+      return speakOnline(clean, voice, rate, "done");
+    }
+    speakLocalFallback(clean, rate, "done");
+    return Promise.resolve(true);
+  }
+
   function preview(voice, rate) {
     const v = voice || "zh-CN-XiaoxiaoNeural";
     const text = String(v).startsWith("en-")
@@ -177,5 +191,5 @@
     return speakOnline(text, v, Number(rate) || 0, "done");
   }
 
-  I.notifySound = { VOICES, play, preview, playChime };
+  I.notifySound = { VOICES, play, speakText, preview, playChime };
 })(window.Atoll);

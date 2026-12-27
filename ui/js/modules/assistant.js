@@ -4,7 +4,6 @@
   const seenUntil = new Map();
   const queue = [];
   const IDLE_ACTS = ["act-peek-l", "act-peek-r", "act-tilt", "act-scan"];
-  const BOOT_AT = Date.now();
   const SHOW_MS = 7500;
   const GAP_MS = 380;
 
@@ -106,9 +105,9 @@
       }
     }
 
-    // 4. AI 额度偏低告警
+    // 4. AI 额度偏低告警（仅在用户开启低额度预警时触发，对齐后端默认 false）
     const qCfg = cfg.quota || {};
-    if (qCfg.alert_enabled !== false) {
+    if (qCfg.alert_enabled === true) {
       const lim = Number.isFinite(Number(qCfg.alert_percent)) ? Number(qCfg.alert_percent) : 20;
       const qRows = (I.store && I.store.get && I.store.get("quota").data && I.store.get("quota").data.rows) || [];
       for (const r of qRows) {
@@ -128,21 +127,7 @@
       }
     }
 
-    // 5. Agent 正在忙碌工作（每个任务提示一次，播完切下一条）
-    for (const r of agRows) {
-      if (r && (r.state === "run" || r.state === "thinking")) {
-        const act = r.activity || r.detail || "正在工作";
-        out.push({
-          key: `ag-run:${r.app}:${act}`,
-          text: `${r.app} ${act}`,
-          tone: "busy",
-          mood: "think",
-          cooldown: 10 * 60000,
-        });
-      }
-    }
-
-    // 6. 即将到期的待办（30 分钟内）
+    // 5. 即将到期的待办（30 分钟内）
     const todos = Array.isArray(d.todos) ? d.todos : [];
     for (const t of todos) {
       if (!t || t.done || !t.due_at) continue;
@@ -158,54 +143,8 @@
       }
     }
 
-    // 7. 恶劣天气出行关怀（3 小时冷却）
-    if (wx && wx.temp_c != null) {
-      let msg = "";
-      const t = Math.round(Number(wx.temp_c));
-      const aqi = wx.aqi && Number(wx.aqi.aqi);
-      if (wx.rain && wx.rain.start_h != null && wx.rain.start_h <= 2) {
-        msg = wx.rain.start_h === 0 ? "外面正在下雨，出门记得带伞" : `${wx.rain.start_h}小时后有雨，记得带伞`;
-      } else if (t <= 0) {
-        msg = `室外 ${t}°，外出注意添衣保暖`;
-      } else if (t >= 34) {
-        msg = `室外 ${t}°，高温注意防暑`;
-      } else if (Number.isFinite(aqi) && aqi >= 150) {
-        msg = `当前空气质量 ${aqi}，外出注意防护`;
-      }
-      if (msg) {
-        out.push({
-          key: "auto-wx-care",
-          text: msg,
-          tone: "idle",
-          mood: "happy",
-          cooldown: 3 * 3600000,
-        });
-      }
-    }
-
-    // 8. 久坐休息提醒（连续使用满 50 分钟，60 分钟冷却）
-    if (now - BOOT_AT >= 50 * 60000 && !isNightOrPaused()) {
-      out.push({
-        key: "auto-break",
-        text: "专注快一小时了，起身喝口水活动下吧",
-        tone: "idle",
-        mood: "happy",
-        cooldown: 60 * 60000,
-      });
-    }
-
-    // 9. 深夜关怀（23:00–02:00，90 分钟冷却）
-    const h = new Date(now).getHours();
-    if (h >= 23 || h < 2) {
-      out.push({
-        key: "auto-night",
-        text: "夜深了，记得早点休息",
-        tone: "idle",
-        mood: "sleep",
-        cooldown: 90 * 60000,
-      });
-    }
-
+    // 默认克制原则：仅保留高价值提醒（到期提醒、Agent 待审批、天气预警/30分钟短临、低额度告警、即将到期待办）；
+    // 不默认主动弹出常规忙碌播报、久坐或深夜关怀，避免打扰。
     return out.filter((item) => canEnqueue(item.key, now));
   }
 
@@ -321,19 +260,53 @@
     }, ms || 1800);
   }
 
-  /** 自主生命节律：精灵微动作 + 检查新提醒入队（播完自动静默） */
+  /** 自主生命节律：精灵微动作 + 检查新提醒入队（模块禁用时立刻停表归零开销） */
+  function stopLifeLoop() {
+    if (lifeTimer) {
+      clearInterval(lifeTimer);
+      lifeTimer = null;
+    }
+    if (showTimer) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    if (gapTimer) {
+      clearTimeout(gapTimer);
+      gapTimer = null;
+    }
+    currentItem = null;
+    syncCloudDom(null);
+  }
+
   function startLifeLoop() {
     if (!storeSubscribed && I.store && I.store.subscribe) {
       storeSubscribed = true;
       I.store.subscribe((id) => {
+        const enabled = !I.store || !I.store.isEnabled || I.store.isEnabled("assistant");
+        if (!enabled) {
+          stopLifeLoop();
+          return;
+        }
         if (id === "agents" || id === "weather" || id === "quota" || id === "assistant") {
+          const astSnap = I.store.get ? I.store.get("assistant") : null;
+          if (id === "assistant" && astSnap && astSnap.data) speakReminders(astSnap.data);
           refreshLiveState();
         }
       });
     }
+    const enabled = !I.store || !I.store.isEnabled || I.store.isEnabled("assistant");
+    if (!enabled) {
+      stopLifeLoop();
+      return;
+    }
     if (lifeTimer || typeof document === "undefined") return;
     lifeTimer = setInterval(() => {
       if (document.hidden) return;
+      const stillOn = !I.store || !I.store.isEnabled || I.store.isEnabled("assistant");
+      if (!stillOn) {
+        stopLifeLoop();
+        return;
+      }
       idleTick++;
       refreshLiveState();
       if (moodOverride) return;
@@ -398,42 +371,42 @@
     order: 15,
 
     render: ({ data }) => {
-      speakReminders(data);
-      startLifeLoop();
       const d = data || {};
       const todos = d.todos || [];
       const mood = currentMood();
       const cfg = (I.cfg && I.cfg.get && I.cfg.get()) || {};
       const hot = (cfg.hotkeys && cfg.hotkeys.assistant) || "Ctrl+Alt+A";
+      const tr = (k, fb) => (I.t && I.t(k) !== k ? I.t(k) : fb);
 
       const rows = todos.length
         ? todos
             .map(
               (t) => `<div class="ast-row">
-                <button class="ast-chk" data-ast-toggle="${I.esc(String(t.id))}" title="完成">○</button>
+                <button class="ast-chk" data-ast-toggle="${I.esc(String(t.id))}" title="${I.esc(tr("ast.done", "完成"))}">○</button>
                 <span class="ast-ttl">${I.esc(t.title || "")}</span>
                 ${t.due_label ? `<span class="ast-due">${I.esc(t.due_label)}</span>` : ""}
               </div>`
             )
             .join("")
-        : `<div class="ast-empty">今日暂无待办</div>`;
+        : `<div class="ast-empty">${I.esc(tr("ast.todos.empty", "今日暂无待办"))}</div>`;
 
       return `<div class="ast-hero-bar">
           ${liveAtollHtml("hero", mood)}
           <div class="ast-hero-meta">
-            <b>环礁助手</b>
+            <b>${I.esc(tr("ast.title", "环礁助手"))}</b>
             <span>${I.esc(heroSummary(d))}</span>
           </div>
         </div>
         <div class="sch-acts">
-          <button class="chip on" data-open-assistant>打开助手 ${hot ? `<b>${I.esc(hot)}</b>` : ""}</button>
-          <button class="chip" data-assistant-clip>问剪贴板</button>
-          <button class="chip" data-assistant-brief>语音简报</button>
+          <button class="chip on" data-open-assistant>${I.esc(tr("ast.open", "打开助手"))} ${hot ? `<b>${I.esc(hot)}</b>` : ""}</button>
+          <button class="chip" data-assistant-clip>${I.esc(tr("ast.ask_clip", "问剪贴板"))}</button>
+          <button class="chip" data-assistant-brief>${I.esc(tr("ast.voice_brief", "语音简报"))}</button>
         </div>
         <div class="ast-list">${rows}</div>`;
     },
 
-    onMount: (root, { data }) => {
+    onMount: (root) => {
+      startLifeLoop();
       const openBtn = root.querySelector("[data-open-assistant]");
       if (openBtn) {
         openBtn.addEventListener("click", () => {
@@ -449,9 +422,12 @@
       const briefBtn = root.querySelector("[data-assistant-brief]");
       if (briefBtn) {
         briefBtn.addEventListener("click", () => {
+          const latest = (I.store && I.store.get && I.store.get("assistant").data) || {};
           flashMood("speak", 4000);
-          if (I.notifySound && I.notifySound.play) {
-            void I.notifySound.play("done", "", briefText(data));
+          if (I.notifySound && I.notifySound.speakText) {
+            void I.notifySound.speakText(briefText(latest));
+          } else if (I.notifySound && I.notifySound.play) {
+            void I.notifySound.play("done", "", briefText(latest));
           }
         });
       }
@@ -465,10 +441,8 @@
       });
     },
 
-    barItem: ({ data }) => {
-      speakReminders(data);
+    barItem: () => {
       startLifeLoop();
-      refreshLiveState(data);
       return liveAtollHtml("mini", currentMood());
     },
   });

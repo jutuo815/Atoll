@@ -69,12 +69,16 @@ pub async fn update_check(
     state: State<'_, AtollState>,
     url: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let (enabled, cfg_url) = {
+        let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        (cfg.updates.enabled, cfg.updates.manifest_url.clone())
+    };
+    if !enabled {
+        return Err("应用内热更新未启用，请前往 GitHub Releases 手动下载同格式安装包覆盖安装".into());
+    }
     let manifest = match url {
         Some(u) if !u.trim().is_empty() => u,
-        _ => {
-            let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
-            cfg.updates.manifest_url.clone()
-        }
+        _ => cfg_url,
     };
     require_https_url(&manifest)?;
     // 同步 ureq 请求最长可达 8s，必须离开 Tauri 主线程执行，否则卡死整个岛
@@ -92,12 +96,16 @@ pub async fn update_apply(
     state: State<'_, AtollState>,
     url: Option<String>,
 ) -> Result<String, String> {
+    let (enabled, cfg_url) = {
+        let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
+        (cfg.updates.enabled, cfg.updates.manifest_url.clone())
+    };
+    if !enabled {
+        return Err("应用内热更新未启用，请前往 GitHub Releases 手动下载同格式安装包覆盖安装".into());
+    }
     let manifest = match url {
         Some(u) if !u.trim().is_empty() => u,
-        _ => {
-            let cfg = state.cfg.lock().map_err(|_| "配置锁坏了".to_string())?;
-            cfg.updates.manifest_url.clone()
-        }
+        _ => cfg_url,
     };
     require_https_url(&manifest)?;
     let msg = tauri::async_runtime::spawn_blocking(move || {

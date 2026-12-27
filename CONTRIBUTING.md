@@ -16,7 +16,7 @@
 
 ## 写代码
 
-前置：Rust stable、Node 18+（仅测试用）、WebView2 Runtime。
+前置：Rust stable、Node 22+（仅测试与静态检查用）、WebView2 Runtime。Windows 从源码编译需安装 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载（提供 `cl.exe` 供 `ring` / `libsqlite3-sys` 编译）。
 
 ```powershell
 cd src-tauri

@@ -154,9 +154,9 @@ pub fn open(stored: &str) -> Result<String, String> {
     }
 }
 
-/// 收紧凭据文件 ACL：仅当前用户（及 Windows 上的 SYSTEM / Administrators）可读写。
+/// 收紧凭据文件或目录 ACL：仅当前用户（及 Windows 上的 SYSTEM / Administrators）可读写。
 /// 失败只记日志，不影响主流程（调用方仍已原子写盘）。
-pub(crate) fn lock_down_file(path: &std::path::Path) {
+pub(crate) fn lock_down_path(path: &std::path::Path) {
     #[cfg(windows)]
     {
         windows_lock_down_file(path);
@@ -164,12 +164,18 @@ pub(crate) fn lock_down_file(path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
     }
     #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
     }
+}
+
+/// 收紧凭据文件 ACL 的便捷别名。
+pub(crate) fn lock_down_file(path: &std::path::Path) {
+    lock_down_path(path);
 }
 
 #[cfg(windows)]

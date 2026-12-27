@@ -280,17 +280,20 @@ fn create_private_file(path: &Path) -> Result<File, std::io::Error> {
     }
 }
 
-/// 写前备份：把原文件原始字节复制到 `<file>.atoll.bak`（Unix 0600）。
+/// 写前备份：把原文件原始字节复制到 `<file>.atoll.bak`（Windows 收紧 DACL / Unix 0600）。
 fn write_backup(path: &Path, original: &[u8]) -> Result<(), String> {
     let bak = sibling(path, ".atoll.bak");
     let mut f = create_private_file(&bak).map_err(|e| format!("创建备份失败：{e}"))?;
-    f.write_all(original).map_err(|e| format!("写备份失败：{e}"))
+    f.write_all(original).map_err(|e| format!("写备份失败：{e}"))?;
+    crate::engine::secret::lock_down_file(&bak);
+    Ok(())
 }
 
-/// 原子写：临时文件（Unix 0600）→ sync_all → rename 覆盖原文件；unix 下再尽力 fsync 父目录。
+/// 原子写：临时文件（Windows 收紧 DACL / Unix 0600）→ sync_all → rename 覆盖原文件；unix 下再尽力 fsync 父目录。
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = sibling(path, ".atoll-tmp");
     let mut f = create_private_file(&tmp).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    crate::engine::secret::lock_down_file(&tmp);
     if let Err(e) = f.write_all(bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("写临时文件失败：{e}"));
@@ -303,10 +306,9 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(format!("覆盖原文件失败：{e}"));
     }
+    crate::engine::secret::lock_down_file(path);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         if let Some(dir) = path.parent() {
             if let Ok(df) = File::open(dir) {
                 let _ = df.sync_all();

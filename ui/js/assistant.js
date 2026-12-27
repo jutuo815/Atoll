@@ -41,18 +41,22 @@
     if (name === "memory") $("astMemIn").focus();
   }
 
+  function tr(k, fb) {
+    return I.t && I.t(k) !== k ? I.t(k) : fb;
+  }
+
   function renderMessages() {
     const box = $("astMsgs");
     const list = state.messages || [];
     if (!list.length) {
-      box.innerHTML = `<div class="ast-empty">可直接说“10分钟后提醒我喝水”、“记住 …”或点上方快捷指令</div>`;
+      box.innerHTML = `<div class="ast-empty">${esc(tr("ast.chat.empty", "可直接说“10分钟后提醒我喝水”、“记住 …”或点上方快捷指令"))}</div>`;
       return;
     }
     box.innerHTML = list
       .map((m, idx) => {
         const isAst = m.role === "assistant";
         const foot = isAst
-          ? `<div class="ast-msg-foot"><button class="ast-speak" data-speak="${idx}">朗读</button></div>`
+          ? `<div class="ast-msg-foot"><button class="ast-speak" data-speak="${idx}">${esc(tr("ast.speak", "朗读"))}</button></div>`
           : "";
         return `<div class="ast-msg ${isAst ? "assistant" : "user"}">${esc(m.content || "")}${foot}</div>`;
       })
@@ -64,7 +68,7 @@
     const box = $("astTodoList");
     const list = state.todos || [];
     if (!list.length) {
-      box.innerHTML = `<div class="ast-empty">暂无待办</div>`;
+      box.innerHTML = `<div class="ast-empty">${esc(tr("ast.todos.empty", "今日暂无待办"))}</div>`;
       return;
     }
     box.innerHTML = list
@@ -83,7 +87,7 @@
     const box = $("astMemList");
     const list = state.memories || [];
     if (!list.length) {
-      box.innerHTML = `<div class="ast-empty">暂无长期记忆</div>`;
+      box.innerHTML = `<div class="ast-empty">${esc(tr("ast.mem.empty", "暂无长期记忆"))}</div>`;
       return;
     }
     box.innerHTML = list
@@ -204,9 +208,10 @@
     const btn = e.target.closest("[data-speak]");
     if (!btn) return;
     const m = (state.messages || [])[Number(btn.dataset.speak)];
-    if (m && m.content && I.notifySound && I.notifySound.play) {
+    if (m && m.content && I.notifySound) {
       setMood("speak", 4000);
-      void I.notifySound.play("done", "", m.content);
+      if (I.notifySound.speakText) void I.notifySound.speakText(m.content);
+      else if (I.notifySound.play) void I.notifySound.play("done", "", m.content);
     }
   });
 
