@@ -311,3 +311,45 @@ test("同页重渲染保持右侧内容区滚动位置，切页才回顶", () =>
   B.api.renderPage();
   assert.equal(B.refs.root.scrollTop, 0, "切换到其它设置页时回到顶部");
 });
+
+test("热键页：注册失败或冲突时可见渲染红字与顶部告警", () => {
+  const I = setup();
+  const B = I.__prefs;
+  B.state.hotkeys = {
+    items: [
+      { id: "clip", configured: "Ctrl+Alt+S", key: "", ok: false, error: "已被占用" },
+      { id: "search", configured: "Ctrl+Alt+F", key: "Ctrl+Alt+F", ok: true },
+    ],
+  };
+  const html = B.f.renderers.pageHotkeys();
+  assert.ok(html.includes('class="hk-alert"'), "渲染顶部红字冲突告警");
+  assert.ok(html.includes("已被占用"), "显示具体冲突原因");
+  assert.ok(html.includes('class="hk-status err"'), "冲突行显示红字状态");
+  assert.ok(html.includes('class="hk-key err"'), "冲突快捷键框高亮");
+});
+
+test("热键页：两个动作绑定同一快捷键时前端标红并指出冲突对象", () => {
+  const I = setup();
+  const B = I.__prefs;
+  B.state.hotkeyDraft = { clip: "Ctrl+Alt+K", search: "ctrl+alt+k" };
+  const html = B.f.renderers.pageHotkeys();
+  assert.ok(html.includes('class="hk-alert"'), "重复快捷键触发顶部告警");
+  assert.ok(html.includes("冲突"), "行内提示与哪项冲突");
+});
+
+test("Agents 页：未检测到本机安装的条目显示标签并降权显示", () => {
+  const I = setup();
+  const B = I.__prefs;
+  B.state.agentAdapters.registry = [
+    {
+      spec: { id: "ghost", app: "GhostAgent", brand_color: "#ffffff" },
+      file_path: "C:/agents/ghost.json",
+      present: false,
+      online: false,
+    },
+  ];
+  const html = B.f.renderers.pageAgents();
+  assert.ok(html.includes("ag-row-miss"), "未检测到条目带 ag-row-miss 样式");
+  assert.ok(html.includes("本机未检测到"), "显示未检测到标签");
+  assert.ok(html.includes("color:#1f2937"), "浅色品牌底色使用深色文字保证对比度");
+});

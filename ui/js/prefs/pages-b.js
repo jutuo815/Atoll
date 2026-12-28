@@ -114,17 +114,31 @@
   }
 
   /* ── 徽章预览 / 诊断卡片渲染 ──────────────────────────────────── */
+  const brandTextOn = (hex) => {
+    if (typeof I.agentBrandTextOn === "function") return I.agentBrandTextOn(hex);
+    const n = parseInt(hex.slice(1), 16);
+    return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.6 ? "#1f2937" : "#ffffff";
+  };
   function badgePreview(sp, resolvedIcon, resolvedBrand) {
     sp = sp || {};
     const rawBrand = String(resolvedBrand || sp.brand_color || "").trim();
     const brand = /^#[0-9a-fA-F]{6}$/.test(rawBrand) ? rawBrand : "";
     const dataUrl = resolvedIcon || (sp.icon && sp.icon.data_url) || "";
     const letter = esc(sp.letter || (sp.app || "?").slice(0, 1).toUpperCase());
-    const style = brand ? ` style="background:${brand}"` : "";
+    const style = brand ? ` style="background:${brand};color:${brandTextOn(brand)}"` : "";
     const inner = dataUrl
       ? `<img class="agp-img" src="${I.attrUrl(dataUrl)}" alt="" draggable="false">`
       : `<span class="agp-ch"${style}>${letter}</span>`;
     return `<span class="agp-badge">${inner}</span>`;
+  }
+  function rowBadge(r) {
+    const sp = r.spec || { app: r.app };
+    if (typeof I.agentBadge !== "function") return badgePreview(sp, r.icon, r.brand_color);
+    return I.agentBadge({
+      app: r.app, letter: r.letter || sp.letter || "", icon: r.icon || (sp.icon && sp.icon.data_url) || "",
+      brand_color: r.brand_color || sp.brand_color || "", state: r.state || "idle",
+      needs_action: !!r.needs_action, online: r.present !== false, running: r.online === true, icon_rev: r.icon_rev || "",
+    });
   }
 
   const ICON_SRC_LABEL = {
@@ -203,18 +217,10 @@
       const key = f.agentKey(sp.id || sp.app);
       const meta = byApp.get(f.agentKey(sp.app)) || {};
       byKey.set(key, {
-        key,
-        id: sp.id || meta.id || "",
-        app: sp.app,
-        spec: sp,
-        file: e.file_path || "",
-        icon: e.icon || "",
-        icon_source: e.icon_source || "",
-        brand_color: e.brand_color || sp.brand_color || "",
-        mode_label: meta.mode_label || "",
-        kind: meta.kind || "adapter",
-        note: sp.notes || meta.note || "",
-        hook: false,
+        key, id: sp.id || meta.id || "", app: sp.app, letter: sp.letter || "", spec: sp,
+        file: e.file_path || "", icon: e.icon || "", icon_source: e.icon_source || "", icon_rev: e.icon_rev || "",
+        brand_color: e.brand_color || sp.brand_color || "", present: e.present !== false, online: !!e.online,
+        mode_label: meta.mode_label || "", kind: meta.kind || "adapter", note: sp.notes || meta.note || "", hook: false,
       });
     });
     (S.agentHooks.added || []).forEach((it) => {
@@ -222,18 +228,10 @@
       const exists = [...byKey.values()].some((r) => f.agentKey(r.app) === appKey);
       if (!exists) {
         byKey.set(appKey, {
-          key: appKey,
-          app: it.app,
-          spec: it.spec || null,
-          file: "",
-          icon: "",
-          icon_source: "",
-          brand_color: "",
-          hook: true,
-          id: it.id,
-          kind: it.kind,
-          mode_label: it.mode_label,
-          note: it.note,
+          key: appKey, app: it.app, letter: (it.spec && it.spec.letter) || "", spec: it.spec || null,
+          file: "", icon: "", icon_source: "", icon_rev: "", brand_color: "",
+          present: it.installed !== false, online: false, hook: true,
+          id: it.id, kind: it.kind, mode_label: it.mode_label, note: it.note,
         });
       }
     });
@@ -384,11 +382,15 @@
                     ? renderDiagBody(r, S.agentAdapters.diagCache[r.key])
                     : `<div class="set-hint">正在探测…</div>`
                 }</div>`;
+            const missTag =
+              r.present === false
+                ? `<span class="ag-mode-tag ag-tag-miss">${esc(isEn() ? "Not detected" : "本机未检测到")}</span>`
+                : "";
             return `<div class="ag-card">
-              <div class="set-row ag-row">
-                <span class="ag-row-badge">${badgePreview(r.spec || { app: r.app }, r.icon, r.brand_color)}</span>
+              <div class="set-row ag-row${r.present === false ? " ag-row-miss" : ""}">
+                <span class="ag-row-badge">${rowBadge(r)}</span>
                 <div class="set-l">
-                  <b>${esc(r.app)}</b>
+                  <b>${esc(r.app)}</b>${missTag}
                 </div>
                 <div class="ag-row-actions">${actions}</div>
               </div>

@@ -215,6 +215,7 @@
   I.agentBadgeClass = agentBadgeClass;
   I.agentBadgeAttrs = badgeAttrs;
   I.agentLetter = letterOf;
+  I.agentBrandTextOn = brandTextOn;
   I.agentCoreInner = coreInner;
   I.agentSvg = agentSvg;
   I.agentRingSrc = agentRingSrc;

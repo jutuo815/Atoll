@@ -44,11 +44,26 @@
 
   async function playDataUrl(dataUrl) {
     stopCurrent();
+    // 优先使用 <audio> 播放：在未点击过的 WebView2 窗口中，AudioContext.resume() 可能永久挂起
+    if (typeof Audio !== "undefined") {
+      try {
+        const a = new Audio(String(dataUrl));
+        currentAudio = a;
+        a.onended = () => { if (currentAudio === a) currentAudio = null; };
+        await a.play();
+        return true;
+      } catch (_) {}
+    }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (AC) {
       try {
         if (!audioCtx) audioCtx = new AC();
-        if (audioCtx.state === "suspended") await audioCtx.resume();
+        if (audioCtx.state === "suspended") {
+          await Promise.race([
+            audioCtx.resume(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("audioCtx suspended")), 300)),
+          ]);
+        }
         const buf = await audioCtx.decodeAudioData(decodeBase64ToArrayBuffer(dataUrl));
         const src = audioCtx.createBufferSource();
         src.buffer = buf;
@@ -58,12 +73,6 @@
         src.start(0);
         return true;
       } catch (_) {}
-    }
-    if (typeof Audio !== "undefined") {
-      const a = new Audio(String(dataUrl));
-      currentAudio = a;
-      await a.play();
-      return true;
     }
     return false;
   }

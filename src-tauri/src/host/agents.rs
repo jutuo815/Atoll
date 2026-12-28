@@ -292,10 +292,26 @@ fn resolve_spec(app: &str) -> Result<AgentAdapterSpec, String> {
 }
 
 /// 用规格拼图标引擎请求（契约 §2.4 `IconRequest`）。
+/// 与 `modules/agents/mod.rs` 保持一致：桌面型只认主进程名抽图，避免 helper 子进程图标覆盖主图标。
 fn icon_request(spec: &AgentAdapterSpec, pid: Option<u32>) -> crate::engine::icon::IconRequest {
+    let keys = spec.process_keys();
+    let process_keys = if spec.desktop {
+        let m = spec
+            .process
+            .trim()
+            .trim_end_matches(".exe")
+            .to_ascii_lowercase();
+        if m.is_empty() {
+            keys
+        } else {
+            vec![m]
+        }
+    } else {
+        keys
+    };
     crate::engine::icon::IconRequest {
         app: spec.app.clone(),
-        process_keys: spec.process_keys(),
+        process_keys,
         desktop: spec.desktop,
         exe: spec.icon.as_ref().and_then(|i| i.exe.clone()),
         package_family: spec.package_family.clone(),
@@ -316,15 +332,40 @@ fn icon_info(spec: &AgentAdapterSpec) -> Value {
 
 /// 注册表全量列表（agents/*.json，热加载；内置模板不落盘）。
 ///
-/// 在 `RegistryEntry` 之上顺带下发**已解析的图标**与来源：设置页徽章预览要真实图标，
-/// 只给规格的话前端只能退回字母、来源标签也只能靠猜（设置页 F 组的明确诉求）。
+/// 在 `RegistryEntry` 之上顺带下发**已解析的图标**与来源、以及本机存在状态 `present` / `online`：
+/// 设置页徽章预览与长条使用同一份抽图逻辑与缓存，并可明确标注“本机未检测到”的条目。
 #[tauri::command]
 pub fn agent_registry_list() -> Vec<Value> {
+    let hooks = crate::modules::agent_install::hooks_status();
+    let running: std::collections::HashSet<String> = agent_adapters::list_running_apps()
+        .into_iter()
+        .map(|r| r.process.trim().trim_end_matches(".exe").to_ascii_lowercase())
+        .collect();
     agent_registry::list()
         .into_iter()
         .map(|e| {
             let req = icon_request(&e.spec, None);
-            let hit = crate::engine::icon::resolve_cached(&req);
+            let hit = crate::engine::icon::resolve_cached(&req)
+                .or_else(|| crate::engine::icon::resolve(&req));
+            let keys = e.spec.process_keys();
+            let online = keys.iter().any(|k| running.contains(k));
+            let hook_installed = hooks.items.iter().any(|h| {
+                h.installed
+                    && (h.id.eq_ignore_ascii_case(&e.spec.id)
+                        || h.app.eq_ignore_ascii_case(&e.spec.app))
+            });
+            let exe_exists = e
+                .spec
+                .icon
+                .as_ref()
+                .and_then(|i| i.exe.as_deref())
+                .map(|p| std::path::Path::new(&agent_adapters::expand_env_path(p)).is_file())
+                .unwrap_or(false);
+            let icon_present = hit
+                .as_ref()
+                .map(|r| r.source != "custom")
+                .unwrap_or(false);
+            let present = online || hook_installed || exe_exists || icon_present;
             json!({
                 "spec": e.spec,
                 "file_path": e.file_path,
@@ -336,6 +377,8 @@ pub fn agent_registry_list() -> Vec<Value> {
                     &e.spec.app,
                     e.spec.brand_color.as_deref(),
                 ),
+                "present": present,
+                "online": online,
             })
         })
         .collect()

@@ -21,21 +21,78 @@
   function pageHotkeys() {
     const hk = f.hotkeysCfg();
     const hkItems = (S.hotkeys && S.hotkeys.items) || [];
-    const badge = (id) => {
-      const h = hkItems.find((x) => x.id === id);
-      if (!h) return "";
-      // 空串 = 未绑定（新动作默认如此），不是注册失败，别标红
-      if (!h.configured && !h.key) return `<span class="dim">${esc(isEn() ? "Unbound" : "未绑定")}</span>`;
-      if (!h.ok) return `<span class="dim" style="color:var(--st-err)">${esc(h.error || "未注册")}</span>`;
-      if (h.fallback_from) return `<span class="dim" style="color:var(--st-warn)">${esc(h.fallback_from)} → ${esc(h.key)}</span>`;
-      return `<span class="dim" style="color:var(--st-run)">✓</span>`;
-    };
-    const rows = HK_ACTIONS.map((action) => {
+    const normKey = (s) =>
+      String(s || "")
+        .trim()
+        .toLowerCase()
+        .split("+")
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .sort()
+        .join("+");
+    const effective = {};
+    const byNorm = {};
+    for (const action of HK_ACTIONS) {
       const val = hk[action] || legacyHotkey(action) || "";
-      const recording = S.recording === action;
       const draft = S.hotkeyDraft[action] != null ? S.hotkeyDraft[action] : val;
+      effective[action] = String(draft || "").trim();
+      const nk = normKey(effective[action]);
+      if (nk) {
+        if (!byNorm[nk]) byNorm[nk] = [];
+        byNorm[nk].push(action);
+      }
+    }
+    const dupMap = {};
+    Object.values(byNorm).forEach((list) => {
+      if (list.length > 1) {
+        list.forEach((a) => {
+          dupMap[a] = list.filter((x) => x !== a);
+        });
+      }
+    });
+
+    const conflicts = [];
+    const statusOf = (action) => {
+      const draft = effective[action];
+      const others = dupMap[action];
+      if (others && others.length) {
+        const names = others.map((x) => t("set.hk.action." + x)).join(isEn() ? ", " : "、");
+        const msg = isEn() ? `Conflicts with ${names}` : `与「${names}」冲突`;
+        conflicts.push(`${t("set.hk.action." + action)}（${draft}）：${msg}`);
+        return { text: msg, cls: "err" };
+      }
+      const h = hkItems.find((x) => x.id === action);
+      if (!h) {
+        if (!draft) return { text: isEn() ? "Unbound" : "未绑定", cls: "" };
+        return { text: "", cls: "" };
+      }
+      // 空串 = 未绑定（新动作默认如此），不是注册失败，别标红
+      if (!h.configured && !h.key) {
+        if (!draft) return { text: isEn() ? "Unbound" : "未绑定", cls: "" };
+        return { text: "", cls: "" };
+      }
+      if (!h.ok) {
+        const msg = h.error || (isEn() ? "Not registered" : "已被占用 / 未注册");
+        conflicts.push(`${t("set.hk.action." + action)}（${h.configured || draft}）：${msg}`);
+        return { text: msg, cls: "err" };
+      }
+      if (h.fallback_from) {
+        return { text: `${h.fallback_from} → ${h.key}`, cls: "warn" };
+      }
+      return { text: "✓", cls: "ok" };
+    };
+
+    const rows = HK_ACTIONS.map((action) => {
+      const draft = effective[action];
+      const recording = S.recording === action;
+      const st = statusOf(action);
+      const statusHtml = st.text
+        ? `<span class="hk-status${st.cls ? " " + st.cls : ""}">${esc(st.text)}</span>`
+        : "";
+      const keyCls = ["hk-key", recording ? "recording" : "", st.cls === "err" ? "err" : ""].filter(Boolean).join(" ");
       const control = `<span class="set-val hk-row">
-        <code class="hk-key ${recording ? "recording" : ""}">${draft ? esc(draft) : esc(t("set.hk.empty"))}</code>
+        ${statusHtml}
+        <code class="${keyCls}">${draft ? esc(draft) : esc(t("set.hk.empty"))}</code>
         <button class="chip mini ${recording ? "on" : ""}" data-act="hk-record" data-id="${action}">${
           recording ? esc(t("set.hk.recording")) : esc(t("set.hk.record"))
         }</button>
@@ -43,11 +100,17 @@
       </span>`;
       return row(
         t("set.hk.action." + action),
-        badge(action),
+        st.text,
         control,
-        { k: "hotkeys." + action, kw: "hotkey 热键 快捷键 shortcut " + action }
+        { k: "hotkeys." + action, kw: "hotkey 热键 快捷键 shortcut 冲突 conflict " + action }
       );
     }).join("");
+
+    const alertHtml = conflicts.length
+      ? `<div class="hk-alert" role="alert">${esc(
+          (isEn() ? "Hotkey conflict: " : "检测到快捷键冲突：") + conflicts.join(isEn() ? "; " : "；")
+        )}</div>`
+      : "";
 
     const manual = HK_ACTIONS.map((action) => {
       const val = hk[action] || legacyHotkey(action) || "";
@@ -60,6 +123,7 @@
     return `<div class="pw-page">
       <div class="pw-title">${esc(t("g.hotkeys"))}</div>
       <div class="set-card">
+        ${alertHtml}
         ${rows}
         <div class="set-form" style="justify-content:flex-end">
           <button class="chip on" data-act="hotkeys-apply">${esc(t("btn.apply_hk"))}</button>

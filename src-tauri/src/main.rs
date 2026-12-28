@@ -253,6 +253,10 @@ fn main() {
             modules::agents::set_on_active_change(Arc::new(move || {
                 reg_for_quota.refresh(host::MODULE_QUOTA);
             }));
+            let app_for_notify = app.handle().clone();
+            modules::agent_store::set_on_notify(Arc::new(move |ev| {
+                let _ = app_for_notify.emit("atoll://agent-notify", ev);
+            }));
             registry.start_configured(&cfg_snapshot.modules);
 
             app.manage(AtollState { registry, store, cfg: cfg.clone() });

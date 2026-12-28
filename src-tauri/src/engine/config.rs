@@ -308,7 +308,7 @@ impl Default for AgentsCfg {
             order: Vec::new(),
             inline_approval: false,
             sound_notify: false,
-            sound_min_secs: 30,
+            sound_min_secs: 5,
             bridge_port: 17850,
             quota_show_all: true,
             notify_events: vec!["done".into(), "wait".into(), "error".into()],

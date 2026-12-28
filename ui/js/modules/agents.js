@@ -30,11 +30,18 @@
   } = I.agentDom;
   let histOpen = false;
   const prevStateByApp = new Map();
+  // 同一 (app, kind) 3 秒内去重，避免后端 atoll://agent-notify 与前端 checkTransitions 双播
+  const recentAlertAt = new Map();
   // 面板内「诊断」展开态按 App 记忆：增量刷新不重建节点，只切 class
   const diagOpenByApp = new Set();
 
   /** 播放提醒：默认走微软在线语音播报（可在设置里切换音色 / 语速 / 柔和提示音） */
   function playAlert(kind, appName) {
+    const key = `${appName || ""}|${kind || ""}`;
+    const now = Date.now();
+    const last = recentAlertAt.get(key) || 0;
+    if (now - last < 3000) return;
+    recentAlertAt.set(key, now);
     if (I.notifySound && I.notifySound.play) {
       void I.notifySound.play(kind, appName);
     }
@@ -68,7 +75,30 @@
     return "";
   }
 
-  /** 检测状态跃迁并触发提示音（暂停 / 全屏 / 静默时段 / 未勾选事件均不提示；sound_min_secs 维持现状） */
+  /** 后端会话级通知事件：多会话并发不互相掩盖，审批 / 完成 / 出错精准播报 */
+  function handleBackendNotify(ev) {
+    if (!ev || !ev.kind) return;
+    const a = acfg();
+    const ui = (I.cfg && I.cfg.get && I.cfg.get().ui) || {};
+    const enabled = Array.isArray(a.notify_events) ? a.notify_events : ["done", "wait", "error"];
+    const fullscreen = !!(I.__shell && I.__shell.S && I.__shell.S.fullscreen);
+    const canSound = !!a.sound_notify && !ui.paused && !fullscreen && !inQuietHours();
+    if (!canSound || !enabled.includes(ev.kind)) return;
+    if (ev.kind === "done") {
+      const minMs = Math.max(5, Number(a.sound_min_secs || 5)) * 1000;
+      const dur = Number(ev.duration_ms || 0);
+      // 显式终态（Hook Stop / DB FINISH / Web SSE）无耗时也放行；有耗时则按阈值判断
+      if (!ev.explicit_done && dur > 0 && dur < minMs) return;
+      if (ev.explicit_done && dur > 0 && dur < minMs) return;
+    }
+    playAlert(ev.kind, ev.app);
+  }
+
+  if (I.listen) {
+    I.listen("atoll://agent-notify", (e) => handleBackendNotify(e && e.payload));
+  }
+
+  /** 检测状态跃迁并触发提示音（作为兜底：暂停 / 全屏 / 静默时段 / 未勾选事件均不提示） */
   function checkTransitions(data) {
     const prefs = (data && data.prefs) || {};
     const a = acfg();
@@ -77,7 +107,7 @@
     const enabled = Array.isArray(a.notify_events) ? a.notify_events : [];
     const canSound =
       !!a.sound_notify && !ui.paused && !prefs.fullscreen && !inQuietHours();
-    const minMs = Math.max(5, Number(a.sound_min_secs || prefs.sound_min_secs || 30)) * 1000;
+    const minMs = Math.max(5, Number(a.sound_min_secs || prefs.sound_min_secs || 5)) * 1000;
     for (const r of rows) {
       const cur = r.needs_action ? "wait" : r.state || "";
       const prev = prevStateByApp.get(r.app);
@@ -89,7 +119,11 @@
           playAlert("error", r.app);
         } else if (kind === "low_quota" && enabled.includes("low_quota")) {
           playAlert("low_quota", r.app);
-        } else if (kind === "done" && enabled.includes("done") && (r.elapsed_ms || 0) >= minMs) {
+        } else if (
+          kind === "done" &&
+          enabled.includes("done") &&
+          (r.fine_state === "done" || (r.elapsed_ms || 0) >= minMs)
+        ) {
           playAlert("done", r.app);
         }
       }

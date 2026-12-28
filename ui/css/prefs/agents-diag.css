@@ -47,6 +47,20 @@
   white-space: nowrap;
 }
 
+.ag-mode-tag.ag-tag-miss {
+  color: var(--t3);
+  border-style: dashed;
+}
+
+.ag-row.ag-row-miss .ag-row-badge {
+  opacity: 0.55;
+}
+
+.ag-row-badge .badge.agent {
+  width: 24px;
+  height: 24px;
+}
+
 /* ── 徽章预览（诊断详情里的大号徽章）────────────────────── */
 .agp-badge {
   flex: none;

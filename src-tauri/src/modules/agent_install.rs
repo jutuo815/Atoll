@@ -90,6 +90,7 @@ fn is_atoll_entry(val: &Value) -> bool {
         || s.contains("/hook/codex")
         || s.contains("/hook/gemini")
         || s.contains("/hook/windsurf")
+        || s.contains("/hook/antigravity")
         || s.contains("atoll-hook.ps1")
         || s.contains("--hook ")
 }
@@ -192,6 +193,18 @@ pub fn hooks_status() -> AgentHooksStatus {
     let gemini_dir = home.join(".gemini");
     let gemini_cfg = gemini_dir.join("settings.json");
     let gemini_hook = file_has_atoll_hook(&gemini_cfg);
+    // ~/.gemini 目录与 Antigravity 共用，不能仅凭目录存在判定 Gemini CLI 已安装
+    let gemini_cli = std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                dir.join("gemini.cmd").is_file()
+                    || dir.join("gemini.exe").is_file()
+                    || dir.join("gemini").is_file()
+            })
+        })
+        .unwrap_or(false);
+    let gemini_installed =
+        gemini_cli || gemini_dir.join("oauth_creds.json").is_file() || gemini_dir.join("tmp").is_dir();
 
     let windsurf_dir = home.join(".codeium").join("windsurf");
     let windsurf_cfg = windsurf_dir.join("hooks.json");
@@ -201,6 +214,8 @@ pub fn hooks_status() -> AgentHooksStatus {
     let opencode_installed = opencode_db.is_file() || home.join(".config/opencode").is_dir();
 
     let ag_dir = home.join(".gemini/antigravity");
+    let ag_hooks_cfg = home.join(".gemini").join("config").join("hooks.json");
+    let ag_hook = file_has_atoll_hook(&ag_hooks_cfg);
 
     let items = vec![
         AgentHookInfo {
@@ -264,7 +279,7 @@ pub fn hooks_status() -> AgentHooksStatus {
         AgentHookInfo {
             id: "gemini".into(),
             app: "Gemini".into(),
-            installed: gemini_dir.is_dir(),
+            installed: gemini_installed,
             mode: if gemini_hook {
                 "cmd_hook".into()
             } else if gemini_dir.join("tmp").is_dir() {
@@ -316,16 +331,22 @@ pub fn hooks_status() -> AgentHooksStatus {
         AgentHookInfo {
             id: "antigravity".into(),
             app: "Antigravity".into(),
-            installed: ag_dir.is_dir(),
-            mode: if ag_dir.is_dir() {
+            installed: ag_dir.is_dir() || home.join(".gemini/antigravity-cli").is_dir(),
+            mode: if ag_hook {
+                "cmd_hook".into()
+            } else if ag_dir.is_dir() {
                 "probe".into()
             } else {
                 "process".into()
             },
-            hook_installed: ag_dir.is_dir(),
-            can_install: false,
-            config_path: ag_dir.display().to_string(),
-            note: "已内置会话库与日志写入探针，免配置开箱即用".into(),
+            hook_installed: ag_hook,
+            can_install: true,
+            config_path: ag_hooks_cfg.display().to_string(),
+            note: if ag_hook {
+                "已接 Antigravity 原生 Hook + SQLite 语义探针（Desktop / CLI / IDE 通用）".into()
+            } else {
+                "已内置 SQLite/Protobuf 语义探针（等审批/等输入/完成），可一键加装原生 Hook".into()
+            },
         },
     ];
 
@@ -545,6 +566,31 @@ pub fn install_hook(id: &str) -> Result<String, String> {
             write_json_atomic(&p, &cfg)?;
             Ok("已写入 Windsurf Cascade Hook（重启生效）".into())
         }
+        "antigravity" => {
+            // Antigravity Desktop / CLI (agy) / IDE 共享 ~/.gemini/config/hooks.json
+            // 顶层按命名 Hook 定义管理，仅维护 "atoll-antigravity" 条目，不破坏用户其它 Hook
+            let p = home.join(".gemini").join("config").join("hooks.json");
+            let mut cfg = read_json_or_empty(&p)?;
+            let root = cfg
+                .as_object_mut()
+                .ok_or_else(|| "Antigravity hooks.json 根节点必须是对象".to_string())?;
+            let handler = json!({
+                "type": "command",
+                "command": format!("{exe} --hook antigravity"),
+                "timeout": 5
+            });
+            let def = json!({
+                "enabled": true,
+                "SessionStart": [handler.clone()],
+                "PreInvocation": [handler.clone()],
+                "PreToolUse": [{ "matcher": "*", "hooks": [handler.clone()] }],
+                "PostToolUse": [{ "matcher": "*", "hooks": [handler.clone()] }],
+                "Stop": [handler]
+            });
+            root.insert("atoll-antigravity".into(), def);
+            write_json_atomic(&p, &cfg)?;
+            Ok("已写入 Antigravity 原生 Hook（Desktop / CLI / IDE 通用）".into())
+        }
         _ => Err(format!("不支持自动安装：{id}")),
     }
 }
@@ -650,6 +696,18 @@ pub fn uninstall_hook(id: &str) -> Result<String, String> {
             )?;
             write_json_atomic(&p, &cfg)?;
             Ok("已移除 Windsurf 的 Atoll Hook".into())
+        }
+        "antigravity" => {
+            let p = home.join(".gemini").join("config").join("hooks.json");
+            if !p.is_file() {
+                return Ok("未发现配置文件".into());
+            }
+            let mut cfg = read_json_or_empty(&p)?;
+            if let Some(root) = cfg.as_object_mut() {
+                root.remove("atoll-antigravity");
+            }
+            write_json_atomic(&p, &cfg)?;
+            Ok("已移除 Antigravity 的 Atoll Hook".into())
         }
         _ => Err(format!("不支持卸载：{id}")),
     }

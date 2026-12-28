@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Atoll Web Bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "把网页版 AI（豆包 / Gemini / ChatGPT / Kimi / 元宝 / DeepSeek / Claude）的生成状态静默上报到本机 Atoll。只传状态与对话标题，不上报对话内容。",
   "permissions": ["nativeMessaging", "storage"],
   "host_permissions": [
@@ -10,9 +10,11 @@
     "https://chat.openai.com/*",
     "https://claude.ai/*",
     "https://gemini.google.com/*",
+    "https://aistudio.google.com/*",
     "https://kimi.moonshot.cn/*",
     "https://yuanbao.tencent.com/*",
-    "https://www.deepseek.com/*"
+    "https://www.deepseek.com/*",
+    "https://chat.deepseek.com/*"
   ],
   "content_scripts": [
     {
@@ -22,9 +24,29 @@
         "https://chat.openai.com/*",
         "https://claude.ai/*",
         "https://gemini.google.com/*",
+        "https://aistudio.google.com/*",
         "https://kimi.moonshot.cn/*",
         "https://yuanbao.tencent.com/*",
-        "https://www.deepseek.com/*"
+        "https://www.deepseek.com/*",
+        "https://chat.deepseek.com/*"
+      ],
+      "js": ["stream-hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.doubao.com/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://aistudio.google.com/*",
+        "https://kimi.moonshot.cn/*",
+        "https://yuanbao.tencent.com/*",
+        "https://www.deepseek.com/*",
+        "https://chat.deepseek.com/*"
       ],
       "js": ["rules.js", "content.js"],
       "run_at": "document_idle",

@@ -455,6 +455,7 @@ fn handle_agent_hook(
         "codex" => "Codex",
         "gemini" => "Gemini",
         "windsurf" => "Windsurf",
+        "antigravity" => "Antigravity",
         _ => return ingest_generic_signal(&v.to_string()).map(|_| r#"{"ok":true}"#.into()),
     };
 
@@ -521,7 +522,7 @@ fn handle_agent_hook(
             trigger_refresh(app_handle);
             return Ok("{}".into());
         }
-        "beforeSubmitPrompt" | "UserPromptSubmit" => ("thinking", "思考中…".into()),
+        "beforeSubmitPrompt" | "UserPromptSubmit" | "PreInvocation" => ("thinking", "思考中…".into()),
         "PreToolUse" | "BeforeTool" | "beforeShellExecution" | "beforeMCPExecution"
         | "beforeReadFile" | "pre_run_command" | "pre_write_code" | "pre_mcp_tool_use" => (
             "run",
@@ -531,7 +532,7 @@ fn handle_agent_hook(
                 format!("正在用 {tool}")
             },
         ),
-        "PostToolUse" | "AfterTool" | "afterFileEdit" | "post_write_code" => {
+        "PostToolUse" | "AfterTool" | "afterFileEdit" | "post_write_code" | "PostInvocation" => {
             ("thinking", "思考中…".into())
         }
         "PermissionRequest" | "Notification" => {
@@ -555,6 +556,10 @@ fn handle_agent_hook(
     rec.need_id = format!("{agent_kind}:{sid}:{event}:{}", rec.text);
     agent_store::upsert_session(rec);
     trigger_refresh(app_handle);
+    // Antigravity 的 PreToolUse / Stop 需要显式返回 {"decision":"allow"} 以 fail-open 放行默认审批策略
+    if agent_kind == "antigravity" && matches!(event, "PreToolUse" | "Stop") {
+        return Ok(r#"{"decision":"allow"}"#.into());
+    }
     Ok("{}".into())
 }
 
@@ -652,6 +657,7 @@ fn cli_hook_route(kind: &str) -> Option<&'static str> {
         "codex" => Some("/hook/codex"),
         "gemini" => Some("/hook/gemini"),
         "windsurf" => Some("/hook/windsurf"),
+        "antigravity" => Some("/hook/antigravity"),
         _ => None,
     }
 }
@@ -826,6 +832,11 @@ fn handle(mut stream: TcpStream, app: &tauri::AppHandle) {
             serde_json::from_str::<Value>(&text)
                 .map_err(|e| format!("JSON 解析失败：{e}"))
                 .and_then(|v| handle_agent_hook("windsurf", &v, app))
+        }
+        "/hook/antigravity" | "/hook/antigravity/permission" => {
+            serde_json::from_str::<Value>(&text)
+                .map_err(|e| format!("JSON 解析失败：{e}"))
+                .and_then(|v| handle_agent_hook("antigravity", &v, app))
         }
         _ => {
             respond(&mut stream, 404, r#"{"ok":false,"error":"未知路由"}"#);

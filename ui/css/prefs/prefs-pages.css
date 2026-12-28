@@ -533,6 +533,41 @@
   outline: 1px solid var(--active-pill);
 }
 
+.hk-key.err {
+  border-color: color-mix(in srgb, var(--st-err) 55%, transparent);
+  color: var(--st-err);
+}
+
+.hk-status {
+  font-size: var(--fs-xs);
+  color: var(--t3);
+  white-space: nowrap;
+}
+
+.hk-status.err {
+  color: var(--st-err);
+  font-weight: 500;
+}
+
+.hk-status.warn {
+  color: var(--st-warn);
+}
+
+.hk-status.ok {
+  color: var(--st-run);
+}
+
+.hk-alert {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-ctrl);
+  border: 1px solid color-mix(in srgb, var(--st-err) 40%, transparent);
+  background: color-mix(in srgb, var(--st-err) 10%, transparent);
+  color: var(--st-err);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
 /* ── 日志预览 ────────────────────────────────────────────────── */
 .set-log {
   max-height: 180px;

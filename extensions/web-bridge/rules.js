@@ -14,7 +14,7 @@
 const ATOLL_RULES = [
   {
     id: 'doubao',
-    label: '网页豆包',
+    label: '豆包',
     origins: ['https://www.doubao.com/'],
     stop: [
       'button[aria-label="停止生成"]',
@@ -32,7 +32,7 @@ const ATOLL_RULES = [
   {
     id: 'gemini',
     label: 'Gemini',
-    origins: ['https://gemini.google.com/'],
+    origins: ['https://gemini.google.com/', 'https://aistudio.google.com/'],
     stop: [
       'button[aria-label="停止生成"]',
       'button[aria-label="Stop generating"]',
@@ -84,7 +84,7 @@ const ATOLL_RULES = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
-    origins: ['https://www.deepseek.com/'],
+    origins: ['https://chat.deepseek.com/', 'https://www.deepseek.com/'],
     stop: [
       'button[aria-label="停止生成"]',
       '.stop-btn',

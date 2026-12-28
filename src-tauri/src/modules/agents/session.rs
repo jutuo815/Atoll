@@ -139,15 +139,39 @@ pub fn session_json_from_record(
 }
 
 pub fn session_json_from_probe(p: &ProbeSession, is_up: bool) -> Value {
-    let running = is_up && p.state == Some("run");
-    let err = p.state == Some("err");
+    let raw = p.state.unwrap_or("idle");
+    let wait = matches!(raw, "wait_approval" | "wait_input");
+    let running = is_up && matches!(raw, "run" | "thinking");
+    let err = raw == "err";
+    let done = raw == "done";
+    let state = if wait {
+        raw
+    } else if err {
+        "err"
+    } else if running {
+        raw
+    } else if done {
+        "done"
+    } else {
+        "idle"
+    };
+    let coarse = if wait {
+        "wait"
+    } else if err {
+        "err"
+    } else if running {
+        "run"
+    } else {
+        ""
+    };
+    let need_id = p.need_id.clone().unwrap_or_default();
     json!({
         "session_id": p.session_id,
         "project": p.project,
         "branch": p.branch,
-        "state": if err { "err" } else if running { "run" } else { "idle" },
-        "fine_state": if err { "err" } else if running { fine_state_of("run", p.tool_name.is_some()) } else { "idle" },
-        "coarse": if err { "err" } else if running { "run" } else { "" },
+        "state": state,
+        "fine_state": fine_state_of(state, p.tool_name.is_some()),
+        "coarse": coarse,
         "activity": p.activity,
         "when": p.when,
         "tool_name": p.tool_name,
@@ -155,12 +179,12 @@ pub fn session_json_from_probe(p: &ProbeSession, is_up: bool) -> Value {
         "danger": false,
         "approval_id": Value::Null,
         "started_at": if running { p.started_at } else { None },
-        "duration_ms": Value::Null,
+        "duration_ms": p.duration_ms,
         "subagent_count": 0,
         "pid": Value::Null,
         "source": "probe",
-        "need_id": "",
-        "needs_action": false,
+        "need_id": need_id,
+        "needs_action": wait,
         "acked": false,
     })
 }

@@ -23,12 +23,25 @@
     : null;
   if (!rule) return;
 
-  // ── 运行时状态（仅依赖 DOM 停止按钮与 aria-busy，避免 MV3 隔离世界无效的 fetch 覆写）──
+  // ── 运行时状态：融合 MAIN world 通用 SSE 流 + DOM 停止按钮 / aria-busy ──
+  let streamActive = false;     // 通用 fetch/EventSource 流式响应是否进行中
+  let streamErr = false;        // 流式请求是否异常中断
   let stopVisible = false;      // 停止按钮或 aria-busy 当前是否可见
   let pendingThinkingUntil = 0; // 用户刚提交后的短思考窗口（6s 超时自动收敛）
   let wasRunning = false;       // 上一轮是否处于生成中（用于 run → done 跳转）
   let lastState = 'idle';
   let disabled = false;
+
+  // 监听 MAIN world 的 stream-hook.js 派发的流式状态事件
+  window.addEventListener('atoll-stream-state', (ev) => {
+    const d = (ev && ev.detail) || {};
+    streamActive = !!d.active;
+    streamErr = !!d.err;
+    if (streamActive) {
+      pendingThinkingUntil = 0;
+    }
+    scheduleRecompute();
+  });
 
   const MAX_TITLE = 60;
 
@@ -82,17 +95,22 @@
     stopVisible = hasStop || hasAriaBusy;
   }
 
-  // 状态推导：停止按钮/aria-busy 可见 → run；刚提交（6s 窗口内）→ thinking；
-  // 一轮生成结束（run → 空闲）→ done；其余 → idle。
+  // 状态推导：SSE 流或停止按钮/aria-busy 活跃 → run；流异常 → err；
+  // 刚提交（6s 窗口内）→ thinking；一轮生成结束（run → 空闲）→ done；其余 → idle。
   function recompute() {
     if (disabled) return;
     refreshStopButton();
 
     let next;
-    if (stopVisible) {
+    if (streamActive || stopVisible) {
       next = 'run';
       pendingThinkingUntil = 0;
+      streamErr = false;
       wasRunning = true;
+    } else if (streamErr) {
+      next = 'err';
+      streamErr = false;
+      wasRunning = false;
     } else if (Date.now() < pendingThinkingUntil) {
       next = 'thinking';
     } else if (wasRunning) {

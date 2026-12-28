@@ -107,6 +107,61 @@ pub struct HistoryItem {
     pub finished_at: i64,
 }
 
+/// 后端会话级通知事件（跨所有探针层统一派发，供前端播报语音 / 提示音）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NotifyEvent {
+    /// "wait" | "done" | "error"
+    pub kind: String,
+    pub app: String,
+    pub session_id: String,
+    pub text: String,
+    pub duration_ms: Option<u64>,
+    /// 是否由显式终态（Hook Stop / DB FINISH / Web SSE 结束）触发
+    pub explicit_done: bool,
+    pub at_ms: i64,
+}
+
+type NotifyCb = std::sync::Arc<dyn Fn(NotifyEvent) + Send + Sync>;
+
+fn on_notify_slot() -> &'static Mutex<Option<NotifyCb>> {
+    static CB: OnceLock<Mutex<Option<NotifyCb>>> = OnceLock::new();
+    CB.get_or_init(|| Mutex::new(None))
+}
+
+/// 注册会话级通知回调（由 main.rs 接入，向前端广播 `atoll://agent-notify`）
+pub fn set_on_notify(cb: NotifyCb) {
+    if let Ok(mut g) = on_notify_slot().lock() {
+        *g = Some(cb);
+    }
+}
+
+fn should_emit_notify(dedup_key: &str, now_ms: i64) -> bool {
+    static DEDUP: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    let map = DEDUP.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut g) = map.lock() else {
+        return true;
+    };
+    if let Some(&prev) = g.get(dedup_key) {
+        if now_ms.saturating_sub(prev) < 15_000 {
+            return false;
+        }
+    }
+    g.insert(dedup_key.to_string(), now_ms);
+    if g.len() > 128 {
+        g.retain(|_, &mut ts| now_ms.saturating_sub(ts) < 60_000);
+    }
+    true
+}
+
+fn fire_notify(ev: NotifyEvent, dedup_key: &str) {
+    if !should_emit_notify(dedup_key, ev.at_ms) {
+        return;
+    }
+    if let Some(cb) = on_notify_slot().lock().ok().and_then(|g| g.clone()) {
+        cb(ev);
+    }
+}
+
 /// 岛内审批决策
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalDecision {
@@ -738,8 +793,113 @@ pub fn upsert_session(mut rec: SessionRecord) {
         rec.subagent_count = 0;
     }
 
+    let mut pending_notify: Option<(NotifyEvent, String)> = None;
+
+    // 1. 进入等待审批 / 等待输入
+    if rec.coarse_state() == "wait" {
+        let changed = match prev.as_ref() {
+            Some(p) => {
+                p.coarse_state() != "wait"
+                    || (!rec.need_id.is_empty() && p.need_id != rec.need_id)
+                    || (rec.need_id.is_empty() && p.text != rec.text)
+            }
+            None => true,
+        };
+        if changed {
+            let dk = format!(
+                "wait:{}:{}:{}",
+                rec.app,
+                rec.session_id,
+                if rec.need_id.is_empty() { &rec.text } else { &rec.need_id }
+            );
+            pending_notify = Some((
+                NotifyEvent {
+                    kind: "wait".into(),
+                    app: rec.app.clone(),
+                    session_id: rec.session_id.clone(),
+                    text: rec.text.clone(),
+                    duration_ms: None,
+                    explicit_done: false,
+                    at_ms: now,
+                },
+                dk,
+            ));
+        }
+    } else if rec.state == "err" {
+        // 2. 进入出错
+        let changed = match prev.as_ref() {
+            Some(p) => p.state != "err" || p.text != rec.text,
+            None => true,
+        };
+        if changed {
+            let dk = format!("err:{}:{}:{}", rec.app, rec.session_id, rec.text);
+            pending_notify = Some((
+                NotifyEvent {
+                    kind: "error".into(),
+                    app: rec.app.clone(),
+                    session_id: rec.session_id.clone(),
+                    text: rec.text.clone(),
+                    duration_ms: rec.duration_ms,
+                    explicit_done: false,
+                    at_ms: now,
+                },
+                dk,
+            ));
+        }
+    } else if rec.state == "done" {
+        // 3. 显式完成（Hook Stop / DB FINISH / Web SSE 结束）
+        let changed = match prev.as_ref() {
+            Some(p) => p.state != "done" || p.text != rec.text || now - p.updated_at > 5_000,
+            None => false,
+        };
+        if changed {
+            let dk = format!("done:{}:{}:{}", rec.app, rec.session_id, rec.text);
+            pending_notify = Some((
+                NotifyEvent {
+                    kind: "done".into(),
+                    app: rec.app.clone(),
+                    session_id: rec.session_id.clone(),
+                    text: rec.text.clone(),
+                    duration_ms: rec.duration_ms,
+                    explicit_done: true,
+                    at_ms: now,
+                },
+                dk,
+            ));
+        }
+    } else if rec.state == "idle" {
+        // 4. 活跃态退出到空闲（UIA / IO 脉冲如豆包、Muse、DeepSeek 桌面端生成结束）
+        if let Some(ref p) = prev {
+            if matches!(p.state.as_str(), "run" | "thinking" | "compacting") {
+                if let Some(st) = rec.started_at.or(p.started_at) {
+                    let elapsed = now.saturating_sub(st) as u64;
+                    if elapsed >= ARCHIVE_MIN_MS as u64 {
+                        let dk = format!("done:{}:{}:{}", rec.app, rec.session_id, st);
+                        pending_notify = Some((
+                            NotifyEvent {
+                                kind: "done".into(),
+                                app: rec.app.clone(),
+                                session_id: rec.session_id.clone(),
+                                text: rec.text.clone(),
+                                duration_ms: Some(elapsed),
+                                explicit_done: false,
+                                at_ms: now,
+                            },
+                            dk,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     g.sessions.insert(key, rec);
     g.dirty = true;
+    drop(g);
+
+    if let Some((ev, dk)) = pending_notify {
+        fire_notify(ev, &dk);
+    }
 }
 
 /// 结束并移除某条会话（SessionEnd）

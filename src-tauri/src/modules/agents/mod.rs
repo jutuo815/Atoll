@@ -269,10 +269,10 @@ fn probe_record(ps: &ProbeSession, state: &str, now_ms: i64) -> SessionRecord {
         branch: ps.branch.clone(),
         subagent_count: 0,
         started_at: ps.started_at,
-        duration_ms: None,
+        duration_ms: ps.duration_ms,
         pid: None,
         icon_hint: None,
-        need_id: String::new(),
+        need_id: ps.need_id.clone().unwrap_or_default(),
         approval_id: None,
         danger: false,
         source: "db".to_string(),
@@ -352,12 +352,27 @@ impl Module for Agents {
                 live.insert(ps.session_id.clone());
                 let state = match ps.state {
                     Some("run") => "run",
+                    Some("thinking") => "thinking",
+                    Some("wait_approval") => "wait_approval",
+                    Some("wait_input") => "wait_input",
+                    Some("done") => "done",
                     Some("err") => "err",
                     _ => "idle",
                 };
                 let was_active = pre.iter().any(|r| {
                     r.app == *app && r.session_id == ps.session_id && is_active_state(&r.state)
                 });
+                // 若已有同会话更高置信的 hook 活跃记录，不让 db 探针降级覆盖
+                let hook_active = pre.iter().any(|r| {
+                    r.app == *app
+                        && r.session_id == ps.session_id
+                        && r.source == "hook"
+                        && r.age_secs(now_ms) <= 90
+                        && is_active_state(&r.state)
+                });
+                if hook_active && !matches!(state, "wait_approval" | "wait_input" | "err") {
+                    continue;
+                }
                 if state == "idle" && !was_active {
                     continue;
                 }
