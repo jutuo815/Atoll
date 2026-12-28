@@ -1346,6 +1346,166 @@ pub fn gemini_cli_sessions() -> Vec<ProbeSession> {
     }]
 }
 
+// ── 6. DeepSeek Harness（~/.dsh/storages/session_projcache/sessions/*.json）──
+
+fn parse_dsh_session(fp: &Path, mtime_ms: i64, now_ms: i64) -> Option<ProbeSession> {
+    let raw = std::fs::read_to_string(fp).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let record = v.get("record")?;
+    let rows = record.get("rows")?;
+    let sid = fp.file_stem()?.to_string_lossy().to_string();
+    if sid.is_empty() {
+        return None;
+    }
+    let cwd = record
+        .get("identity")
+        .and_then(|i| i.get("cwd"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    let project = project_from_cwd(cwd);
+    let branch = if !cwd.is_empty() {
+        read_git_branch(cwd)
+    } else {
+        None
+    };
+    let title = rows
+        .get("title")
+        .and_then(|t| t.get("val"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('#')
+        .trim()
+        .to_string();
+    let boundary = rows.get("turnBoundary").and_then(|b| b.get("val"));
+    let open_turn = boundary
+        .and_then(|b| b.get("openTurnStartSeq"))
+        .map(|s| !s.is_null())
+        .unwrap_or(false);
+    let last_step_kind = boundary
+        .and_then(|b| b.get("lastStepBoundary"))
+        .and_then(|b| b.get("kind"))
+        .and_then(|k| k.as_str())
+        .unwrap_or("");
+    let active_questions = rows
+        .get("userQuestions")
+        .and_then(|q| q.get("val"))
+        .and_then(|q| q.get("questions"))
+        .and_then(|q| q.get("active"))
+        .and_then(|a| a.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let last_ms = rows
+        .get("timeContext")
+        .and_then(|t| t.get("val"))
+        .and_then(|t| t.get("lastMessageTime"))
+        .and_then(|t| t.as_i64())
+        .unwrap_or(mtime_ms);
+    let recent_15m = last_ms > 0 && now_ms.saturating_sub(last_ms) <= 15 * 60_000;
+    let stale_running = last_ms > 0 && now_ms.saturating_sub(last_ms) > 30 * 60_000;
+
+    let (state, activity, need_id) = if active_questions > 0 {
+        let act = if title.is_empty() {
+            "等你回答问题".into()
+        } else {
+            format!("等你回答 · {}", clip(&title, 24))
+        };
+        (Some("wait_input"), act, Some(format!("dsh:{sid}:ask:{last_ms}")))
+    } else if open_turn && !stale_running {
+        (
+            Some("run"),
+            if title.is_empty() {
+                "正在跑".into()
+            } else {
+                clip(&title, 30)
+            },
+            None,
+        )
+    } else if last_step_kind == "end" && recent_15m {
+        (
+            Some("done"),
+            if title.is_empty() {
+                "做完了".into()
+            } else {
+                format!("做完了 · {}", clip(&title, 24))
+            },
+            None,
+        )
+    } else {
+        (
+            None,
+            if title.is_empty() {
+                "DeepSeek Harness".into()
+            } else {
+                clip(&title, 30)
+            },
+            None,
+        )
+    };
+
+    Some(ProbeSession {
+        app: "DeepSeek Harness",
+        session_id: sid,
+        project,
+        branch,
+        state,
+        tool_name: None,
+        activity,
+        when: if matches!(state, Some("run" | "wait_input")) {
+            "刚刚".into()
+        } else if last_ms > 0 {
+            human_ago(last_ms)
+        } else {
+            String::new()
+        },
+        started_at: if state == Some("run") && last_ms > 0 {
+            Some(last_ms)
+        } else {
+            None
+        },
+        duration_ms: None,
+        need_id,
+        last_write_ms: last_ms,
+    })
+}
+
+pub fn deepseek_harness_sessions() -> Vec<ProbeSession> {
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    let dir = home
+        .join(".dsh")
+        .join("storages")
+        .join("session_projcache")
+        .join("sessions");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let now_ms = crate::engine::clock::unix_ms();
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("json") {
+            let (_, mt) = file_sig(&p);
+            if mt > 0 {
+                files.push((p, mt));
+            }
+        }
+    }
+    files.sort_by_key(|(_, mt)| std::cmp::Reverse(*mt));
+    let mut out = Vec::new();
+    for (idx, (fp, mt)) in files.into_iter().take(4).enumerate() {
+        let mtime_ms = mt as i64;
+        if idx > 0 && now_ms.saturating_sub(mtime_ms) > 15 * 60_000 {
+            continue;
+        }
+        if let Some(ps) = parse_dsh_session(&fp, mtime_ms, now_ms) {
+            out.push(ps);
+        }
+    }
+    out
+}
+
 /// 一次性采集所有本地被动探针会话
 pub fn collect_all() -> HashMap<&'static str, Vec<ProbeSession>> {
     let mut map: HashMap<&'static str, Vec<ProbeSession>> = HashMap::new();
@@ -1368,6 +1528,10 @@ pub fn collect_all() -> HashMap<&'static str, Vec<ProbeSession>> {
     let gm = gemini_cli_sessions();
     if !gm.is_empty() {
         map.insert("Gemini", gm);
+    }
+    let dsh = deepseek_harness_sessions();
+    if !dsh.is_empty() {
+        map.insert("DeepSeek Harness", dsh);
     }
     map
 }

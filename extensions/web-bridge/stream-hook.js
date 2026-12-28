@@ -60,23 +60,31 @@
         try {
           if (!res || !res.body) return res;
           const ct = res.headers ? res.headers.get('content-type') : '';
-          // 命中显式 SSE/NDJSON，或 POST 返回未知长度的分块流（如 Gemini batchexecute / DeepSeek stream）
-          const cl = res.headers ? res.headers.get('content-length') : null;
-          const looksStream =
-            isStreamContentType(ct) ||
-            (method === 'POST' && !cl && res.ok && String(ct || '').toLowerCase().includes('text/'));
-          if (!looksStream) return res;
+          // 只追踪显式 SSE / NDJSON 流式响应，避免普通后台上报 POST 响应体未被消费导致永不结束
+          if (!isStreamContentType(ct)) return res;
 
           let closed = false;
+          let safetyTimer = null;
           const finish = (err) => {
             if (closed) return;
             closed = true;
+            if (safetyTimer) {
+              clearTimeout(safetyTimer);
+              safetyTimer = null;
+            }
             dec(err);
           };
 
           inc();
+          // 兜底：若 180 秒无新数据块（或调用方未消费 body），自动释放，防止常驻流锁死忙碌态
+          const bumpSafety = () => {
+            if (safetyTimer) clearTimeout(safetyTimer);
+            safetyTimer = setTimeout(() => finish(false), 180_000);
+          };
+          bumpSafety();
           const ts = new TransformStream({
             transform(chunk, controller) {
+              bumpSafety();
               controller.enqueue(chunk);
             },
             flush() {

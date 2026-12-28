@@ -531,14 +531,30 @@ pub fn ingest_signal(ev: SignalEvent) {
         .ok()
         .map(|mut m| m.remove(&key).unwrap_or_default())
         .unwrap_or_default();
+    // 进程重启后从磁盘恢复的活跃会话：用 prev.updated_at 补齐 last_active_seen，避免永远卡在 run
+    if arb.last_active_seen == 0 {
+        if let Some(ref p) = prev {
+            if is_active(&p.state) {
+                arb.last_active_seen = p.updated_at;
+            }
+        }
+    }
 
     let committed = decide_state(&prev, &mut arb, norm, ev.confidence, now);
+    // 退出滞回窗口内仍保持旧活跃态时，保留旧文案，避免显示成「正在生成 · 本轮完成」
+    let text = if norm == "idle" && is_active(&committed) {
+        prev.as_ref()
+            .map(|p| p.text.clone())
+            .unwrap_or_else(|| ev.text.clone())
+    } else {
+        ev.text.clone()
+    };
 
     let rec = SessionRecord {
         app: ev.app.clone(),
         session_id: sid,
         state: committed.to_string(),
-        text: ev.text.clone(),
+        text,
         tool_name: None,
         tool_preview: None,
         cwd: None,
@@ -559,7 +575,9 @@ pub fn ingest_signal(ev: SignalEvent) {
     upsert_session(rec);
 
     arb.confidence = ev.confidence;
-    if is_active(&committed) {
+    // 仅在「输入信号本身是活跃态」时刷新 last_active_seen；
+    // 否则 2.5s 轮询发送 idle 时会反复重置计时器，导致永远跨不过 3s 退出滞回窗！
+    if is_active(norm) {
         arb.last_active_seen = now;
     }
     if let Ok(mut m) = arb_lock().lock() {
