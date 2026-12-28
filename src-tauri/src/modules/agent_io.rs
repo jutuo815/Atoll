@@ -224,16 +224,14 @@ mod win {
         ok.then_some(counters)
     }
 
-    /// 进程树汇总：累计读字节 / 操作次数
+    /// 进程树汇总：累计读字节 / 读操作次数（排除 OtherOperationCount，避免 Electron/Chromium 空闲 IPC 噪声）
     fn tree_io(pids: &[u32]) -> (u64, u64) {
         let mut bytes = 0u64;
         let mut ops = 0u64;
         for pid in pids {
             if let Some(c) = io_counters(*pid) {
                 bytes = bytes.wrapping_add(c.ReadTransferCount);
-                ops = ops
-                    .wrapping_add(c.ReadOperationCount)
-                    .wrapping_add(c.OtherOperationCount);
+                ops = ops.wrapping_add(c.ReadOperationCount);
             }
         }
         (bytes, ops)
@@ -322,7 +320,20 @@ mod win {
         let tcp_bytes = tree_tcp_bytes(&pids);
 
         let now = crate::engine::clock::unix_ms();
-        let elapsed = if state.prev_ms > 0 && now > state.prev_ms {
+        // 首次采样只建立基线，绝不把进程历史累计字节当成首秒脉冲
+        if state.prev_ms == 0 {
+            state.prev_tcp_bytes = tcp_bytes;
+            state.prev_io_bytes = io_bytes;
+            state.prev_ops = ops;
+            state.prev_ms = now;
+            return IoSample {
+                bytes_per_sec: 0,
+                ops_per_sec: 0,
+                has_window,
+                spike: false,
+            };
+        }
+        let elapsed = if now > state.prev_ms {
             (now - state.prev_ms) as f64 / 1000.0
         } else {
             1.0

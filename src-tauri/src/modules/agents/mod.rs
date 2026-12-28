@@ -394,12 +394,23 @@ impl Module for Agents {
         }
 
         // Layer 2：声明式适配器（uia_v2 / io_stream / watch / title）→ 统一状态机
+        // 若该应用已有更高置信的 Layer 1 本地语义探针（如 Antigravity / DeepSeek Harness /
+        // Claude Code / Codex / OpenCode / Gemini），则不再跑 Layer 2 启发式探针，避免 io_stream 误报顶掉真实状态。
         for e in &entries {
             let Some(ref spec) = e.spec else { continue };
-            let hit = agent_adapters::probe_adapter(spec, now_ms);
             let was_active = pre
                 .iter()
                 .any(|r| r.app == e.app && r.session_id == "probe" && is_active_state(&r.state));
+            let has_semantic_probe = probe_map
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(&e.app));
+            if has_semantic_probe {
+                if was_active {
+                    agent_store::end_session(&e.app, "probe");
+                }
+                continue;
+            }
+            let hit = agent_adapters::probe_adapter(spec, now_ms);
             match hit {
                 Some(h) => {
                     agent_store::ingest_signal(SignalEvent {

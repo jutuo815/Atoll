@@ -129,10 +129,10 @@ impl Default for IoStreamRule {
         Self {
             enabled: false,
             include_child_processes: true,
-            min_bytes_per_sec: 256,
+            min_bytes_per_sec: 8_192,
             max_bytes_per_sec: 600_000,
-            min_ops_per_sec: 4,
-            enter_secs: 2,
+            min_ops_per_sec: 12,
+            enter_secs: 3,
             exit_secs: 3,
         }
     }
@@ -568,7 +568,8 @@ pub fn probe_adapter(spec: &AgentAdapterSpec, now_ms: i64) -> Option<AdapterProb
     let keys = spec.process_keys();
     let mut best: Option<AdapterProbeResult> = None;
 
-    // 1. UIA（缓存只读，不阻塞模块预算；最小化如实上报，继续往下兜底）
+    // 1. UIA（缓存只读，不阻塞模块预算；最小化或扫不到控件时才交 io_stream 兜底）
+    let mut uia_confirmed_idle = false;
     if let Some(rule) = &probes.uia {
         if let Some(o) = agent_uia::probe(&keys, rule) {
             if o.state == "wait" {
@@ -581,6 +582,9 @@ pub fn probe_adapter(spec: &AgentAdapterSpec, now_ms: i64) -> Option<AdapterProb
                     &mut best,
                     AdapterProbeResult { state: "run", activity: o.activity, source: "uia", confidence: CONF_UIA },
                 );
+            } else if !o.minimized && o.controls > 0 {
+                // 窗口可见且 UIA 成功扫到控件但未出现停止按钮 → 确认为待命，不让 io_stream 误报
+                uia_confirmed_idle = true;
             }
         }
     }
@@ -592,14 +596,16 @@ pub fn probe_adapter(spec: &AgentAdapterSpec, now_ms: i64) -> Option<AdapterProb
         }
     }
 
-    // 3. io_stream 进程树脉冲（最小化 / 无 UIA 时的兜底层）
-    if let Some(rule) = &probes.io_stream {
-        if let Some(o) = agent_io::probe(&keys, rule) {
-            if o.state == "run" {
-                consider(
-                    &mut best,
-                    AdapterProbeResult { state: "run", activity: o.activity, source: "io_stream", confidence: CONF_IO },
-                );
+    // 3. io_stream 进程树脉冲（仅在窗口最小化或未启用/无法扫描 UIA 时作为兜底层）
+    if !uia_confirmed_idle {
+        if let Some(rule) = &probes.io_stream {
+            if let Some(o) = agent_io::probe(&keys, rule) {
+                if o.state == "run" {
+                    consider(
+                        &mut best,
+                        AdapterProbeResult { state: "run", activity: o.activity, source: "io_stream", confidence: CONF_IO },
+                    );
+                }
             }
         }
     }
