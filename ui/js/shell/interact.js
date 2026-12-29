@@ -173,7 +173,19 @@
 
     const item = base.closest("[data-item]");
     if (item) {
-      // 与其它条目一致：点击 = 展开抽屉并定位到该模块面板（打开独立窗由面板 hero 按钮 / 云朵 / 热键承担）
+      if (item.dataset.item === "assistant") {
+        clearTimeout(S.hoverTimer);
+        S.hoverTimer = 0;
+        clearTimeout(S.hoverSwitchTimer);
+        S.hoverSwitchTimer = 0;
+        S.suppressHover = true;
+        S.hoverSuppressUntil = Date.now() + 700;
+        if (I.atoll && I.atoll.act) I.atoll.act(item, "hop");
+        if (S.expanded) f.setExpanded(false, "click assistant");
+        if (I.invoke) I.invoke("assistant_open", { seed: "" }).catch(() => {});
+        return;
+      }
+      // 其余条目点击 = 展开抽屉并定位到该模块面板
       f.gotoModule(item.dataset.item);
       return;
     }

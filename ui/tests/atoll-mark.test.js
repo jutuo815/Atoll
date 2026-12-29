@@ -45,11 +45,14 @@ test("atoll-mark：html() 输出结构（mini / 零 id / 零 img / 环礁光灵�
   assert.match(html, /data-mood="idle"/);
   assert.match(html, /role="img"/);
   assert.match(html, /aria-label="环礁：待命"/);
-  assert.match(html, /title="环礁助手 · 待命 · 点击展开面板"/);
+  assert.match(html, /title="环礁助手 · 待命 · 点击打开对话框"/);
   assert.match(html, /viewBox="0 0 100 100"/);
   assert.match(html, /class="la-reef"/);
   assert.match(html, /class="la-reef-rim"/);
+  assert.match(html, /class="la-crest"/);
+  assert.match(html, /class="la-ear la-ear-l"/);
   assert.match(html, /class="la-body"/);
+  assert.match(html, /class="la-visor"/);
   assert.match(html, /class="la-face"/);
   assert.match(html, /class="la-eyes-open"/);
   assert.match(html, /class="la-eyes-happy"/);
@@ -93,10 +96,10 @@ test("atoll-mark：ast 变体带 role/label 但不带 title；未知 mood 回退
 test("atoll-mark：label / tip 走 i18n，中英切换即时生效", () => {
   const { I } = setup();
   assert.equal(I.atoll.label("alert"), "环礁：有待处理提醒");
-  assert.equal(I.atoll.tip("idle"), "环礁助手 · 待命 · 点击展开面板");
+  assert.equal(I.atoll.tip("idle"), "环礁助手 · 待命 · 点击打开对话框");
   I.i18n.set("en");
   assert.equal(I.atoll.label("speak"), "Atoll: speaking");
-  assert.equal(I.atoll.tip("sleep"), "Atoll Assistant · resting · Click to open panel");
+  assert.equal(I.atoll.tip("sleep"), "Atoll Assistant · resting · Click to open dialog");
   assert.match(I.atoll.html("mini", "think"), /aria-label="Atoll: thinking"/);
 });
 
@@ -109,7 +112,7 @@ test("atoll-mark：setMood 只写变化值，decorative 不写 label/title", () 
   I.atoll.setMood(root, "think");
   assert.equal(mini.dataset.mood, "think");
   assert.equal(mini.getAttribute("aria-label"), "环礁：思考中");
-  assert.equal(mini.getAttribute("title"), "环礁助手 · 思考中 · 点击展开面板");
+  assert.equal(mini.getAttribute("title"), "环礁助手 · 思考中 · 点击打开对话框");
   assert.equal(hero.dataset.mood, "think");
   assert.equal(hero.getAttribute("aria-label"), null, "decorative 不得出现 aria-label");
   assert.equal(hero.getAttribute("aria-hidden"), "true");

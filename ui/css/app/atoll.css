@@ -84,32 +84,32 @@
 .live-atoll.mini .la-svg { overflow: hidden; }
 .live-atoll:hover .la-svg { transform: scale(1.05); }
 
-/* ── 雕塑光学礁环（gap 围绕 -45° 对称：dashoffset = (L - 306) / 2） ── */
+/* ── 雕塑光学礁环（V6 纤细环轨，与 Agent 徽章清晰区分；gap 围绕 -45° 对称） ── */
 .la-reef-glow {
   fill: none;
   stroke: color-mix(in srgb, var(--la-st) 28%, transparent);
-  stroke-width: 13.5;
+  stroke-width: 6.2;
   stroke-linecap: round;
-  stroke-dasharray: 306 54;
+  stroke-dasharray: 294 66;
   stroke-dashoffset: 0;
   opacity: 0.65;
   animation: la-tide 8.4s ease-in-out infinite;
 }
 .la-reef {
   fill: none;
-  stroke: var(--mk-ring);
-  stroke-width: 9.2;
+  stroke: color-mix(in srgb, var(--mk-ring) 68%, var(--la-st) 32%);
+  stroke-width: 3.4;
   stroke-linecap: round;
-  stroke-dasharray: 306 54;
+  stroke-dasharray: 294 66;
   stroke-dashoffset: 0;
   animation: la-tide 8.4s ease-in-out infinite;
 }
 .la-reef-rim {
   fill: none;
   stroke: color-mix(in srgb, var(--la-st) 64%, var(--on-deep) 24%);
-  stroke-width: 1.5;
+  stroke-width: 1.1;
   stroke-linecap: round;
-  stroke-dasharray: 306 54;
+  stroke-dasharray: 294 66;
   stroke-dashoffset: 0;
   opacity: 0.72;
   animation: la-tide 8.4s ease-in-out infinite;
@@ -117,22 +117,22 @@
 .la-reef-spec {
   fill: none;
   stroke: color-mix(in srgb, var(--on-deep) 68%, transparent);
-  stroke-width: 1.8;
+  stroke-width: 1.2;
   stroke-linecap: round;
-  stroke-dasharray: 78 282;
+  stroke-dasharray: 72 288;
   stroke-dashoffset: -189;
-  opacity: 0.58;
+  opacity: 0.56;
 }
 @keyframes la-tide {
-  0%, 100% { stroke-dasharray: 306 54; stroke-dashoffset: 0; }
-  50% { stroke-dasharray: 312 48; stroke-dashoffset: 3; }
+  0%, 100% { stroke-dasharray: 294 66; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 302 58; stroke-dashoffset: 4; }
 }
 
 /* 潮汐扫掠弧：>= 56px 才显示 */
 .la-sweep {
   fill: none;
   stroke: var(--la-st);
-  stroke-width: 2.2;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-dasharray: 48 312;
   opacity: 0;
@@ -140,7 +140,7 @@
   transform-origin: 50% 50%;
 }
 
-/* ── 浮游潟湖光灵（深海玻璃穹顶，确保 porcelain / ink / aurora 全高对比） ── */
+/* ── 环礁小灵 V6（陶瓷机身 + 珊瑚芽天线 + 双耳罩 + 曜石光学面罩） ── */
 .la-core {
   transform-box: view-box;
   transform-origin: 50% 50%;
@@ -148,88 +148,126 @@
 }
 @keyframes la-float {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-1.5px); }
+  50% { transform: translateY(-1.6px); }
 }
 .la-lagoon-ring {
   fill: none;
+  stroke: color-mix(in srgb, var(--la-st) 30%, transparent);
+  stroke-width: 0.9;
+  stroke-dasharray: 3 4.5;
+  opacity: 0.6;
+}
+.la-body-aura { fill: color-mix(in srgb, var(--la-st) 16%, transparent); }
+.la-crest {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  transition: transform 0.28s var(--ease-spring);
+}
+.la-crest-stem {
+  fill: none;
+  stroke: color-mix(in srgb, var(--t1) 72%, var(--la-st) 28%);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+.la-crest-glow { fill: var(--la-st); opacity: 0.34; }
+.la-crest-dot { fill: var(--la-st); }
+.la-crest-spec { fill: var(--on-deep); opacity: 0.82; }
+.la-ear {
+  fill: color-mix(in srgb, var(--t1) 76%, var(--la-st) 24%);
   stroke: color-mix(in srgb, var(--la-st) 34%, transparent);
   stroke-width: 0.9;
-  stroke-dasharray: 3 4;
-  opacity: 0.65;
-}
-.la-body-aura {
-  fill: color-mix(in srgb, var(--la-st) 16%, transparent);
+  transition: fill 0.3s ease;
 }
 .la-body {
-  fill: color-mix(in srgb, var(--mix-dark) 76%, var(--la-st) 24%);
-  stroke: color-mix(in srgb, var(--la-st) 56%, var(--on-deep) 14%);
-  stroke-width: 1.45;
+  fill: color-mix(in srgb, var(--t1) 92%, var(--la-st) 8%);
+  stroke: color-mix(in srgb, var(--la-st) 38%, transparent);
+  stroke-width: 1.25;
   transition: fill 0.3s ease, stroke 0.3s ease;
 }
-.la-body-inner {
-  fill: color-mix(in srgb, var(--la-st) 30%, transparent);
-}
+.la-body-inner { fill: color-mix(in srgb, var(--la-st) 22%, transparent); }
 .la-body-spec {
   fill: none;
-  stroke: color-mix(in srgb, var(--on-deep) 50%, transparent);
-  stroke-width: 1.9;
+  stroke: color-mix(in srgb, var(--on-deep) 68%, transparent);
+  stroke-width: 2;
   stroke-linecap: round;
-  opacity: 0.72;
+  opacity: 0.8;
+}
+.la-visor {
+  fill: color-mix(in srgb, var(--mix-dark) 88%, var(--la-st) 12%);
+  stroke: color-mix(in srgb, var(--la-st) 45%, transparent);
+  stroke-width: 1.1;
+  transition: stroke 0.3s ease;
+}
+.la-visor-glint {
+  fill: none;
+  stroke: color-mix(in srgb, var(--on-deep) 44%, transparent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0.68;
+}
+[data-theme="porcelain"] .la-body {
+  fill: var(--surface-1);
+  stroke: color-mix(in srgb, var(--mk-ring) 55%, var(--la-st) 20%);
+}
+[data-theme="porcelain"] .la-ear {
+  fill: var(--surface-2);
+  stroke: color-mix(in srgb, var(--mk-ring) 46%, transparent);
+}
+[data-theme="porcelain"] .la-crest-stem {
+  stroke: color-mix(in srgb, var(--mk-ring) 65%, var(--la-st) 35%);
 }
 
-/* ── 光学眉眼与声波 ──────────────────────────────────────────── */
+/* ── 光学眉眼、腮红微笑与声波 ────────────────────────────────── */
 .la-face {
-  transform: translate(calc(var(--la-gx) * 3.4px), calc(var(--la-gy) * 2.2px));
+  transform: translate(calc(var(--la-gx) * 3px), calc(var(--la-gy) * 2px));
   transition: transform 0.24s var(--ease-out);
 }
 .la-eyes-open {
   transform-box: view-box;
-  transform-origin: 50% 50.75%;
+  transform-origin: 50% 52%;
   transition: opacity 0.16s ease, transform 0.22s var(--ease-out);
 }
-.la-eye-glow {
-  fill: var(--la-st);
-  opacity: 0.3;
-}
+.la-eye-glow { fill: var(--la-st); opacity: 0.42; }
 .la-eye {
-  fill: color-mix(in srgb, var(--on-deep) 78%, var(--la-st) 22%);
+  fill: color-mix(in srgb, var(--on-deep) 68%, var(--la-st) 32%);
   transform-box: fill-box;
   transform-origin: 50% 50%;
 }
-.la-catch {
-  fill: var(--on-deep);
-  opacity: 0.92;
+.la-catch { fill: var(--on-deep); opacity: 0.94; }
+.la-cheek { fill: var(--la-st); opacity: 0.28; transition: opacity 0.24s ease; }
+.live-atoll:hover .la-cheek { opacity: 0.56; }
+.la-smile {
+  fill: none;
+  stroke: color-mix(in srgb, var(--on-deep) 56%, var(--la-st) 44%);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0.8;
+  transition: opacity 0.18s ease;
 }
 .la-eyes-happy,
 .la-eyes-sleep,
 .la-eyes-err {
   fill: none;
-  stroke: color-mix(in srgb, var(--on-deep) 78%, var(--la-st) 22%);
-  stroke-width: 3.1;
+  stroke: color-mix(in srgb, var(--on-deep) 74%, var(--la-st) 26%);
+  stroke-width: 2.9;
   stroke-linecap: round;
   stroke-linejoin: round;
   opacity: 0;
   transition: opacity 0.18s ease;
 }
 .la-eyes-sleep {
-  stroke: color-mix(in srgb, var(--on-deep) 56%, var(--la-st) 44%);
-  stroke-width: 2.6;
+  stroke: color-mix(in srgb, var(--on-deep) 52%, var(--la-st) 48%);
+  stroke-width: 2.4;
 }
-.la-voice-bars {
-  opacity: 0;
-  transition: opacity 0.18s ease;
-}
+.la-voice-bars { opacity: 0; transition: opacity 0.18s ease; }
 .la-vb {
-  fill: color-mix(in srgb, var(--la-st) 65%, var(--on-deep) 35%);
+  fill: color-mix(in srgb, var(--la-st) 68%, var(--on-deep) 32%);
   transform-box: fill-box;
   transform-origin: 50% 50%;
 }
-
-/* 梦泡 / 星芒 */
-.la-zzz,
-.la-sparks { opacity: 0; pointer-events: none; }
+.la-zzz, .la-sparks { opacity: 0; pointer-events: none; }
 .la-z { fill: color-mix(in srgb, var(--on-deep) 55%, var(--la-st) 45%); }
-.la-spark { fill: color-mix(in srgb, var(--la-st) 70%, var(--on-deep) 30%); }
+.la-spark { fill: color-mix(in srgb, var(--la-st) 68%, var(--on-deep) 32%); }
 
 /* ── 环轨灯珠 ────────────────────────────────────────────────── */
 .la-orbit { transform-box: view-box; transform-origin: 50% 50%; }
@@ -241,24 +279,28 @@
 }
 .la-pearl-grp { transform-box: fill-box; transform-origin: 50% 50%; }
 .la-glow { fill: var(--la-st); }
-.la-glow-b { opacity: 0.14; }
-.la-glow-a { opacity: 0.24; }
+.la-glow-b { opacity: 0.16; }
+.la-glow-a { opacity: 0.28; }
 .la-bean { fill: var(--la-st); }
-.la-pearl-spec { fill: var(--on-deep); opacity: 0.78; }
+.la-pearl-spec { fill: var(--on-deep); opacity: 0.86; }
 
-/* ── 尺寸递减：小尺寸隐藏微细节，保持 34px 利落 ──────────────── */
+/* ── 尺寸递减：小尺寸隐藏微细节，保持 34px 利落高对比 ───────── */
 .live-atoll.mini .la-sweep,
 .live-atoll.mini .la-lagoon-ring,
 .live-atoll.mini .la-reef-spec,
 .live-atoll.mini .la-reef-rim,
+.live-atoll.mini .la-visor-glint,
 .live-atoll.mini .la-catch,
+.live-atoll.mini .la-smile,
 .live-atoll.mini .la-zzz,
 .live-atoll.ast .la-sweep,
 .live-atoll.ast .la-lagoon-ring,
 .live-atoll.ast .la-reef-spec,
+.live-atoll.ast .la-visor-glint,
 .live-atoll.ast .la-catch,
+.live-atoll.ast .la-smile,
 .live-atoll.ast .la-zzz { display: none; }
-.live-atoll.mini .la-eye { transform: scale(1.06, 1.04); }
+.live-atoll.mini .la-eye { transform: scale(1.12, 1.08); }
 
 /* ── 六态 ──────────────────────────────────────────────────── */
 .live-atoll[data-mood="idle"] .la-orbit { animation: la-drift 8.4s ease-in-out infinite; }
@@ -274,6 +316,7 @@
 .live-atoll[data-mood="think"] .la-reef-glow,
 .live-atoll[data-mood="think"] .la-reef-rim { animation-duration: 5.4s; }
 .live-atoll[data-mood="think"] .la-eyes-open { transform: scale(1, 0.74); }
+.live-atoll[data-mood="think"] .la-smile { opacity: 0; }
 @keyframes la-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 .live-atoll[data-mood="speak"] .la-pearl-grp { animation: la-voice-pearl 1.5s ease-in-out infinite; }
@@ -282,6 +325,7 @@
 .live-atoll[data-mood="speak"] .la-reef-glow,
 .live-atoll[data-mood="speak"] .la-reef-rim { animation: la-voice-reef 1.5s ease-in-out infinite; }
 .live-atoll[data-mood="speak"] .la-eyes-open { transform: translateY(-1.4px) scale(1, 0.92); }
+.live-atoll[data-mood="speak"] .la-smile { opacity: 0; }
 .live-atoll[data-mood="speak"] .la-voice-bars { opacity: 1; }
 .live-atoll[data-mood="speak"] .la-vb-1 { animation: la-vb 0.72s ease-in-out infinite; }
 .live-atoll[data-mood="speak"] .la-vb-2 { animation: la-vb 0.72s ease-in-out 0.14s infinite; }
@@ -321,7 +365,8 @@
 .live-atoll[data-mood="err"] .la-reef-glow,
 .live-atoll[data-mood="err"] .la-reef-rim { animation: la-err-reef 2.2s ease-in-out infinite; }
 .live-atoll[data-mood="err"] .la-pool { animation-duration: 2.2s; }
-.live-atoll[data-mood="err"] .la-eyes-open { opacity: 0; }
+.live-atoll[data-mood="err"] .la-eyes-open,
+.live-atoll[data-mood="err"] .la-smile { opacity: 0; }
 .live-atoll[data-mood="err"] .la-eyes-err { opacity: 1; }
 @keyframes la-err-reef {
   0%, 100% { stroke-dasharray: 330 30; stroke-dashoffset: 12; opacity: 0.68; }
@@ -335,7 +380,8 @@
 .live-atoll[data-mood="sleep"] .la-reef-rim { animation: la-sleep 10.5s ease-in-out infinite; }
 .live-atoll[data-mood="sleep"] .la-pool { animation-duration: 10.5s; }
 .live-atoll[data-mood="sleep"] .la-pearl-grp { opacity: 0.64; }
-.live-atoll[data-mood="sleep"] .la-eyes-open { opacity: 0; }
+.live-atoll[data-mood="sleep"] .la-eyes-open,
+.live-atoll[data-mood="sleep"] .la-smile { opacity: 0; }
 .live-atoll[data-mood="sleep"] .la-eyes-sleep { opacity: 1; }
 .live-atoll[data-mood="sleep"] .la-zzz { opacity: 1; }
 .live-atoll[data-mood="sleep"] .la-z1 { animation: la-dream 3.6s ease-in-out infinite; }
@@ -403,8 +449,11 @@
 /* 愉悦 happy = 手势 hop：换弯眼 ◠ ◠ + 弹性上跳 + 星芒 */
 .live-atoll[data-act="hop"] .la-eyes-open,
 .live-atoll[data-act="hop"] .la-eyes-sleep,
-.live-atoll[data-act="hop"] .la-eyes-err { opacity: 0; }
+.live-atoll[data-act="hop"] .la-eyes-err,
+.live-atoll[data-act="hop"] .la-smile { opacity: 0; }
 .live-atoll[data-act="hop"] .la-eyes-happy { opacity: 1; }
+.live-atoll[data-act="hop"] .la-cheek { opacity: 0.65; }
+.live-atoll[data-act="hop"] .la-crest { transform: scaleY(1.18); }
 .live-atoll[data-act="hop"] .la-svg { animation: la-hop 0.62s var(--ease-spring) 1; }
 .live-atoll[data-act="hop"] .la-pool { animation: la-hop-pool 0.62s var(--ease-out) 1; }
 .live-atoll[data-act="hop"] .la-pearl-grp { animation: la-hop-pearl 0.62s var(--ease-spring) 1; }

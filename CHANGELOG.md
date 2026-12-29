@@ -2,7 +2,7 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased] · 「活的环礁」重设计（环是礁，豆是灯）
+## [0.2.1] · 「环礁小灵 V6」重设计、Design System V5 与长条直开对话窗
 
 ### 视觉与动效
 
@@ -33,6 +33,16 @@
 - **主题对比度与全局无障碍基线（`ui/css/themes.css`、`ui/js/icons.js`）**：重新校准 `ink` / `porcelain` / `aurora` 三主题的 `--t2`、`--t3`、四态色与 `--accent`/`--on-accent`，文字与状态色在 `s0`/`s1`/`s2` 表面全部满足 WCAG AA（≥ 4.5:1）；新增 `--fs-clk`/`--fs-xl`/`--fs-2xl`、`--sp-1`..`--sp-6`、`--focus-ring`/`--focus-glow`、`--border-hover`、`--shadow-card`、`--scroll-thumb` 共享 Token；补齐全局 `:focus-visible` 焦点环与 `@media (prefers-reduced-motion: reduce)` 基线。
 - **全窗口视觉与交互一致性**：清零所有样式表中的小数像素字号碎片（`10.5`/`11.5`/`12.5`/`13.5px`）；修复额度面板顶栏按钮居中散落问题并补齐 `aria-expanded`；骨架屏 `.sk i` 升级为平滑光扫 shimmer；全 9 个窗口统一毛玻璃背板（`--shell-backdrop`）、滚动条 Token、`scroll-padding-block` 与 `:active` 按压微反馈；修复 `pin.css` 关闭按钮在 `porcelain` 主题下的白底白字对比度问题；将引导页 Agent 勾选项改为视觉隐藏以支持键盘聚焦切换。
 - **语义化与静态检查清零**：为设置窗与各独立窗补齐 `role="group"`/`aria-pressed`、`role="switch"`/`aria-checked`、`aria-current="page"`、`role="listbox"`/`role="alert"`/`role="status"`、`aria-live`、`aria-label`、`type="button"` 与 `aria-hidden="true"`；将 `emptyHtml`/`historyHtml` 从 `ui/js/modules/agents.js` 迁入 `ui/js/modules/agents-dom.js`（`static-check` 降至 0 错误 0 警告）；新增 `ui/tests/design-system.test.js`（4 条回归测试，总计 93/93 通过）。
+
+### 环礁小灵 V6 与交互升级
+
+- **长条单击直开对话框**：单击长条上的环礁助手直接打开独立对话窗（清除待触发悬停定时器、短时抑制悬停展开并触发 `hop` 手势，若抽屉已展开则自动收起），同步中英 tooltip 与单测。
+- **「环礁小灵 V6」形象重设计**：纤细光学礁环轨道（与 Agent 徽章清晰区分）、珊瑚芽天线、双侧圆润耳罩、白瓷/浅瓷机身（`porcelain` 主题自动切换石墨描边）+ 深曜石光学面罩与高光弧、柔光腮红/微笑与四角星芒；`mini`（34px）与 `ast`（38px）隐藏微细节并放大眼眸比例。
+- **对话舱与抽屉面板升级**：`.ast-win[data-mood]` 情绪色氛围光、圆形光学底座、紧凑仪表读数胶囊、悬浮分段轨道、非对称聊天气泡、空态聚光灯晕与圆角浮动输入舱；抽屉面板 `.ast-hero-bar` 同步升级为同源圆角状态卡。
+
+### 修复
+
+- **Windows 目录 ACL 继承修复（`src-tauri/src/engine/secret.rs`）**：`windows_lock_down_file` 对目录应用保护型 DACL（`D:P`）时补充 `OICI`（对象 + 容器继承）标志，修复剪贴板中转站 `files/` 子目录继承权限被清空导致的 `os error 5`（拒绝访问）问题，并新增回归单测 `lock_down_dir_preserves_child_write_access`。
 
 ## [0.2.0] · 环礁助手、16 页设置重组、统一热键与安全加固
 

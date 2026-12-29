@@ -22,6 +22,7 @@ html, body {
 }
 
 .ast-win {
+  --la-st: var(--st-idle);
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -33,15 +34,51 @@ html, body {
   box-shadow: var(--shell-rim), var(--shadow-shell);
   overflow: hidden;
 }
+.ast-win[data-mood="idle"] { --la-st: var(--st-idle); }
+.ast-win[data-mood="think"],
+.ast-win[data-mood="speak"] { --la-st: var(--st-run); }
+.ast-win[data-mood="alert"] { --la-st: var(--st-wait); }
+.ast-win[data-mood="err"] { --la-st: var(--st-err); }
+.ast-win[data-mood="sleep"] { --la-st: var(--st-off); }
 
-/* ── 礁台：环礁是主角 ─────────────────────────────────────── */
+/* ── 礁台：环礁是主角 + 状态呼吸柔光 ───────────────────────── */
 .ast-top {
   flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 10px 12px 14px;
+  padding: 13px 12px 13px 14px;
+  background: radial-gradient(72% 140% at 10% 0%, color-mix(in srgb, var(--la-st) 14%, transparent) 0%, transparent 72%);
   border-bottom: 1px solid var(--divider);
+  transition: background var(--dur-slow) var(--ease-out);
+}
+.ast-top .ast-hero-atoll {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--la-st) 12%, var(--surface-1)) 0%, transparent 72%);
+  border: 1px solid color-mix(in srgb, var(--la-st) 24%, var(--divider));
+  box-shadow: var(--stat-rim, none);
+  transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+}
+.ast-top .ast-hero-atoll:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--la-st) 44%, var(--divider));
+}
+.ast-top .ast-ro {
+  gap: 6px;
+}
+.ast-top .ast-ro-i {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--r-row);
+  background: var(--surface-1);
+  border: 1px solid var(--divider);
+}
+.ast-top .ast-ro-i b {
+  font-size: var(--fs-sm);
 }
 .ast-id {
   flex: 1 1 auto;
@@ -93,11 +130,12 @@ html, body {
 .ast-tabs {
   flex: none;
   display: flex;
-  gap: 2px;
+  gap: 3px;
   margin: 10px 14px 0;
-  padding: 2px;
+  padding: 3px;
+  border: 1px solid var(--divider);
   border-radius: var(--r-row);
-  background: var(--surface-hover);
+  background: var(--surface-1);
 }
 .ast-tab {
   flex: 1 1 0;
@@ -105,7 +143,7 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 26px;
+  height: 28px;
   border: 0;
   border-radius: var(--r-ctrl);
   background: transparent;
@@ -113,11 +151,16 @@ html, body {
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
-  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 .ast-tab:hover { color: var(--t1); }
 .ast-tab:active { transform: scale(0.98); }
-.ast-tab.on { background: var(--surface-3); color: var(--t1); font-weight: 600; }
+.ast-tab.on {
+  background: var(--surface-3);
+  color: var(--t1);
+  font-weight: 600;
+  box-shadow: var(--stat-rim, none), var(--shadow-card, none);
+}
 .ast-tab i {
   font-style: normal;
   font-size: var(--fs-2xs);
@@ -183,14 +226,15 @@ html, body {
   color: var(--t3);
 }
 .ast-msg-h i {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--st-idle);
+  background: var(--la-st);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--la-st) 55%, transparent);
 }
 .ast-msg-b {
-  padding: 8px 11px;
-  border-radius: var(--r-card);
+  padding: 9px 12px;
+  border-radius: 14px;
   font-size: var(--fs-md);
   line-height: 1.55;
   white-space: pre-wrap;
@@ -199,14 +243,15 @@ html, body {
 }
 .ast-msg.assistant .ast-msg-b {
   border: 1px solid var(--divider);
-  border-top-left-radius: var(--r-ctrl);
+  border-top-left-radius: 4px;
   background: var(--surface-1);
+  box-shadow: var(--stat-rim, none);
   color: var(--t1);
 }
 .ast-msg.user .ast-msg-b {
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
-  border-bottom-right-radius: var(--r-ctrl);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  border-bottom-right-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-1));
   color: var(--t1);
 }
 .ast-msg-t {
@@ -260,7 +305,7 @@ html, body {
   40% { opacity: 1; transform: translateY(-2px); }
 }
 
-/* 空态：环礁站到台前 */
+/* 空态：环礁站到台前 + 潟湖聚光灯 */
 .ast-blank {
   flex: 1 1 auto;
   display: flex;
@@ -268,46 +313,61 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 14px 10px 18px;
+  padding: 16px 12px 18px;
   text-align: center;
+  background: radial-gradient(circle at 50% 34%, color-mix(in srgb, var(--la-st) 10%, transparent) 0%, transparent 48%);
 }
 .ast-blank h3 {
-  margin: 6px 0 0;
-  font-size: var(--fs-md);
+  margin: 8px 0 0;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--t1);
 }
 .ast-blank p {
   margin: 0;
-  max-width: 300px;
+  max-width: 310px;
   font-size: var(--fs-sm);
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--t3);
 }
 .ast-sugs {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   width: 100%;
-  max-width: 300px;
-  margin-top: 8px;
+  max-width: 316px;
+  margin-top: 10px;
 }
 .ast-sug {
-  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
   border: 1px solid var(--divider);
   border-radius: var(--r-row);
   background: var(--surface-1);
+  box-shadow: var(--stat-rim, none);
   color: var(--t2);
   font: inherit;
   font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
-  transition: color var(--dur-fast) ease, background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
+}
+.ast-sug::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--la-st);
+  opacity: 0.72;
 }
 .ast-sug:hover {
   color: var(--t1);
   background: var(--surface-3);
-  border-color: color-mix(in srgb, var(--st-idle) 40%, transparent);
+  border-color: color-mix(in srgb, var(--la-st) 45%, transparent);
+  transform: translateY(-1px);
 }
 .ast-sug:active { transform: scale(0.985); }
 .ast-sug:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -353,14 +413,15 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px;
+  padding: 5px 6px;
   border: 1px solid var(--divider);
-  border-radius: var(--r-row);
+  border-radius: var(--r-card);
   background: var(--surface-1);
+  box-shadow: var(--stat-rim, none);
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 .ast-bar:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  border-color: color-mix(in srgb, var(--la-st) 65%, transparent);
   box-shadow: 0 0 0 3px var(--focus-glow);
 }
 .ast-bar.add { margin-top: 12px; }
@@ -435,7 +496,10 @@ html, body {
   stroke-linejoin: round;
 }
 .ast-send.txt { width: auto; padding: 0 12px; }
-.ast-send:hover { transform: translateY(-1px); }
+.ast-send:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 36%, transparent);
+}
 .ast-send:active:not(:disabled) { transform: scale(0.95); }
 .ast-send:disabled { opacity: 0.45; cursor: default; transform: none; }
 .ast-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

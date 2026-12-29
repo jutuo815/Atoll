@@ -92,6 +92,8 @@
     if (m === moodNow) return;
     moodNow = m;
     if (A && A.setMood) A.setMood(document, m);
+    const winEl = document.querySelector(".ast-win");
+    if (winEl && winEl.dataset.mood !== m) winEl.dataset.mood = m;
     const slot = $("astStateSlot");
     if (slot && V) slot.innerHTML = V.statePill(m);
     if (m !== "idle") resetGaze();

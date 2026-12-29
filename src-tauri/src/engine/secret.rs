@@ -263,8 +263,9 @@ fn windows_lock_down_file(path: &std::path::Path) {
             return;
         }
     };
-    // D:P = 显式保护型 DACL（阻断继承）；仅当前用户 SID、SYSTEM（SY）与管理员组（BA）完全控制
-    let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)");
+    // D:P = 显式保护型 DACL（阻断继承）；目录必须带 OICI（对象+容器继承），否则子目录会被清空 inherited ACE 导致拒绝访问
+    let flags = if path.is_dir() { "OICI" } else { "" };
+    let sddl = format!("D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)");
     unsafe {
         let sddl_w: Vec<u16> = sddl.encode_utf16().chain([0u16]).collect();
         let mut sd = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
@@ -361,6 +362,20 @@ mod tests {
         lock_down_file(&p);
         assert!(p.exists());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn lock_down_dir_preserves_child_write_access() {
+        let dir = std::env::temp_dir().join(format!("atoll-secret-dir-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let child = dir.join("files");
+        std::fs::create_dir_all(&child).unwrap();
+        lock_down_path(&dir);
+        let f = child.join("probe.txt");
+        std::fs::write(&f, b"ok").expect("目录加锁后子目录必须仍可写");
+        assert_eq!(std::fs::read(&f).unwrap(), b"ok");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
