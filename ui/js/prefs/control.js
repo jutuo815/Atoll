@@ -56,7 +56,8 @@
         const pages = g.pages
           .map((p) => {
             const ico = (I.icons && I.icons[p.icon]) || "";
-            return `<button data-nav="${p.id}" class="${p.id === S.page ? "on" : ""}"><span class="n-ico">${ico}</span><span>${esc(t(p.key))}</span></button>`;
+            const on = p.id === S.page;
+            return `<button type="button" data-nav="${p.id}" class="${on ? "on" : ""}"${on ? ' aria-current="page"' : ""}><span class="n-ico" aria-hidden="true">${ico}</span><span>${esc(t(p.key))}</span></button>`;
           })
           .join("");
         return `<div class="pw-nav-group"><div class="pw-nav-group-title">${esc(t(g.key))}</div>${pages}</div>`;
@@ -64,10 +65,10 @@
       .join("");
     const upd = S.updateState.res || {};
     const dotCls = upd.has_update ? "on" : "";
-    const footer = `<div class="pw-nav-foot" data-act="goto-page" data-id="network" title="${esc(t("set.about.goto_network"))}">
+    const footer = `<button type="button" class="pw-nav-foot" data-act="goto-page" data-id="network" title="${esc(t("set.about.goto_network"))}">
       <span class="pw-ver">${esc(S.appVersion ? "v" + S.appVersion : "—")}</span>
-      <span class="pw-dot ${dotCls}"></span>
-    </div>`;
+      <span class="pw-dot ${dotCls}" aria-hidden="true"></span>
+    </button>`;
     const prevNavTop = R.nav.scrollTop || 0;
     const prevGroups = R.nav.querySelector && R.nav.querySelector(".pw-nav-groups");
     const prevGroupsTop = prevGroups ? prevGroups.scrollTop || 0 : 0;

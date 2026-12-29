@@ -27,6 +27,8 @@
     metaHtml,
     tailHtml,
     subSessionsHtml,
+    emptyHtml,
+    historyHtml: rawHistoryHtml,
   } = I.agentDom;
   let histOpen = false;
   const prevStateByApp = new Map();
@@ -177,12 +179,7 @@
     return "在线 · 待命";
   }
 
-  function emptyHtml(data) {
-    const n = Number(data && data.summary && data.summary.configured) || 0;
-    const msg = n > 0 ? `已添加 ${n} 个 Agent · 当前均未运行` : "暂无运行中的 Agent";
-    const btn = n > 0 ? "管理 Agent" : "+ 添加 / 管理";
-    return `<div class="agent-empty"><span>${msg}</span><button class="agent-empty-btn" data-open-agent-prefs="1">${btn}</button></div>`;
-  }
+  const historyHtml = (data) => rawHistoryHtml(data, histOpen);
 
   function rowsOf(data) {
     return (data && Array.isArray(data.rows) && data.rows) || [];
@@ -211,11 +208,11 @@
     const diagOpen = diagOpenByApp.has(r.app) ? " agent-diag-open" : "";
     // diag 存在才渲染「诊断」入口；缺失时不输出任何额外节点，布局不变
     const diagBtn = r.diag
-      ? `<button class="row-diag" data-row-act="diag" data-agent-diag="${I.esc(r.app)}" title="查看探针诊断">诊断</button>`
+      ? `<button type="button" class="row-diag" data-row-act="diag" data-agent-diag="${I.esc(r.app)}" aria-expanded="${diagOpenByApp.has(r.app) ? "true" : "false"}" title="查看探针诊断">诊断</button>`
       : "";
     // 一键「标为误报」：状态不准时记录到本地指标（不上报），供误报率统计
     const fpBtn = r.state
-      ? `<button class="row-fp" data-row-act="fp" data-fp-app="${I.esc(r.app)}" data-fp-state="${I.esc(r.state || "")}" data-fp-text="${I.esc(r.text || "")}" title="这条状态不准？标为误报并记录（本地）">误报</button>`
+      ? `<button type="button" class="row-fp" data-row-act="fp" data-fp-app="${I.esc(r.app)}" data-fp-state="${I.esc(r.state || "")}" data-fp-text="${I.esc(r.text || "")}" title="这条状态不准？标为误报并记录（本地）">误报</button>`
       : "";
     return `
       <div class="agent-group${diagOpen}" data-app="${I.esc(r.app)}">
@@ -232,39 +229,10 @@
           ${tailHtml(r)}
           ${fpBtn}
           ${diagBtn}
-          <button class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）">⋯</button>
+          <button type="button" class="row-more" data-row-more="${I.esc(r.app)}" title="更多（上移 / 下移 / 隐藏）" aria-label="更多">⋯</button>
         </div>
         ${subSessionsHtml(r)}
         ${diagHtml(r)}
-      </div>`;
-  }
-
-  function historyHtml(data) {
-    const hist = (data && Array.isArray(data.history) && data.history) || [];
-    if (!hist.length) return "";
-    const rows = histOpen
-      ? `<div class="agent-hist-list">${hist
-          .slice(0, 6)
-          .map(
-            (h) => `
-          <div class="agent-hist-row${h.state === "err" ? " err" : ""}">
-            <span class="h-app">${I.esc(h.app)}</span>
-            ${h.project ? `<span class="ag-chip">${I.esc(h.project)}</span>` : ""}
-            <span class="h-txt" title="${I.esc(h.text)}">${I.esc(h.text)}</span>
-            <span class="grow"></span>
-            ${h.duration_text ? `<span class="h-dur">${I.esc(h.duration_text)}</span>` : ""}
-            <span class="tm">${I.esc(h.when || "")}</span>
-          </div>`
-          )
-          .join("")}</div>`
-      : "";
-    return `
-      <div class="agent-hist">
-        <button class="agent-hist-toggle" data-agent-hist-toggle="1">
-          <span>最近完成（${hist.length}）</span>
-          <span>${histOpen ? "收起 ▴" : "展开 ▾"}</span>
-        </button>
-        ${rows}
       </div>`;
   }
 
@@ -647,7 +615,9 @@
     if (diagOpenByApp.has(app)) diagOpenByApp.delete(app);
     else diagOpenByApp.add(app);
     const group = btn.closest(".agent-group");
-    if (group) group.classList.toggle("agent-diag-open", diagOpenByApp.has(app));
+    const open = diagOpenByApp.has(app);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (group) group.classList.toggle("agent-diag-open", open);
   });
 
   I.registry.defineModule({

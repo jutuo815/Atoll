@@ -44,8 +44,10 @@
 }
 
 .agent-row:hover .row-diag,
+.agent-row:focus-within .row-diag,
 .agent-row.hl .row-diag,
-.agent-row.menu-open .row-diag {
+.agent-row.menu-open .row-diag,
+.row-diag:focus-visible {
   opacity: 1;
 }
 
@@ -69,7 +71,7 @@
 }
 
 .ad-verdict {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--t1);
 }
@@ -143,8 +145,10 @@
   transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
 }
 .agent-row:hover .row-fp,
+.agent-row:focus-within .row-fp,
 .agent-row.hl .row-fp,
-.agent-row.menu-open .row-fp {
+.agent-row.menu-open .row-fp,
+.agent-row .row-fp:focus-visible {
   opacity: 1;
 }
 .agent-row .row-fp:hover {

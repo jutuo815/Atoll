@@ -20,7 +20,7 @@
         <span class="ob-tagline">贴在屏幕边缘的安静仪表盘</span>
       </div>
     </div>
-    <button id="obLater" title="稍后再说" data-i18n="win.ob.later">稍后</button>
+    <button type="button" id="obLater" title="稍后再说" data-i18n="win.ob.later">稍后</button>
   </header>
 
   <main class="ob-body">
@@ -38,7 +38,7 @@
       <div class="ob-main">
         <h3 data-i18n="win.ob.city_step">选一个城市</h3>
         <div class="ob-row">
-          <input id="obCitySearch" class="ob-city-in" type="text" autocomplete="off" placeholder="输入城市名，如 北京 / 塔城 / 上海" />
+          <input id="obCitySearch" class="ob-city-in" type="text" autocomplete="off" aria-label="搜索城市" placeholder="输入城市名，如 北京 / 塔城 / 上海" />
           <span class="ob-msg" id="obCityMsg"></span>
         </div>
         <div class="ob-cities" id="obCityList"></div>
@@ -50,9 +50,9 @@
       <div class="ob-main">
         <h3 data-i18n="win.ob.edge_step">把岛停在哪条边？</h3>
         <div class="ob-edges" id="obEdges">
-          <button class="ob-edge" data-edge="top"><span class="ob-screen top"><i></i></span><b data-i18n="win.ob.edge_top">顶部居中</b><em data-i18n="win.ob.default">默认</em></button>
-          <button class="ob-edge" data-edge="left"><span class="ob-screen left"><i></i></span><b data-i18n="win.ob.edge_left">左侧居中</b></button>
-          <button class="ob-edge" data-edge="right"><span class="ob-screen right"><i></i></span><b data-i18n="win.ob.edge_right">右侧居中</b></button>
+          <button type="button" class="ob-edge" data-edge="top"><span class="ob-screen top"><i></i></span><b data-i18n="win.ob.edge_top">顶部居中</b><em data-i18n="win.ob.default">默认</em></button>
+          <button type="button" class="ob-edge" data-edge="left"><span class="ob-screen left"><i></i></span><b data-i18n="win.ob.edge_left">左侧居中</b></button>
+          <button type="button" class="ob-edge" data-edge="right"><span class="ob-screen right"><i></i></span><b data-i18n="win.ob.edge_right">右侧居中</b></button>
         </div>
         <label class="ob-check"><input type="checkbox" id="obAuto" checked><span data-i18n="win.ob.autostart">开机自动启动 Atoll</span></label>
         <div class="ob-hotkeys" id="obHotkeys"></div>
@@ -61,8 +61,8 @@
   </main>
 
   <footer class="ob-foot">
-    <span class="ob-err" id="obErr"></span>
-    <button id="obDone" class="ob-primary" data-i18n="win.ob.done">完成</button>
+    <span class="ob-err" id="obErr" role="alert"></span>
+    <button type="button" id="obDone" class="ob-primary" data-i18n="win.ob.done">完成</button>
   </footer>
 </div>
 <script src="js/core/ns.js"></script>

@@ -11,7 +11,7 @@
     <div class="t">
       <div class="t-top" data-tauri-drag-region>
         <span class="t-ico" data-tauri-drag-region>
-          <svg viewBox="0 0 24 24">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="7" y="4" width="10" height="15" rx="2" />
             <path d="M9.5 4.5V3h5v1.5M10 9h4M10 12.5h4" />
           </svg>
@@ -23,16 +23,18 @@
           spellcheck="false"
           autocomplete="off"
           placeholder="搜索剪贴板"
+          aria-label="搜索剪贴板"
           data-i18n-placeholder="win.stash.placeholder"
+          data-i18n-aria="win.stash.placeholder"
         />
-        <span class="t-count" id="count" data-tauri-drag-region></span>
-        <button class="t-x" id="close" title="关闭（Esc）" aria-label="关闭" data-i18n-title="win.close_title" data-i18n-aria="win.close">
+        <span class="t-count" id="count" aria-live="polite" data-tauri-drag-region></span>
+        <button type="button" class="t-x" id="close" title="关闭（Esc）" aria-label="关闭" data-i18n-title="win.close_title" data-i18n-aria="win.close">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </div>
 
       <div class="t-body">
-        <div class="t-list" id="list"></div>
+        <div class="t-list" id="list" role="listbox"></div>
         <aside class="t-side" id="side"></aside>
       </div>
 

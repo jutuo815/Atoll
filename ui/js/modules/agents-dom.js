@@ -261,6 +261,42 @@
     return `<div class="agent-sub-list">${items}</div>`;
   }
 
+  function emptyHtml(data) {
+    const n = Number(data && data.summary && data.summary.configured) || 0;
+    const msg = n > 0 ? `已添加 ${n} 个 Agent · 当前均未运行` : "暂无运行中的 Agent";
+    const btn = n > 0 ? "管理 Agent" : "+ 添加 / 管理";
+    return `<div class="agent-empty"><span>${msg}</span><button type="button" class="agent-empty-btn" data-open-agent-prefs="1">${btn}</button></div>`;
+  }
+
+  function historyHtml(data, histOpen) {
+    const hist = (data && Array.isArray(data.history) && data.history) || [];
+    if (!hist.length) return "";
+    const rows = histOpen
+      ? `<div class="agent-hist-list">${hist
+          .slice(0, 6)
+          .map(
+            (h) => `
+          <div class="agent-hist-row${h.state === "err" ? " err" : ""}">
+            <span class="h-app">${I.esc(h.app)}</span>
+            ${h.project ? `<span class="ag-chip">${I.esc(h.project)}</span>` : ""}
+            <span class="h-txt" title="${I.esc(h.text)}">${I.esc(h.text)}</span>
+            <span class="grow"></span>
+            ${h.duration_text ? `<span class="h-dur">${I.esc(h.duration_text)}</span>` : ""}
+            <span class="tm">${I.esc(h.when || "")}</span>
+          </div>`
+          )
+          .join("")}</div>`
+      : "";
+    return `
+      <div class="agent-hist">
+        <button type="button" class="agent-hist-toggle" data-agent-hist-toggle="1" aria-expanded="${histOpen ? "true" : "false"}">
+          <span>最近完成（${hist.length}）</span>
+          <span>${histOpen ? "收起 ▴" : "展开 ▾"}</span>
+        </button>
+        ${rows}
+      </div>`;
+  }
+
   I.agentDom = {
     setClassIfChanged,
     updateHealthDot,
@@ -274,5 +310,7 @@
     tailHtml,
     approvalCardHtml,
     subSessionsHtml,
+    emptyHtml,
+    historyHtml,
   };
 })(window.Atoll);

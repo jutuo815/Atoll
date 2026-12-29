@@ -56,17 +56,60 @@
     }
   }
 
+  /** 把 itemHtml 的输出解析成单个 .bi 节点（不动其它已有节点） */
+  function makeBi(id) {
+    const html = itemHtml(id);
+    if (!html) return null;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html.trim();
+    return tpl.content.firstElementChild;
+  }
+
+  /** 渲染一段条目：有 syncBar 的条目保留持久节点（动画相位不被打断），其余按原行为重建；最后按配置顺序排好 */
+  function syncSeg(segEl, ids) {
+    if (!segEl) return;
+    const keep = [];
+    (ids || [])
+      .filter((id) => I.store.isEnabled(id))
+      .forEach((id) => {
+        const spec = I.registry.get(id);
+        if (!spec || !spec.barItem) return;
+        let bi = segEl.querySelector(`:scope > .bi[data-item="${id}"]`);
+        if (bi && typeof spec.syncBar === "function") {
+          bi.title = spec.title;
+          const snap = I.store.get(id);
+          try {
+            spec.syncBar(bi, { data: snap.data, snap, esc: I.esc, hhmm: I.hhmm });
+          } catch (e) {
+            I.log(`syncBar ${id} 异常 ${e && e.message}`);
+          }
+        } else if (bi) {
+          const fresh = makeBi(id);
+          if (!fresh) {
+            bi.remove();
+            return;
+          }
+          bi.replaceWith(fresh);
+          bi = fresh;
+        } else {
+          bi = makeBi(id);
+          if (!bi) return;
+        }
+        keep.push(bi);
+      });
+    [...segEl.children].forEach((el) => {
+      if (!keep.includes(el)) el.remove();
+    });
+    keep.forEach((el, i) => {
+      if (segEl.children[i] !== el) segEl.insertBefore(el, segEl.children[i] || null);
+    });
+  }
+
   function renderBar() {
     const cfg = I.cfg.get();
     renderAgentLead();
-    I.el("bar-left").innerHTML = (cfg.bar.left || [])
-      .filter((id) => I.store.isEnabled(id))
-      .map(itemHtml)
-      .join("");
-    I.el("bar-right").innerHTML = (cfg.bar.right || [])
-      .filter((id) => I.store.isEnabled(id))
-      .map(itemHtml)
-      .join("");
+    syncSeg(I.el("bar-left"), cfg.bar.left);
+    syncSeg(I.el("bar-right"), cfg.bar.right);
     collapseBtn.title = "收起";
     f.pumpLive();
     f.paintActive();
@@ -243,6 +286,7 @@
 
   /* 注册到 f */
   f.itemHtml = itemHtml;
+  f.syncSeg = syncSeg;
   f.renderAgentLead = renderAgentLead;
   f.renderBar = renderBar;
   f.pumpLive = pumpLive;

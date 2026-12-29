@@ -43,6 +43,11 @@
   border: 1px solid var(--divider);
   box-shadow: var(--stat-rim, none);
   min-width: 0;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.q-stat:hover {
+  border-color: var(--border-hover, var(--shell-border));
 }
 
 .q-stat-k {
@@ -194,28 +199,45 @@
 .q-top-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
   padding: 0 2px 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
+}
+
+.q-top-cnt {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .q-top-btn,
 .q-conn-btn {
+  flex: none;
   border: 1px solid transparent;
   border-radius: var(--r-ctrl);
-  padding: 2px 8px;
+  padding: 3px 8px;
   font: inherit;
   font-size: var(--fs-2xs);
   color: var(--t2);
   background: var(--surface-2);
   cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out);
 }
 
 .q-top-btn:hover,
 .q-conn-btn:hover {
   color: var(--t1);
   background: color-mix(in srgb, var(--t1) 14%, transparent);
+}
+
+.q-top-btn:active,
+.q-conn-btn:active {
+  transform: scale(0.97);
 }
 
 .q-row.q-dual {
@@ -242,7 +264,7 @@
 .q-win-lbl {
   width: 24px;
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--t3);
   font-variant-numeric: tabular-nums;
@@ -276,7 +298,7 @@
 }
 
 .q-local-line {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -288,7 +310,7 @@
   margin-top: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--divider);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
 }
 
@@ -305,7 +327,7 @@
 }
 
 .q-grp-name {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--t2);
 }
@@ -349,11 +371,16 @@
   color: var(--t3);
   background: transparent;
   cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out);
 }
 
 .q-chev-btn:hover {
   color: var(--t1);
   background: var(--hover);
+}
+
+.q-chev-btn:active {
+  transform: scale(0.92);
 }
 
 .q-drawer {
@@ -431,7 +458,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 

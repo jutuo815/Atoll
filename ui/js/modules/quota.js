@@ -281,10 +281,10 @@
       : "";
     const src = r.source ? `<span class="q-src">${I.esc(r.source)}</span>` : "";
     const conn = r.can_connect
-      ? `<button class="q-conn-btn" data-open-quota-prefs="1" title="在设置中连接官方账号或 API Key">连官方</button>`
+      ? `<button type="button" class="q-conn-btn" data-open-quota-prefs="1" title="在设置中连接官方账号或 API Key">连官方</button>`
       : "";
     const chev = expandable
-      ? `<button class="q-chev-btn" data-q-toggle="${I.esc(r.app || r.name || "")}" title="${isOpen ? "收起明细" : "展开词元与积分明细"}">${isOpen ? "▴" : "▾"}</button>`
+      ? `<button type="button" class="q-chev-btn" data-q-toggle="${I.esc(r.app || r.name || "")}" aria-expanded="${isOpen ? "true" : "false"}" title="${isOpen ? "收起明细" : "展开词元与积分明细"}">${isOpen ? "▴" : "▾"}</button>`
       : "";
     return `<div class="q-stats-head">
       <span class="q-name">${I.esc(r.name || "")}</span>
@@ -443,8 +443,8 @@
       }
       const head = `<div class="q-top-bar">
         <span class="q-top-cnt">${I.esc(headParts.join(" · "))}</span>
-        <button class="q-top-btn" data-quota-export="1" title="导出脱敏诊断文件（仅本地保存）">导出诊断</button>
-        <button class="q-top-btn" data-quota-refresh="1" title="清除缓存并立即刷新额度">刷新</button>
+        <button type="button" class="q-top-btn" data-quota-export="1" title="导出脱敏诊断文件（仅本地保存）">导出诊断</button>
+        <button type="button" class="q-top-btn" data-quota-refresh="1" title="清除缓存并立即刷新额度">刷新</button>
       </div>`;
 
       const body = rows

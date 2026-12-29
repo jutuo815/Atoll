@@ -30,6 +30,15 @@
   color: var(--t1);
 }
 
+.seg-btn:active {
+  transform: scale(0.97);
+}
+
+.seg-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 /* 选中滑块：暗色略高于底槽的实体块 + 顶部微高光；浅色纯白浮块 + 轻投影 */
 .seg-btn.on {
   background: var(--surface-3);
@@ -79,6 +88,19 @@
 
 .sw.on i {
   transform: translateX(16px);
+}
+
+.sw:active i {
+  transform: scale(0.94);
+}
+
+.sw.on:active i {
+  transform: translateX(16px) scale(0.94);
+}
+
+.sw:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 /* ── 区块（多行表单/芯片）──────────────────────────────── */
@@ -221,6 +243,11 @@
 
 .pw-body .chip:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.pw-body .chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .pw-body .chip.on {

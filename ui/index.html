@@ -16,6 +16,8 @@
     <link rel="stylesheet" href="css/app/clipboard.css" />
     <link rel="stylesheet" href="css/app/search-shot.css" />
     <link rel="stylesheet" href="css/app/bar-extras.css" />
+    <link rel="stylesheet" href="css/app/atoll.css" />
+    <link rel="stylesheet" href="css/app/ast.css" />
     <link rel="stylesheet" href="css/quota.css" />
   </head>
   <body>
@@ -45,20 +47,23 @@
       </div>
 
       <!-- 环礁助手云朵气泡：浮在岛下方，仅收起态且有真实提醒队列时逐条显示，播完静默 -->
+      <!-- 结构：.atoll-cloud 只是视觉容器；role=button 落在 .ac-body（不与 .ac-close 形成嵌套交互） -->
       <div class="atoll-cloud-wrap" id="atollCloudWrap" hidden>
-        <div class="atoll-cloud" id="atollCloud" data-no-drag role="button" tabindex="0" title="点击打开环礁助手">
+        <div class="atoll-cloud" id="atollCloud" data-no-drag>
           <span class="ac-tail ac-tail-sm" aria-hidden="true"></span>
           <span class="ac-tail ac-tail-md" aria-hidden="true"></span>
           <span class="ac-puff ac-puff-1" aria-hidden="true"></span>
           <span class="ac-puff ac-puff-2" aria-hidden="true"></span>
           <span class="ac-puff ac-puff-3" aria-hidden="true"></span>
           <span class="ac-puff ac-puff-4" aria-hidden="true"></span>
-          <span class="ac-body">
+          <span class="ac-body" id="atollCloudMain" role="button" tabindex="0" data-no-drag title="打开环礁助手" data-i18n-title="ast.cloud.hint">
             <i class="ac-dot" aria-hidden="true"></i>
             <span class="ac-txt" id="atollCloudTxt"></span>
-            <button type="button" class="ac-close" id="atollCloudClose" data-no-drag title="关闭此条" aria-label="关闭">×</button>
+            <span class="ac-dots" id="atollCloudDots" aria-hidden="true" hidden></span>
           </span>
+          <button type="button" class="ac-close" id="atollCloudClose" data-no-drag title="关闭此条提醒" aria-label="关闭此条提醒" data-i18n-title="ast.cloud.close" data-i18n-aria="ast.cloud.close">×</button>
         </div>
+        <span class="sr-only" id="atollCloudLive" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
     </div>
 
@@ -74,6 +79,9 @@
     <script src="js/core/i18n.js"></script>
     <script src="js/core/appearance.js"></script>
     <script src="js/shared/notify-sound.js"></script>
+    <script src="js/shared/atoll-state.js"></script>
+    <script src="js/shared/atoll-mark.js"></script>
+    <script src="js/shared/ast-view.js"></script>
 
     <!-- 模块：加一个模块就在这里加一行 -->
     <script src="js/modules/calendar.js"></script>

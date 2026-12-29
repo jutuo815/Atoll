@@ -115,11 +115,15 @@ body {
   padding: 0 6px;
   border-radius: 8px;
   color: var(--t2);
-  transition: background 160ms var(--ease), color 160ms var(--ease);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out);
 }
 
 .bi:hover {
   background: var(--hover);
+}
+
+.bi:active {
+  transform: scale(0.97);
 }
 
 /* 当前展开的模块条目：柔和胶囊底 + 底部 2px 居中短指示条 */
@@ -278,12 +282,12 @@ body {
 }
 
 .clock .clk-hm {
-  font-size: 19px;
+  font-size: var(--fs-clk);
   letter-spacing: 0.04em;
 }
 
 .clock .clk-sec {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: 0.03em;
   color: color-mix(in srgb, var(--t1) 72%, var(--t2));
@@ -381,6 +385,10 @@ body {
 .collapse:hover {
   background: var(--hover);
   color: var(--t1);
+}
+
+.collapse:active {
+  transform: scale(0.92);
 }
 
 .atoll[data-mode="quiet"] .collapse {

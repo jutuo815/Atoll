@@ -47,7 +47,7 @@
 }
 
 .wx-deg {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   font-weight: 600;
   vertical-align: super;
   margin-left: 1px;
@@ -60,7 +60,7 @@
 }
 
 .wx-hero-sub {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--t2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -184,6 +184,8 @@
   padding: 8px 2px;
   border-radius: var(--r-card);
   background: var(--shell-elevated);
+  border: 1px solid var(--divider);
+  box-shadow: var(--stat-rim, none);
 }
 
 .wx-h {
@@ -225,7 +227,7 @@
 }
 
 .wx-hp {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--wx-blue);
   font-variant-numeric: tabular-nums;
   min-height: 12px;
@@ -240,6 +242,8 @@
   padding: 8px 10px;
   border-radius: var(--r-card);
   background: var(--shell-elevated);
+  border: 1px solid var(--divider);
+  box-shadow: var(--stat-rim, none);
   font-size: var(--fs-sm);
   color: var(--t2);
 }
@@ -277,7 +281,7 @@
 /* 未来 7 天：列表 + 横向迷你温差条（Apple Weather 风格） */
 .wx-days-h {
   margin: 12px 0 5px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   letter-spacing: 0.02em;
 }
@@ -288,6 +292,8 @@
   padding: 4px 10px;
   border-radius: var(--r-card);
   background: var(--shell-elevated);
+  border: 1px solid var(--divider);
+  box-shadow: var(--stat-rim, none);
 }
 
 .wx-d {
@@ -304,7 +310,7 @@
 }
 
 .wx-dw {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--t2);
   white-space: nowrap;
 }
@@ -334,13 +340,13 @@
 }
 
 .wx-dmin {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--t3);
   text-align: right;
 }
 
 .wx-dmax {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--t1);
   text-align: right;

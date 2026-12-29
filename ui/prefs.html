@@ -30,7 +30,7 @@
         <circle cx="738.27" cy="285.73" r="72" />
       </svg>
       <b data-tauri-drag-region data-i18n="app.title">Atoll 设置</b>
-      <button class="pw-x" id="pwClose" title="关闭（Esc）" aria-label="关闭" data-i18n-title="app.close" data-i18n-aria="app.close">
+      <button type="button" class="pw-x" id="pwClose" title="关闭（Esc）" aria-label="关闭" data-i18n-title="app.close" data-i18n-aria="app.close">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
       </button>
     </header>
@@ -38,7 +38,7 @@
     <main class="pw-body">
       <aside class="pw-rail">
         <div class="pw-search">
-          <input id="prefsSearch" class="set-in" type="search" autocomplete="off" placeholder="搜索设置…" data-i18n-placeholder="set.search.placeholder" />
+          <input id="prefsSearch" class="set-in" type="search" autocomplete="off" placeholder="搜索设置…" aria-label="搜索设置" data-i18n-placeholder="set.search.placeholder" data-i18n-aria="set.search.placeholder" />
         </div>
         <nav class="pw-nav" id="pwNav" aria-label="设置分组"></nav>
       </aside>
@@ -53,6 +53,9 @@
     <script src="js/core/i18n.js"></script>
     <script src="js/core/appearance.js"></script>
     <script src="js/shared/notify-sound.js"></script>
+    <script src="js/shared/atoll-state.js"></script>
+    <script src="js/shared/atoll-mark.js"></script>
+    <script src="js/shared/ast-view.js"></script>
     <!-- 模块只为了「注册进 registry」——设置页的行要从这里读标题、徽章与顺序 -->
     <script src="js/modules/calendar.js"></script>
     <script src="js/modules/assistant.js"></script>

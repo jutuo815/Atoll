@@ -1,0 +1,626 @@
+/* 活的环礁「环礁光灵」· 组件样式（全量走主题变量，零独立颜色字面量）
+ *
+ * 1) .live-atoll 四档尺寸 + 雕塑光学礁环 + 浮游潟湖光灵 + 六态 + 手势/微动作（data-act）
+ * 2) 面板 hero 按钮 .ast-hero-atoll
+ * 3) 岛下云朵 .atoll-cloud / .ac-*（--la-st 按 tone 映射）
+ * 4) .sr-only 与 prefers-reduced-motion 降级
+ *
+ * 约定：状态只认 data-mood（不再写 .idle/.think/… 类）；happy 是手势 data-act="hop"。
+ *       --la-st 只在组件根定义（.live-atoll / .atoll-cloud），不提升到 .atoll。
+ */
+
+/* ── 1. 活的环礁（环礁光灵） ─────────────────────────────────── */
+.live-atoll {
+  --la-st: var(--st-idle); /* 唯一语义入口：状态色 */
+  --la-sz: 34px;
+  --la-gaze: 0deg; /* 豆沿环滑动角度偏移 */
+  --la-gx: 0; /* 光灵双眼水平注视（-1..1） */
+  --la-gy: 0; /* 光灵双眼垂直注视（-1..1） */
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--la-sz);
+  height: var(--la-sz);
+  isolation: isolate;
+}
+.live-atoll.mini { --la-sz: 34px; }
+.live-atoll.ast { --la-sz: 38px; pointer-events: none; }
+.live-atoll.hero { --la-sz: 56px; }
+.live-atoll.stage { --la-sz: 76px; }
+
+/* 色 = 系统五态；动 = 活动强度与眉眼表达 */
+.live-atoll[data-mood="idle"] { --la-st: var(--st-idle); }
+.live-atoll[data-mood="think"] { --la-st: var(--st-run); }
+.live-atoll[data-mood="speak"] { --la-st: var(--st-run); }
+.live-atoll[data-mood="alert"] { --la-st: var(--st-wait); }
+.live-atoll[data-mood="err"] { --la-st: var(--st-err); }
+.live-atoll[data-mood="sleep"] { --la-st: var(--st-off); }
+
+/* 潟湖光池：纯 CSS 径向渐变（无 defs / 无 id / 无滤镜） */
+.la-pool {
+  position: absolute;
+  inset: 10%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 54%,
+    color-mix(in srgb, var(--la-st) 38%, transparent) 0%,
+    color-mix(in srgb, var(--la-st) 14%, transparent) 58%,
+    transparent 100%);
+  opacity: 0.62;
+  animation: la-pool-breathe 6.8s ease-in-out infinite;
+}
+@keyframes la-pool-breathe {
+  0%, 100% { opacity: 0.54; transform: scale(0.985); }
+  50% { opacity: 0.86; transform: scale(1.035); }
+}
+
+/* 声纳：只在 alert 与 scan 微动作出现，单环外扩 */
+.la-ripple {
+  position: absolute;
+  inset: 2%;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 1.5px solid color-mix(in srgb, var(--la-st) 58%, transparent);
+  opacity: 0;
+}
+.live-atoll[data-mood="alert"] .la-ripple,
+.live-atoll[data-act="scan"] .la-ripple { animation: la-sonar 1.8s var(--ease-out) infinite; }
+@keyframes la-sonar {
+  0% { transform: scale(0.86); opacity: 0.55; }
+  100% { transform: scale(1.34); opacity: 0; }
+}
+
+/* 矢量本体（viewBox="0 0 100 100"） */
+.la-svg {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transition: transform 0.28s var(--ease-out);
+}
+.live-atoll.mini .la-svg { overflow: hidden; }
+.live-atoll:hover .la-svg { transform: scale(1.05); }
+
+/* ── 雕塑光学礁环（gap 围绕 -45° 对称：dashoffset = (L - 306) / 2） ── */
+.la-reef-glow {
+  fill: none;
+  stroke: color-mix(in srgb, var(--la-st) 28%, transparent);
+  stroke-width: 13.5;
+  stroke-linecap: round;
+  stroke-dasharray: 306 54;
+  stroke-dashoffset: 0;
+  opacity: 0.65;
+  animation: la-tide 8.4s ease-in-out infinite;
+}
+.la-reef {
+  fill: none;
+  stroke: var(--mk-ring);
+  stroke-width: 9.2;
+  stroke-linecap: round;
+  stroke-dasharray: 306 54;
+  stroke-dashoffset: 0;
+  animation: la-tide 8.4s ease-in-out infinite;
+}
+.la-reef-rim {
+  fill: none;
+  stroke: color-mix(in srgb, var(--la-st) 64%, var(--on-deep) 24%);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 306 54;
+  stroke-dashoffset: 0;
+  opacity: 0.72;
+  animation: la-tide 8.4s ease-in-out infinite;
+}
+.la-reef-spec {
+  fill: none;
+  stroke: color-mix(in srgb, var(--on-deep) 68%, transparent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-dasharray: 78 282;
+  stroke-dashoffset: -189;
+  opacity: 0.58;
+}
+@keyframes la-tide {
+  0%, 100% { stroke-dasharray: 306 54; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 312 48; stroke-dashoffset: 3; }
+}
+
+/* 潮汐扫掠弧：>= 56px 才显示 */
+.la-sweep {
+  fill: none;
+  stroke: var(--la-st);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 48 312;
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+/* ── 浮游潟湖光灵（深海玻璃穹顶，确保 porcelain / ink / aurora 全高对比） ── */
+.la-core {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: la-float 4.8s ease-in-out infinite;
+}
+@keyframes la-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+.la-lagoon-ring {
+  fill: none;
+  stroke: color-mix(in srgb, var(--la-st) 34%, transparent);
+  stroke-width: 0.9;
+  stroke-dasharray: 3 4;
+  opacity: 0.65;
+}
+.la-body-aura {
+  fill: color-mix(in srgb, var(--la-st) 16%, transparent);
+}
+.la-body {
+  fill: color-mix(in srgb, var(--mix-dark) 76%, var(--la-st) 24%);
+  stroke: color-mix(in srgb, var(--la-st) 56%, var(--on-deep) 14%);
+  stroke-width: 1.45;
+  transition: fill 0.3s ease, stroke 0.3s ease;
+}
+.la-body-inner {
+  fill: color-mix(in srgb, var(--la-st) 30%, transparent);
+}
+.la-body-spec {
+  fill: none;
+  stroke: color-mix(in srgb, var(--on-deep) 50%, transparent);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
+/* ── 光学眉眼与声波 ──────────────────────────────────────────── */
+.la-face {
+  transform: translate(calc(var(--la-gx) * 3.4px), calc(var(--la-gy) * 2.2px));
+  transition: transform 0.24s var(--ease-out);
+}
+.la-eyes-open {
+  transform-box: view-box;
+  transform-origin: 50% 50.75%;
+  transition: opacity 0.16s ease, transform 0.22s var(--ease-out);
+}
+.la-eye-glow {
+  fill: var(--la-st);
+  opacity: 0.3;
+}
+.la-eye {
+  fill: color-mix(in srgb, var(--on-deep) 78%, var(--la-st) 22%);
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+.la-catch {
+  fill: var(--on-deep);
+  opacity: 0.92;
+}
+.la-eyes-happy,
+.la-eyes-sleep,
+.la-eyes-err {
+  fill: none;
+  stroke: color-mix(in srgb, var(--on-deep) 78%, var(--la-st) 22%);
+  stroke-width: 3.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.la-eyes-sleep {
+  stroke: color-mix(in srgb, var(--on-deep) 56%, var(--la-st) 44%);
+  stroke-width: 2.6;
+}
+.la-voice-bars {
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.la-vb {
+  fill: color-mix(in srgb, var(--la-st) 65%, var(--on-deep) 35%);
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+/* 梦泡 / 星芒 */
+.la-zzz,
+.la-sparks { opacity: 0; pointer-events: none; }
+.la-z { fill: color-mix(in srgb, var(--on-deep) 55%, var(--la-st) 45%); }
+.la-spark { fill: color-mix(in srgb, var(--la-st) 70%, var(--on-deep) 30%); }
+
+/* ── 环轨灯珠 ────────────────────────────────────────────────── */
+.la-orbit { transform-box: view-box; transform-origin: 50% 50%; }
+.la-bead {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transform: rotate(var(--la-gaze));
+  transition: transform 0.52s var(--ease-out);
+}
+.la-pearl-grp { transform-box: fill-box; transform-origin: 50% 50%; }
+.la-glow { fill: var(--la-st); }
+.la-glow-b { opacity: 0.14; }
+.la-glow-a { opacity: 0.24; }
+.la-bean { fill: var(--la-st); }
+.la-pearl-spec { fill: var(--on-deep); opacity: 0.78; }
+
+/* ── 尺寸递减：小尺寸隐藏微细节，保持 34px 利落 ──────────────── */
+.live-atoll.mini .la-sweep,
+.live-atoll.mini .la-lagoon-ring,
+.live-atoll.mini .la-reef-spec,
+.live-atoll.mini .la-reef-rim,
+.live-atoll.mini .la-catch,
+.live-atoll.mini .la-zzz,
+.live-atoll.ast .la-sweep,
+.live-atoll.ast .la-lagoon-ring,
+.live-atoll.ast .la-reef-spec,
+.live-atoll.ast .la-catch,
+.live-atoll.ast .la-zzz { display: none; }
+.live-atoll.mini .la-eye { transform: scale(1.06, 1.04); }
+
+/* ── 六态 ──────────────────────────────────────────────────── */
+.live-atoll[data-mood="idle"] .la-orbit { animation: la-drift 8.4s ease-in-out infinite; }
+@keyframes la-drift {
+  0%, 100% { transform: rotate(-2.5deg); }
+  50% { transform: rotate(2.5deg); }
+}
+
+.live-atoll[data-mood="think"] .la-orbit { animation: la-spin 3.2s linear infinite; }
+.live-atoll[data-mood="think"] .la-sweep { opacity: 0.48; animation: la-spin 3.2s linear infinite; }
+.live-atoll[data-mood="think"] .la-pool { animation-duration: 2.6s; }
+.live-atoll[data-mood="think"] .la-reef,
+.live-atoll[data-mood="think"] .la-reef-glow,
+.live-atoll[data-mood="think"] .la-reef-rim { animation-duration: 5.4s; }
+.live-atoll[data-mood="think"] .la-eyes-open { transform: scale(1, 0.74); }
+@keyframes la-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+.live-atoll[data-mood="speak"] .la-pearl-grp { animation: la-voice-pearl 1.5s ease-in-out infinite; }
+.live-atoll[data-mood="speak"] .la-pool { animation-duration: 1.5s; }
+.live-atoll[data-mood="speak"] .la-reef,
+.live-atoll[data-mood="speak"] .la-reef-glow,
+.live-atoll[data-mood="speak"] .la-reef-rim { animation: la-voice-reef 1.5s ease-in-out infinite; }
+.live-atoll[data-mood="speak"] .la-eyes-open { transform: translateY(-1.4px) scale(1, 0.92); }
+.live-atoll[data-mood="speak"] .la-voice-bars { opacity: 1; }
+.live-atoll[data-mood="speak"] .la-vb-1 { animation: la-vb 0.72s ease-in-out infinite; }
+.live-atoll[data-mood="speak"] .la-vb-2 { animation: la-vb 0.72s ease-in-out 0.14s infinite; }
+.live-atoll[data-mood="speak"] .la-vb-3 { animation: la-vb 0.72s ease-in-out 0.28s infinite; }
+@keyframes la-voice-pearl {
+  0%, 100% { transform: scale(1); }
+  14% { transform: scale(1.16); }
+  30% { transform: scale(1); }
+  48% { transform: scale(1.22); }
+  66% { transform: scale(1); }
+}
+@keyframes la-voice-reef {
+  0%, 100% { stroke-dasharray: 306 54; stroke-dashoffset: 0; }
+  45% { stroke-dasharray: 316 44; stroke-dashoffset: 5; }
+}
+@keyframes la-vb {
+  0%, 100% { transform: scaleY(0.55); opacity: 0.7; }
+  50% { transform: scaleY(1.38); opacity: 1; }
+}
+
+.live-atoll[data-mood="alert"] .la-reef,
+.live-atoll[data-mood="alert"] .la-reef-glow,
+.live-atoll[data-mood="alert"] .la-reef-rim { animation: la-wide 1.8s ease-in-out infinite; }
+.live-atoll[data-mood="alert"] .la-pearl-grp { animation: la-flash 1.6s ease-in-out infinite; }
+.live-atoll[data-mood="alert"] .la-eyes-open { transform: scale(1.08, 1.12); }
+@keyframes la-wide {
+  0%, 100% { stroke-dasharray: 292 68; stroke-dashoffset: -7; }
+  50% { stroke-dasharray: 282 78; stroke-dashoffset: -12; }
+}
+@keyframes la-flash {
+  0%, 100% { opacity: 1; }
+  14% { opacity: 0.34; } 28% { opacity: 1; }
+  42% { opacity: 0.34; } 56% { opacity: 1; }
+}
+
+.live-atoll[data-mood="err"] .la-reef,
+.live-atoll[data-mood="err"] .la-reef-glow,
+.live-atoll[data-mood="err"] .la-reef-rim { animation: la-err-reef 2.2s ease-in-out infinite; }
+.live-atoll[data-mood="err"] .la-pool { animation-duration: 2.2s; }
+.live-atoll[data-mood="err"] .la-eyes-open { opacity: 0; }
+.live-atoll[data-mood="err"] .la-eyes-err { opacity: 1; }
+@keyframes la-err-reef {
+  0%, 100% { stroke-dasharray: 330 30; stroke-dashoffset: 12; opacity: 0.68; }
+  50% { stroke-dasharray: 330 30; stroke-dashoffset: 12; opacity: 1; }
+}
+
+.live-atoll[data-mood="sleep"] { opacity: 0.86; }
+.live-atoll[data-mood="sleep"] .la-core { animation: la-float-slow 10.5s ease-in-out infinite; }
+.live-atoll[data-mood="sleep"] .la-reef,
+.live-atoll[data-mood="sleep"] .la-reef-glow,
+.live-atoll[data-mood="sleep"] .la-reef-rim { animation: la-sleep 10.5s ease-in-out infinite; }
+.live-atoll[data-mood="sleep"] .la-pool { animation-duration: 10.5s; }
+.live-atoll[data-mood="sleep"] .la-pearl-grp { opacity: 0.64; }
+.live-atoll[data-mood="sleep"] .la-eyes-open { opacity: 0; }
+.live-atoll[data-mood="sleep"] .la-eyes-sleep { opacity: 1; }
+.live-atoll[data-mood="sleep"] .la-zzz { opacity: 1; }
+.live-atoll[data-mood="sleep"] .la-z1 { animation: la-dream 3.6s ease-in-out infinite; }
+.live-atoll[data-mood="sleep"] .la-z2 { animation: la-dream 3.6s ease-in-out 1.4s infinite; }
+@keyframes la-float-slow {
+  0%, 100% { transform: translateY(1px); }
+  50% { transform: translateY(-0.6px); }
+}
+@keyframes la-sleep {
+  0%, 100% { stroke-dasharray: 342 18; stroke-dashoffset: 18; }
+  50% { stroke-dasharray: 336 24; stroke-dashoffset: 15; }
+}
+@keyframes la-dream {
+  0% { transform: translate(0, 2px) scale(0.75); opacity: 0; }
+  35% { opacity: 0.72; }
+  100% { transform: translate(4px, -7px) scale(1.1); opacity: 0; }
+}
+
+/* ── 手势与微动作（叠加层，不改语义色） ────────────────────── */
+.live-atoll[data-act="blink"] .la-eyes-open { animation: la-eye-blink 0.42s var(--ease-out) 1; }
+.live-atoll[data-act="blink"] .la-reef,
+.live-atoll[data-act="blink"] .la-reef-rim { animation: la-blink-reef 0.42s var(--ease-out) 1; }
+@keyframes la-eye-blink {
+  0%, 100% { transform: scaleY(1); }
+  45% { transform: scaleY(0.08); }
+}
+@keyframes la-blink-reef {
+  0%, 100% { stroke-dasharray: 306 54; stroke-dashoffset: 0; }
+  45% { stroke-dasharray: 330 30; stroke-dashoffset: 12; }
+}
+
+.live-atoll[data-act="gaze"] .la-bead { animation: la-glance-bead 1.6s var(--ease-out) 1; }
+.live-atoll[data-act="gaze"] .la-face { animation: la-glance-face 1.6s var(--ease-out) 1; }
+@keyframes la-glance-bead {
+  0%, 100% { transform: rotate(0deg); }
+  24% { transform: rotate(18deg); }
+  66% { transform: rotate(-16deg); }
+}
+@keyframes la-glance-face {
+  0%, 100% { transform: translate(0, 0); }
+  24% { transform: translate(3.2px, -0.8px); }
+  66% { transform: translate(-3px, 0.6px); }
+}
+
+.live-atoll[data-act="tide"] .la-pool { animation: la-tide-pool 3.2s ease-in-out 1; }
+.live-atoll[data-act="tide"] .la-svg { animation: la-tide-svg 3.2s ease-in-out 1; }
+.live-atoll[data-act="tide"] .la-core { animation: la-tide-core 3.2s ease-in-out 1; }
+@keyframes la-tide-pool {
+  0%, 100% { transform: scale(0.985); opacity: 0.54; }
+  45% { transform: scale(1.08); opacity: 0.96; }
+}
+@keyframes la-tide-svg {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.05); }
+}
+@keyframes la-tide-core {
+  0%, 100% { transform: translateY(0); }
+  45% { transform: translateY(-2.2px); }
+}
+
+.live-atoll[data-act="scan"] .la-sweep { opacity: 0.68; animation: la-spin 1.6s linear 1; }
+.live-atoll[data-act="scan"] .la-orbit { animation: la-spin 1.6s cubic-bezier(0.4, 0, 0.6, 1) 1; }
+.live-atoll[data-act="scan"] .la-eyes-open { transform: scale(1, 0.72); }
+
+/* 愉悦 happy = 手势 hop：换弯眼 ◠ ◠ + 弹性上跳 + 星芒 */
+.live-atoll[data-act="hop"] .la-eyes-open,
+.live-atoll[data-act="hop"] .la-eyes-sleep,
+.live-atoll[data-act="hop"] .la-eyes-err { opacity: 0; }
+.live-atoll[data-act="hop"] .la-eyes-happy { opacity: 1; }
+.live-atoll[data-act="hop"] .la-svg { animation: la-hop 0.62s var(--ease-spring) 1; }
+.live-atoll[data-act="hop"] .la-pool { animation: la-hop-pool 0.62s var(--ease-out) 1; }
+.live-atoll[data-act="hop"] .la-pearl-grp { animation: la-hop-pearl 0.62s var(--ease-spring) 1; }
+.live-atoll[data-act="hop"] .la-reef,
+.live-atoll[data-act="hop"] .la-reef-rim { animation: la-hop-reef 0.62s ease-out 1; }
+.live-atoll[data-act="hop"] .la-sparks { animation: la-hop-sparks 0.62s var(--ease-out) 1; }
+@keyframes la-hop {
+  0% { transform: translateY(0) scale(1); }
+  28% { transform: translateY(-7%) scale(1.03, 1.05); }
+  58% { transform: translateY(1.5%) scale(1.05, 0.95); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes la-hop-pool {
+  0% { transform: scale(1); opacity: 0.62; }
+  32% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); opacity: 0.62; }
+}
+@keyframes la-hop-pearl {
+  0%, 100% { transform: scale(1); }
+  35% { transform: scale(1.24); }
+}
+@keyframes la-hop-reef {
+  0%, 100% { stroke-dasharray: 306 54; stroke-dashoffset: 0; }
+  40% { stroke-dasharray: 282 78; stroke-dashoffset: -12; }
+}
+@keyframes la-hop-sparks {
+  0% { opacity: 0; transform: scale(0.5); }
+  35% { opacity: 0.95; transform: scale(1.08); }
+  100% { opacity: 0; transform: scale(1.25); }
+}
+
+/* ── 2. 面板 hero 按钮（唯一入口，Enter/Space 同效） ────────── */
+.ast-hero-atoll {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ast-hero-atoll:focus-visible { outline: 2px solid var(--st-idle); outline-offset: 2px; }
+.ast-hero-atoll .live-atoll { pointer-events: none; }
+.ast-hero-atoll:hover .live-atoll .la-svg { transform: scale(1.05); }
+
+.bi[data-item="assistant"] { height: 36px; padding: 0 2px; gap: 0; border-radius: 18px; }
+
+/* ── 3. 岛下云朵气泡 ──────────────────────────────────────── */
+.atoll-cloud-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  padding: 22px 4px 0 0;
+  pointer-events: none;
+}
+.atoll-cloud-wrap[hidden],
+.atoll[data-mode="busy"] .atoll-cloud-wrap,
+.atoll[data-edge="left"] .atoll-cloud-wrap,
+.atoll[data-edge="right"] .atoll-cloud-wrap,
+.atoll.paused .atoll-cloud-wrap { display: none; }
+
+.atoll-cloud {
+  --la-st: var(--st-wait);
+  position: relative;
+  pointer-events: auto;
+  display: inline-flex;
+  max-width: min(calc(100% - 12px), 380px);
+  filter: drop-shadow(0 5px 12px color-mix(in srgb, var(--shell-bg) 42%, transparent))
+    drop-shadow(0 0 1px var(--shell-border));
+  animation: ac-float 8.4s ease-in-out infinite;
+  transition: transform 0.2s ease;
+}
+.atoll-cloud.busy { --la-st: var(--st-run); }
+.atoll-cloud.warn { --la-st: var(--st-wait); }
+.atoll-cloud.idle { --la-st: var(--st-idle); }
+.atoll-cloud:hover { transform: translateY(-1px) scale(1.015); }
+
+.ac-body {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 6px 30px 6px 14px;
+  border-radius: 20px;
+  background: var(--shell-bg);
+  color: var(--t1);
+  font-size: var(--fs-sm);
+  line-height: 1.38;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--la-st) 45%, transparent);
+}
+.atoll-cloud.idle .ac-body { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--la-st) 16%, transparent); }
+.ac-body:focus-visible { outline: 2px solid var(--st-wait); outline-offset: 2px; }
+
+.ac-puff {
+  position: absolute;
+  z-index: 1;
+  border-radius: 50%;
+  background: var(--shell-bg);
+  pointer-events: none;
+}
+.ac-puff-1 { width: 24px; height: 22px; top: -9px; left: 14px; }
+.ac-puff-2 { width: 34px; height: 28px; top: -13px; left: 30px; }
+.ac-puff-3 { width: 28px; height: 23px; top: -10px; right: 32px; }
+.ac-puff-4 { width: 22px; height: 18px; top: -7px; right: 12px; }
+
+.ac-tail {
+  position: absolute;
+  z-index: 1;
+  border-radius: 50%;
+  background: var(--shell-bg);
+  box-shadow: inset 0 0 3px color-mix(in srgb, var(--la-st) 22%, transparent);
+  pointer-events: none;
+}
+.ac-tail-md { width: 9px; height: 9px; top: -14px; right: 16px; }
+.ac-tail-sm { width: 5px; height: 5px; top: -21px; right: 12px; }
+
+.ac-dot {
+  position: relative;
+  z-index: 2;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--la-st);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--la-st) 80%, transparent);
+}
+.atoll-cloud.busy .ac-dot { animation: la-dot-pulse 1.2s ease-in-out infinite; }
+
+.ac-txt {
+  position: relative;
+  z-index: 2;
+  white-space: normal;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ac-dots { display: inline-flex; align-items: center; gap: 2px; flex: none; margin-left: 2px; }
+.ac-dots[hidden] { display: none; }
+.ac-dots i { width: 3px; height: 3px; border-radius: 50%; background: color-mix(in srgb, var(--la-st) 32%, transparent); }
+.ac-dots i.on { background: var(--la-st); }
+
+.ac-close {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--t2);
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.ac-close:hover { opacity: 1; background: var(--hover); color: var(--t1); }
+.ac-close:focus-visible { outline: 2px solid var(--st-wait); outline-offset: 1px; }
+
+@keyframes la-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+@keyframes ac-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+/* ── 4. 通用视障工具类 + 降级 ─────────────────────────────── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-atoll,
+  .live-atoll * { animation: none !important; transition: none !important; }
+  .live-atoll .la-ripple,
+  .live-atoll .la-sweep,
+  .live-atoll .la-zzz,
+  .live-atoll .la-sparks { display: none; }
+  .live-atoll[data-mood="alert"] .la-reef,
+  .live-atoll[data-mood="alert"] .la-reef-glow,
+  .live-atoll[data-mood="alert"] .la-reef-rim { stroke-dasharray: 288 72; stroke-dashoffset: -9; }
+  .live-atoll[data-mood="err"] .la-reef,
+  .live-atoll[data-mood="err"] .la-reef-glow,
+  .live-atoll[data-mood="err"] .la-reef-rim { stroke-dasharray: 330 30; stroke-dashoffset: 12; }
+  .live-atoll[data-mood="sleep"] .la-reef,
+  .live-atoll[data-mood="sleep"] .la-reef-glow,
+  .live-atoll[data-mood="sleep"] .la-reef-rim { stroke-dasharray: 342 18; stroke-dashoffset: 18; }
+  .atoll-cloud,
+  .atoll-cloud * { animation: none !important; transition: none !important; }
+}

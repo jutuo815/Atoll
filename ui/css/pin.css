@@ -43,19 +43,24 @@ body {
   right: 5px;
   width: 22px;
   height: 22px;
-  border: 0;
+  border: 1px solid var(--shell-border);
   border-radius: 50%;
-  background: var(--shell-elevated);
-  color: var(--on-deep);
-  font: 12px/22px system-ui, sans-serif;
+  background: var(--surface-2);
+  color: var(--t1);
+  box-shadow: var(--shadow-card, var(--shadow-shell));
+  font: 12px/20px system-ui, sans-serif;
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
   z-index: 2;
 }
-#pin:hover #x {
+#pin:hover #x,
+#pin:focus-within #x,
+#x:focus-visible {
   opacity: 1;
 }
 #x:hover {
   background: var(--st-err);
+  color: var(--on-deep);
+  border-color: transparent;
 }

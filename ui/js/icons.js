@@ -32,11 +32,11 @@
     off: "--st-off",
   };
   const BEAN_FALLBACK = {
-    run: "#30c48d",
-    wait: "#e8a838",
-    err: "#e5534b",
-    idle: "#4fd1c5",
-    off: "#525866",
+    run: "#34d399",
+    wait: "#f0b443",
+    err: "#f26b63",
+    idle: "#5eead4",
+    off: "#687082",
   };
   const RING_PATH = "M 812.70 402.55 A 320 320 0 1 1 621.45 211.30";
 

@@ -40,7 +40,7 @@
 .chip b {
   font-weight: 500;
   color: var(--t3);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   margin-left: 2px;
 }
 
@@ -77,7 +77,7 @@
 }
 
 .sch-acts .dim {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
@@ -88,7 +88,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--t1);
   padding: 0 0 8px;
 }
@@ -113,7 +113,7 @@
 }
 
 .sch-run span {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
 }
@@ -140,26 +140,26 @@
 }
 
 .sch-d {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--t1);
 }
 
 .sch-n {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--t2);
   font-variant-numeric: tabular-nums;
 }
 
 .sch-mb {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
 }
 
 .sch-h {
   margin: 12px 0 4px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   letter-spacing: 0.02em;
 }
@@ -176,7 +176,7 @@
   padding: 6px 8px;
   margin: 0 -8px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 
 .sch-file:hover {
@@ -196,7 +196,7 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--t3);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -206,7 +206,7 @@
 
 .sch-fa {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -214,7 +214,7 @@
 
 .sch-cur {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
@@ -238,22 +238,26 @@
   height: 28px;
   padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   background: var(--shell-elevated);
   color: var(--t1);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   cursor: pointer;
-  transition: background 140ms ease;
+  transition: background var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out);
 }
 
 .sh-new:hover {
   background: var(--active-pill);
 }
 
+.sh-new:active {
+  transform: scale(0.97);
+}
+
 .sh-new span {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-weight: 400;
   color: var(--t3);
   font-variant-numeric: tabular-nums;
@@ -263,13 +267,13 @@
   height: 28px;
   padding: 0 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out);
 }
 
 .sh-dir:hover {
@@ -277,9 +281,13 @@
   color: var(--t1);
 }
 
+.sh-dir:active {
+  transform: scale(0.97);
+}
+
 .sh-count {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
 }
@@ -334,7 +342,7 @@
 
 .sh-noimg {
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--t3);
 }
 
@@ -351,21 +359,21 @@
 }
 
 .sh-dim {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--t1);
   font-variant-numeric: tabular-nums;
 }
 
 .sh-meta {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   font-variant-numeric: tabular-nums;
 }
 
 /* 译文结果：引用块形式清爽展开 */
 .sh-tr {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--t2);
   margin-top: 5px;
@@ -390,7 +398,7 @@
 
 .sh-tr-c {
   margin-left: 7px;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--st-run);
   white-space: nowrap;
 }
@@ -401,7 +409,7 @@
 
 /* 截图 OCR 认出来的文字（也是搜索索引的来源） */
 .sh-ocr {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--t2);
   margin-top: 4px;
@@ -424,13 +432,15 @@
   display: flex;
   gap: 2px;
   padding: 3px;
-  border-radius: 8px;
+  border-radius: var(--r-row);
   background: color-mix(in srgb, var(--shell-bg) 90%, transparent);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  backdrop-filter: var(--shell-backdrop, none);
+  border: 1px solid var(--divider);
+  box-shadow: var(--shadow-card, 0 2px 10px rgba(0, 0, 0, 0.18));
   opacity: 0;
   transform: translateY(-2px);
   pointer-events: none;
-  transition: opacity 140ms ease, transform 140ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .sh-row:hover .sh-acts,
@@ -444,18 +454,22 @@
   height: 22px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-ctrl);
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out);
 }
 
 .sh-act:hover {
   background: var(--hover);
   color: var(--t1);
+}
+
+.sh-act:active {
+  transform: scale(0.95);
 }
 
 .sh-act.tr:hover {

@@ -310,20 +310,24 @@
 
   /* ── 小控件生成器 ─────────────────────────────────────────── */
   f.seg = (act, cur, opts) =>
-    `<div class="seg-ctl">${opts
-      .map(
-        (o) =>
-          `<button class="seg-btn${String(o.v) === String(cur) ? " on" : ""}" data-act="${act}" data-val="${f.esc(
-            String(o.v)
-          )}">${f.esc(o.label)}</button>`
-      )
+    `<div class="seg-ctl" role="group">${opts
+      .map((o) => {
+        const isOn = String(o.v) === String(cur);
+        return `<button type="button" class="seg-btn${isOn ? " on" : ""}" data-act="${act}" data-val="${f.esc(
+          String(o.v)
+        )}" aria-pressed="${isOn ? "true" : "false"}">${f.esc(o.label)}</button>`;
+      })
       .join("")}</div>`;
 
   f.sw = (act, on, extra) =>
-    `<button class="sw${on ? " on" : ""}" data-act="${act}" ${extra || ""} aria-pressed="${on ? "true" : "false"}"><i></i></button>`;
+    `<button type="button" role="switch" class="sw${on ? " on" : ""}" data-act="${act}" ${extra || ""} aria-checked="${
+      on ? "true" : "false"
+    }"><i></i></button>`;
 
   f.chip = (label, attrs, on) =>
-    `<button class="chip${on ? " on" : ""}" ${attrs || ""}>${f.esc(label)}</button>`;
+    `<button type="button" class="chip${on ? " on" : ""}" ${attrs || ""}${on ? ' aria-pressed="true"' : ""}>${f.esc(
+      label
+    )}</button>`;
 
   /** 通用设置行：简洁单行标题（desc 仅保留到搜索索引，不占视觉版面） */
   f.row = (label, desc, control, meta) => {

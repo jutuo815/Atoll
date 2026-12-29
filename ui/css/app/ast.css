@@ -1,0 +1,277 @@
+/* 环礁助手 · 共用组件（抽屉面板 + 独立窗）
+ *
+ * 1) .ast-ring      「环 + 豆」复选钮：空环 = 未完成，环内落豆 = 已完成
+ * 2) .ast-row       待办 / 记忆行；.ast-due 到期胶囊（overdue / soon / today / later）
+ * 3) .ast-grp       分组（逾期 / 今天 / 随时 / 之后 / 已完成）
+ * 4) .ast-ro        仪表读数（标签 10px + 数值 15px）
+ * 5) .ast-state     状态胶囊（与活的环礁同一套语义色）
+ * 6) .ast-hero-bar  面板顶部：环礁 hero + 标题 + 读数
+ *
+ * 全量走主题变量，零独立颜色字面量。
+ */
+
+/* ── 1. 环豆复选钮 ─────────────────────────────────────────── */
+.ast-ring {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 -2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--t3);
+  cursor: pointer;
+  transition: color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
+}
+.ast-ring svg {
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+}
+.ast-ring .ast-ring-o {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+.ast-ring .ast-ring-i {
+  fill: currentColor;
+  stroke: none;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transform: scale(0.2);
+  transition: opacity var(--dur-fast) ease, transform var(--dur-base) var(--ease-spring);
+}
+.ast-ring:hover { color: var(--t1); transform: scale(1.08); }
+.ast-ring.on { color: var(--st-idle); }
+.ast-ring.on .ast-ring-i { opacity: 1; transform: scale(1); }
+.ast-ring:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ── 2. 行 ─────────────────────────────────────────────────── */
+.ast-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: var(--r-row);
+  background: var(--surface-hover);
+  color: var(--t1);
+  font-size: var(--fs-md);
+  transition: background var(--dur-fast) ease;
+}
+.ast-row:hover { background: var(--surface-3); }
+.ast-row.done .ast-ttl {
+  color: var(--t3);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--t3) 60%, transparent);
+}
+.ast-ttl {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.ast-due {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  color: var(--t2);
+  background: color-mix(in srgb, var(--t2) 12%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.ast-due.overdue {
+  color: var(--st-err);
+  background: color-mix(in srgb, var(--st-err) 14%, transparent);
+}
+.ast-due.soon {
+  color: var(--st-wait);
+  background: color-mix(in srgb, var(--st-wait) 14%, transparent);
+}
+.ast-due.today {
+  color: var(--st-idle);
+  background: color-mix(in srgb, var(--st-idle) 14%, transparent);
+}
+.ast-cat {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-2xs);
+  color: var(--t2);
+}
+.ast-x-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-ctrl);
+  background: transparent;
+  color: var(--t3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+.ast-x-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.ast-row:hover .ast-x-btn,
+.ast-row:focus-within .ast-x-btn { opacity: 1; }
+.ast-x-btn:hover { color: var(--st-err); background: color-mix(in srgb, var(--st-err) 12%, transparent); }
+.ast-x-btn:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ── 3. 分组 ───────────────────────────────────────────────── */
+.ast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.ast-grp {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ast-grp + .ast-grp { margin-top: 8px; }
+.ast-grp-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.06em;
+  color: var(--t3);
+}
+.ast-grp-h i {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.ast-grp.done .ast-row { background: transparent; }
+.ast-empty {
+  padding: 10px 2px;
+  font-size: var(--fs-sm);
+  color: var(--t3);
+}
+
+/* ── 4. 仪表读数 ───────────────────────────────────────────── */
+.ast-ro {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.ast-ro-i {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ast-ro-i b {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+.ast-ro-i span {
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.06em;
+  color: var(--t3);
+  white-space: nowrap;
+}
+.ast-ro-i.warn b { color: var(--st-wait); }
+.ast-ro-i.bad b { color: var(--st-err); }
+
+/* ── 5. 状态胶囊 ───────────────────────────────────────────── */
+.ast-state {
+  --la-st: var(--st-idle);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 6px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  color: var(--t2);
+  background: color-mix(in srgb, var(--la-st) 10%, transparent);
+  white-space: nowrap;
+}
+.ast-state i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--la-st);
+}
+.ast-state[data-mood="think"],
+.ast-state[data-mood="speak"] { --la-st: var(--st-run); }
+.ast-state[data-mood="alert"] { --la-st: var(--st-wait); }
+.ast-state[data-mood="err"] { --la-st: var(--st-err); }
+.ast-state[data-mood="sleep"] { --la-st: var(--st-off); }
+
+/* ── 6. 面板顶部 ───────────────────────────────────────────── */
+.ast-hero-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.ast-hero-meta {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ast-hero-meta b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--t1);
+}
+.ast-hero-meta > span {
+  font-size: var(--fs-sm);
+  color: var(--t3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ast-hero-bar .ast-ro { flex: none; }
+.ast-hero-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: var(--fs-2xs);
+  color: var(--t3);
+}
+.ast-hero-foot kbd {
+  padding: 0 4px;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-ctrl);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--t2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ast-ring,
+  .ast-ring .ast-ring-i,
+  .ast-x-btn,
+  .ast-row { transition: none; }
+}

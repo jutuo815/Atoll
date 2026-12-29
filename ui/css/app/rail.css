@@ -223,7 +223,7 @@ html[data-radius="square"] .atoll[data-edge="right"][data-mode="busy"] .shell {
 
 .atoll[data-edge="left"] .bar .clock .clk-hm,
 .atoll[data-edge="right"] .bar .clock .clk-hm {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   letter-spacing: -0.02em;
 }
 

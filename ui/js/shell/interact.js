@@ -173,10 +173,7 @@
 
     const item = base.closest("[data-item]");
     if (item) {
-      if (item.dataset.item === "assistant") {
-        I.invoke("assistant_open", { seed: "" }).catch(() => {});
-        return;
-      }
+      // 与其它条目一致：点击 = 展开抽屉并定位到该模块面板（打开独立窗由面板 hero 按钮 / 云朵 / 热键承担）
       f.gotoModule(item.dataset.item);
       return;
     }
@@ -279,7 +276,21 @@
       f.renderPanel(true);
       f.scheduleMeasure();
     }
-    if (bar.querySelector(`.bi[data-item="${id}"]`)) f.renderBar();
+    const bi = bar.querySelector(`.bi[data-item="${id}"]`);
+    if (bi) {
+      const spec = I.registry.get(id);
+      // 持久条目（assistant 带 syncBar）：只同步属性，不重建节点；agents 还要量宽 / 重排，仍走 renderBar
+      if (spec && typeof spec.syncBar === "function" && id !== "agents") {
+        const snap = I.store.get(id);
+        try {
+          spec.syncBar(bi, { data: snap.data, snap, esc: I.esc, hhmm: I.hhmm });
+        } catch (e) {
+          I.log(`syncBar ${id} 异常 ${e && e.message}`);
+        }
+      } else {
+        f.renderBar();
+      }
+    }
   });
 
   /* ── 配置联动：主题 / 语言 / 外观 / 停靠边 ─────────────── */

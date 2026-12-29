@@ -1,0 +1,168 @@
+<!doctype html>
+<!--
+  环礁助手 · 抽屉面板预览（开发用，不参与运行时）
+  假桥 = dev/preview/preview-data.js + assistant-fake.js；界面走 ui/ 同一套 css/js。
+  用法：assistant-panel.html?theme=ink|porcelain|aurora&lang=zh|en
+-->
+<html lang="zh-CN" data-theme="ink">
+  <head>
+    <meta charset="utf-8" />
+    <title>Atoll 助手面板预览</title>
+    <link rel="stylesheet" href="../../ui/css/themes.css" />
+    <link rel="stylesheet" href="../../ui/css/app/base.css" />
+    <link rel="stylesheet" href="../../ui/css/app/panel.css" />
+    <link rel="stylesheet" href="../../ui/css/app/frame.css" />
+    <link rel="stylesheet" href="../../ui/css/app/rail.css" />
+    <link rel="stylesheet" href="../../ui/css/app/agent.css" />
+    <link rel="stylesheet" href="../../ui/css/app/agents.css" />
+    <link rel="stylesheet" href="../../ui/css/app/weather.css" />
+    <link rel="stylesheet" href="../../ui/css/app/calendar.css" />
+    <link rel="stylesheet" href="../../ui/css/app/quota-page.css" />
+    <link rel="stylesheet" href="../../ui/css/app/clipboard.css" />
+    <link rel="stylesheet" href="../../ui/css/app/search-shot.css" />
+    <link rel="stylesheet" href="../../ui/css/app/bar-extras.css" />
+    <link rel="stylesheet" href="../../ui/css/app/atoll.css" />
+    <link rel="stylesheet" href="../../ui/css/app/ast.css" />
+    <link rel="stylesheet" href="../../ui/css/quota.css" />
+    <style>
+      body { background: #26272b; margin: 0; }
+      html[data-theme="porcelain"] body { background: #dfe3ea; }
+      html[data-theme="aurora"] body { background: #1a2233; }
+    </style>
+  </head>
+  <body>
+    <div id="atoll" class="atoll" data-mode="quiet" data-docked="1" data-edge="top">
+      <div class="shell">
+        <header class="bar" id="bar">
+          <span class="seg lead" id="bar-lead"></span>
+          <span class="seg left" id="bar-left"></span>
+          <span class="spring"></span>
+          <span class="seg right" id="bar-right"></span>
+          <button class="collapse" id="collapse" data-no-drag title="收起" aria-label="收起">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 14.5 12 9l5.5 5.5" /></svg>
+          </button>
+        </header>
+        <div class="drawer" id="drawer" aria-hidden="true">
+          <div class="drawer-inner" id="drawer-inner">
+            <div class="divider"></div>
+            <section class="panel" id="panel">
+              <div class="pbody" id="pbody"></div>
+              <div class="dots" id="dots"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="./assistant-fake.js"></script>
+    <script src="./preview-data.js"></script>
+    <script>
+      /* 把助手模块的假快照 / 命令接到 preview-data 的假桥上 */
+      (function () {
+        const T = window.__TAURI__;
+        const base = T.core.invoke;
+        const F = window.__AST_FAKE__;
+        const q = new URLSearchParams(location.search);
+        const now = Date.now();
+        const pending = F.state.todos.filter((t) => !t.done);
+        const snap = {
+          id: "assistant",
+          status: "ok",
+          seq: 3,
+          took_ms: 1,
+          error: null,
+          updated_at: now % 86400000,
+          data: {
+            pending_count: pending.length,
+            next_todo: pending[0] || null,
+            todos: pending.slice(0, 8),
+            memories_count: F.state.memories.length,
+            due_reminders: [],
+            api_ready: F.state.api_ready,
+            voice_remind: true,
+            headline: null,
+          },
+        };
+        T.core.invoke = async (cmd, args) => {
+          if (cmd === "snapshot_all") {
+            const r = await base(cmd, args);
+            r.modules = r.modules.filter((m) => m.id !== "assistant");
+            r.modules.push(snap);
+            r.catalog = r.catalog.filter((c) => c.id !== "assistant");
+            r.catalog.push({
+              id: "assistant",
+              title: "环礁助手",
+              enabled: true,
+              status: "ok",
+              interval_ms: 15000,
+              cost: { threads: 1, handles: 0, watchers: 0 },
+              threads_live: 1,
+            });
+            return r;
+          }
+          if (cmd === "get_config") {
+            const c = await base(cmd, args);
+            c.bar = c.bar || {};
+            c.bar.right = ["calendar", "assistant"];
+            c.hotkeys = { assistant: "Ctrl+Alt+A" };
+            c.ui = c.ui || {};
+            if (q.get("lang")) c.ui.lang = q.get("lang");
+            return c;
+          }
+          if (cmd === "assistant_open" || cmd === "assistant_toggle_todo" || cmd === "assistant_ack_reminder") {
+            window.__lastInvoke = [cmd, args];
+            return null;
+          }
+          return base(cmd, args);
+        };
+      })();
+    </script>
+    <script src="../../ui/js/core/ns.js"></script>
+    <script src="../../ui/js/icons.js"></script>
+    <script src="../../ui/js/core/cfg.js"></script>
+    <script src="../../ui/js/core/registry.js"></script>
+    <script src="../../ui/js/core/store.js"></script>
+    <script src="../../ui/js/core/clockbus.js"></script>
+    <script src="../../ui/js/core/frame.js"></script>
+    <script src="../../ui/js/core/theme.js"></script>
+    <script src="../../ui/js/core/i18n.js"></script>
+    <script src="../../ui/js/core/appearance.js"></script>
+    <script src="../../ui/js/shared/notify-sound.js"></script>
+    <script src="../../ui/js/shared/atoll-state.js"></script>
+    <script src="../../ui/js/shared/atoll-mark.js"></script>
+    <script src="../../ui/js/shared/ast-view.js"></script>
+    <script src="../../ui/js/modules/calendar.js"></script>
+    <script src="../../ui/js/modules/assistant.js"></script>
+    <script src="../../ui/js/modules/agents-dom.js"></script>
+    <script src="../../ui/js/modules/agents.js"></script>
+    <script src="../../ui/js/modules/quota.js"></script>
+    <script src="../../ui/js/modules/weather.js"></script>
+    <script src="../../ui/js/modules/clipboard.js"></script>
+    <script src="../../ui/js/modules/search.js"></script>
+    <script src="../../ui/js/modules/clip.js"></script>
+    <script src="../../ui/js/modules/demo.js"></script>
+    <script src="../../ui/js/shell/bridge.js"></script>
+    <script src="../../ui/js/shell/bar.js"></script>
+    <script src="../../ui/js/shell/panel.js"></script>
+    <script src="../../ui/js/shell/menus.js"></script>
+    <script src="../../ui/js/shell/panel-actions.js"></script>
+    <script src="../../ui/js/shell/drag.js"></script>
+    <script src="../../ui/js/shell/interact.js"></script>
+    <script>
+      (function () {
+        setTimeout(() => {
+          Atoll.theme.apply(Atoll.cfg.get().theme);
+          const f = Atoll.shell;
+          const idx = Atoll.__shell && Atoll.__shell.f ? Atoll.__shell.f.idxOf("assistant") : -1;
+          if (idx >= 0) f.expand(idx);
+          setTimeout(() => {
+            const st = f.state();
+            document.body.style.width = st.winW + "px";
+            document.body.style.height = st.winH + "px";
+            document.body.style.overflow = "hidden";
+          }, 260);
+        }, 600);
+      })();
+    </script>
+  </body>
+</html>

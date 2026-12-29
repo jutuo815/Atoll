@@ -17,13 +17,24 @@
   --font-display: "Segoe UI Variable Display", "Inter", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
 
-  /* ── 6 级严格字号阶梯（消灭 10.5 / 11.5 / 12.5 / 13.5 碎片）── */
+  /* ── 6 级严格字号阶梯 + 显示数字字号（消灭 10.5 / 11.5 / 12.5 / 13.5 碎片）── */
   --fs-2xs: 10px;   /* 极微角标、键帽 */
   --fs-xs: 11px;    /* 辅助元信息、时间戳、分组小标 */
   --fs-sm: 12px;    /* 次级正文、按钮、标签 */
   --fs-md: 13px;    /* 标准列表项、表单标签 */
   --fs-lg: 15px;    /* 窗口大标题、搜索输入 */
+  --fs-clk: 19px;   /* 顶栏电子表时分 */
+  --fs-xl: 20px;    /* 倒计时读数、天气度标 */
+  --fs-2xl: 28px;   /* 万年历大标题 */
   --fs-hero: 30px;  /* 天气温度 / 日历大日期 */
+
+  /* ── 4px / 8px 节奏间距 ── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
 
   /* ── 同心圆角体系：R_inner = max(4, R_outer - padding) ── */
   --r-shell: 20px;  /* 顶栏外壳 */
@@ -39,6 +50,10 @@
   --dur-fast: 120ms;
   --dur-base: 200ms;
   --dur-slow: 280ms;
+
+  /* ── 全局焦点环 ── */
+  --focus-ring: var(--accent);
+  --focus-glow: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 [data-theme="ink"] {
@@ -54,8 +69,17 @@
   --shell-bg: var(--surface-0);
   --shell-elevated: var(--surface-1);
   --shell-border: rgba(255, 255, 255, 0.11);
+  --border-hover: rgba(255, 255, 255, 0.20);
   --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
   --shell-highlight: var(--shell-rim);
+  --shadow-card: 0 2px 8px -2px rgba(0, 0, 0, 0.34);
+  --scroll-thumb: rgba(135, 143, 158, 0.32);
+  --scroll-thumb-hover: rgba(135, 143, 158, 0.56);
+  --wait-row-bg: linear-gradient(90deg, rgba(240, 180, 67, 0.12) 0%, rgba(240, 180, 67, 0.05) 100%);
+  --wait-row-border: inset 0 0 0 1px rgba(240, 180, 67, 0.34);
+  --go-bg: linear-gradient(180deg, #f5c35b 0%, #e19d2b 100%);
+  --go-shadow: inset 0 1px 0 rgba(255, 248, 224, 0.5), 0 1px 6px rgba(240, 180, 67, 0.28);
+  --stat-rim: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-shell:
     0 0 0 1px rgba(0, 0, 0, 0.55),
     0 4px 10px -2px rgba(0, 0, 0, 0.42),
@@ -64,28 +88,28 @@
   --hover: var(--surface-hover);
   --active-pill: var(--surface-3);
 
-  /* ── 三级文字灰阶 ── */
+  /* ── 三级文字灰阶（WCAG AA/AAA 校准）── */
   --t1: #f5f6f8;
-  --t2: #9ba1ae;
-  --t3: #626876;
+  --t2: #a6adbb;
+  --t3: #878f9e;
 
   /* ── 环礁本体线色 ── */
   --mk-ring: rgba(240, 244, 250, 0.78);
 
-  /* ── Agent 五态（低噪仪器色 · 收紧饱和度）── */
-  --st-run: #30c48d; /* 工作中：低噪翡翠绿 */
-  --st-wait: #e8a838; /* 等你处理：温润琥珀金 */
-  --st-err: #e5534b; /* 异常报错：高级朱砂红 */
-  --st-idle: #4fd1c5; /* 在线待命：品牌环礁青 */
-  --st-off: #525866; /* 未运行：冷灰 */
+  /* ── Agent 五态（低噪仪器色 · AA 校准）── */
+  --st-run: #34d399; /* 工作中：低噪翡翠绿 */
+  --st-wait: #f0b443; /* 等你处理：温润琥珀金 */
+  --st-err: #f26b63; /* 异常报错：高级朱砂红 */
+  --st-idle: #5eead4; /* 在线待命：品牌环礁青 */
+  --st-off: #687082; /* 未运行：冷灰 */
 
   /* 语义别名：历史悬空变量补齐（--st-ok / --st-warn） */
   --st-ok: var(--st-run);
   --st-warn: var(--st-wait);
 
   /* ── 品牌交互主色（引导页 / 主 CTA / 焦点环统一）── */
-  --accent: #5e8bff;
-  --on-accent: #14110a;
+  --accent: #6b96ff;
+  --on-accent: #0b1020;
 
   /* ── 词元构成三色（替代硬编码紫字面量）── */
   --tok-in: var(--wx-blue);
@@ -137,6 +161,39 @@
   --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
 }
 
+/* ── 全局无障碍焦点环（全 9 窗口继承，统一 2px 清晰指示）── */
+:where(button, [role="button"], [role="tab"], [role="switch"], a[href], select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+:where(input:not(.s-in):not(.t-in):not(.ast-in)):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* ── 全局「减少动态效果」基线（停用常驻/无限动画，保留可读静态态）── */
+@media (prefers-reduced-motion: reduce) {
+  .agb.run .agb-ring,
+  .badge.agent.run .agb-ring,
+  .sk i,
+  .sch-run i,
+  .pbody.fade {
+    animation: none !important;
+  }
+
+  .sk i {
+    opacity: 0.72;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 [data-theme="porcelain"] {
   /* ── 5 级 Surface Elevation（温润瓷 · 极微暖石基底，白卡上浮）── */
   --surface-0: #f5f6f8;
@@ -150,8 +207,17 @@
   --shell-bg: var(--surface-0);
   --shell-elevated: var(--surface-1);
   --shell-border: rgba(15, 23, 42, 0.09);
+  --border-hover: rgba(15, 23, 42, 0.18);
   --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --shell-highlight: var(--shell-rim);
+  --shadow-card: 0 2px 6px -1px rgba(15, 23, 42, 0.08);
+  --scroll-thumb: rgba(94, 102, 117, 0.28);
+  --scroll-thumb-hover: rgba(94, 102, 117, 0.50);
+  --wait-row-bg: linear-gradient(90deg, rgba(180, 83, 9, 0.09) 0%, rgba(180, 83, 9, 0.04) 100%);
+  --wait-row-border: inset 0 0 0 1px rgba(180, 83, 9, 0.28);
+  --go-bg: linear-gradient(180deg, #d97706 0%, #b45309 100%);
+  --go-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 4px rgba(180, 83, 9, 0.24);
+  --stat-rim: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --shadow-shell:
     0 0 0 1px rgba(15, 23, 42, 0.08),
     0 3px 8px -2px rgba(15, 23, 42, 0.12),
@@ -160,20 +226,20 @@
   --hover: var(--surface-hover);
   --active-pill: var(--surface-3);
 
-  /* ── 三级文字灰阶 ── */
+  /* ── 三级文字灰阶（WCAG AA/AAA 校准）── */
   --t1: #111318;
-  --t2: #5a6170;
-  --t3: #8c93a3;
+  --t2: #454c5a;
+  --t3: #5e6675;
 
   /* ── 环礁本体线色（柔和深石墨，消除瓷白底上的硬对比锯齿感）── */
   --mk-ring: rgba(28, 35, 48, 0.72);
 
-  /* ── Agent 五态（浅底压深一档，保证可读）── */
-  --st-run: #059669;
-  --st-wait: #d97706;
-  --st-err: #dc2626;
-  --st-idle: #0d9488;
-  --st-off: #9ca3af;
+  /* ── Agent 五态（浅底压深一档，保证 AA 可读）── */
+  --st-run: #047857;
+  --st-wait: #b45309;
+  --st-err: #c81e1e;
+  --st-idle: #0f766e;
+  --st-off: #6b7280;
 
   /* 语义别名：历史悬空变量补齐 */
   --st-ok: var(--st-run);
@@ -227,6 +293,39 @@
   --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
 }
 
+/* ── 全局无障碍焦点环（全 9 窗口继承，统一 2px 清晰指示）── */
+:where(button, [role="button"], [role="tab"], [role="switch"], a[href], select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+:where(input:not(.s-in):not(.t-in):not(.ast-in)):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* ── 全局「减少动态效果」基线（停用常驻/无限动画，保留可读静态态）── */
+@media (prefers-reduced-motion: reduce) {
+  .agb.run .agb-ring,
+  .badge.agent.run .agb-ring,
+  .sk i,
+  .sch-run i,
+  .pbody.fade {
+    animation: none !important;
+  }
+
+  .sk i {
+    opacity: 0.72;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* ── 极光玻璃（Aurora Glass · 宣传片同款暗黑光学玻璃皮肤）── */
 [data-theme="aurora"] {
   /* ── 5 级 Surface Elevation（暗黑烟熏玻璃 · 极微蓝青光学通透感）── */
@@ -245,8 +344,12 @@
   --shell-bg: var(--surface-0);
   --shell-elevated: var(--surface-1);
   --shell-border: rgba(255, 255, 255, 0.16);
+  --border-hover: rgba(255, 255, 255, 0.24);
   --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
   --shell-highlight: var(--shell-rim);
+  --shadow-card: 0 3px 10px -2px rgba(0, 0, 0, 0.36);
+  --scroll-thumb: rgba(137, 148, 168, 0.34);
+  --scroll-thumb-hover: rgba(137, 148, 168, 0.58);
   --shadow-shell:
     0 0 0 1px rgba(0, 0, 0, 0.60),
     0 4px 10px -2px rgba(0, 0, 0, 0.46),
@@ -264,10 +367,10 @@
   --qbar-glow: 0 0 10px rgba(255, 242, 204, 0.62);
   --stat-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09);
 
-  /* ── 三级文字灰阶 ── */
+  /* ── 三级文字灰阶（WCAG AA/AAA 校准）── */
   --t1: #f7f9fc;
-  --t2: #a5aebf;
-  --t3: #6c7587;
+  --t2: #b2bccd;
+  --t3: #8994a8;
 
   /* ── 环礁本体线色（更清亮的白环质感）── */
   --mk-ring: rgba(245, 249, 255, 0.88);
@@ -284,7 +387,7 @@
 
   /* ── 品牌交互主色 ── */
   --accent: #5eead4;
-  --on-accent: #14110a;
+  --on-accent: #081a18;
 
   /* ── 词元构成三色 ── */
   --tok-in: var(--wx-blue);
@@ -328,4 +431,37 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+}
+
+/* ── 全局无障碍焦点环（全 9 窗口继承，统一 2px 清晰指示）── */
+:where(button, [role="button"], [role="tab"], [role="switch"], a[href], select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+:where(input:not(.s-in):not(.t-in):not(.ast-in)):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* ── 全局「减少动态效果」基线（停用常驻/无限动画，保留可读静态态）── */
+@media (prefers-reduced-motion: reduce) {
+  .agb.run .agb-ring,
+  .badge.agent.run .agb-ring,
+  .sk i,
+  .sch-run i,
+  .pbody.fade {
+    animation: none !important;
+  }
+
+  .sk i {
+    opacity: 0.72;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

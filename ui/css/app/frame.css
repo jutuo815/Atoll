@@ -1,7 +1,7 @@
 /* app.css 拆分产物 · frame.css（由 dev/split-css.cjs 生成，顺序见 index.html） */
 /* ── 框架统一件：骨架 / 状态 / 页脚 / 轻提示 ────────────── */
 .empty {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--t2);
   padding: 14px 0 4px;
   text-align: center;
@@ -10,7 +10,7 @@
 .empty .hint {
   display: block;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--t3);
 }
 
@@ -32,21 +32,26 @@
 .sk i {
   height: 12px;
   border-radius: 4px;
-  background: var(--shell-elevated);
-  animation: sk 1.2s ease-in-out infinite;
+  background: linear-gradient(
+    90deg,
+    var(--surface-1) 25%,
+    var(--surface-2) 50%,
+    var(--surface-1) 75%
+  );
+  background-size: 200% 100%;
+  animation: sk-shimmer 1.4s ease-in-out infinite;
 }
 
 .sk i.s {
   width: 55%;
 }
 
-@keyframes sk {
-  0%,
-  100% {
-    opacity: 0.55;
+@keyframes sk-shimmer {
+  0% {
+    background-position: 200% 0;
   }
-  50% {
-    opacity: 1;
+  100% {
+    background-position: -200% 0;
   }
 }
 
@@ -65,13 +70,13 @@
 }
 
 .state b {
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--t1);
 }
 
 .state span {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--t2);
   line-height: 1.5;
 }
@@ -84,7 +89,7 @@
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--divider);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t3);
   display: flex;
   align-items: center;
@@ -126,6 +131,10 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t1) 12%, transparent);
 }
 
+.pfoot .retry:active {
+  transform: scale(0.97);
+}
+
 .toast {
   position: fixed;
   left: 50%;
@@ -138,7 +147,7 @@
   color: var(--t1);
   box-shadow: var(--shadow-shell);
   border: 1px solid var(--shell-border);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;

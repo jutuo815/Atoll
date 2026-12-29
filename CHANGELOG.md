@@ -2,6 +2,38 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased] · 「活的环礁」重设计（环是礁，豆是灯）
+
+### 视觉与动效
+
+- **活的环礁 V5**：弃用 4 张白瓷 3D 机器人 PNG（约 320KB），改为与品牌 mark 同源的内联 SVG + CSS 动画——开口礁环（`--mk-ring`）+ 环上豆（状态色）+ 潟湖光池 + 声纳/巡检扫掠；零图片解码、零 id/defs/滤镜，ink / porcelain / aurora 三主题与 34px 长条 / 38px 助手窗 / 56px 面板三档统一，静止帧逐像素对齐品牌图标。
+- **六态 + 一手势 + 四微动作**：待命 `--st-idle` / 思考 `--st-run` / 播报 `--st-run` / 提醒 `--st-wait` / 异常 `--st-err` / 小憩 `--st-off`；「愉悦」降级为 `hop` 手势（不改语义色）；眨眼 / 瞥视 / 涨潮 / 巡检只在待命态以递归单定时器低速派发。
+- **降级与无障碍**：支持 `prefers-reduced-motion`（静态缺口读数、停派微动作与视线跟随）；可访问名称随状态更新；面板 hero 改为按钮并可指针视线跟随（±26°，rAF 合并）；云朵提示补 `role=status` 播报、Enter / Space / Esc 键盘操作与 `:focus-visible` 焦点环，关闭按钮不再嵌套在按钮语义内。
+
+### 交互与逻辑
+
+- **统一状态推导**：主窗按 `paused → 播报 → 提醒队列 → 夜间 → 异常 → 思考 → 待命` 七级阶梯派生 mood，思考来自 `agents.summary.running`（4s 保持），异常由 Agent/助手加载失败 1.2s 确认后慢起快落；独立窗按 `播报 → 思考(60s 超时兜底) → 异常 → 待命` 四态。
+- **长条交互统一**：点击长条上的环礁条目改为与其它条目一致——展开抽屉并定位到环礁助手面板；打开独立窗由面板 hero 按钮、既有「打开助手」按钮、云朵点击与 `Ctrl+Alt+A` 承担。
+- **长条节点持久化**：带 `syncBar` 的条目（助手 / Agent）重排时保留节点只更新属性，避免每 2 秒重建导致的动画相位重置。
+- **云朵提醒体验**：按优先级（到期提醒 100 > Agent 待审批 90 > 天气预警 85 > 短临雨雪 80 > 额度告警 70 > 临期待办 60）排序、队列上限 3 条；显示时长按字数 `clamp(2600, 1600+110×字数, 9000)ms`；hover / 聚焦 / 隐藏 / 竖排 / 面板展开 / 全屏时暂停计时且不丢条，恢复至少保留 800ms；多队列显示 3 个进度点。
+- 新增 `ui/js/shared/atoll-state.js`（纯逻辑，22 条单测）与 `ui/js/shared/atoll-mark.js`（唯一 DOM 写入器，10 条单测），`ui/css/app/atoll.css` 承接组件样式；新增 19 个中英 i18n 词条。
+- 设计与体验文档：`dev/preview/live-atoll-design.html`（三主题静态设计板）、`dev/preview/live-atoll-ux-spec.md`（交互与体验规范）。
+
+### 环礁助手形象重设计（独立窗 + 抽屉面板）
+
+- **仪表舱独立窗**：头部改为「礁台」——56px 活的环礁当主角（点击 = hop、指针视线跟随），右侧是标题、状态胶囊与三项读数（待办 / 今日到期 / 记忆）；分段轨道带计数；底部状态栏显示模型是否就绪与打开热键。
+- **对话**：助手消息改为带时间与动作（朗读 / 复制）的读数卡，用户消息为右对齐胶囊；空态时环礁站到台前（76px `stage` 档）并给出三条可点示例；请求在途显示思考占位，失败 / 超时落为异常态。
+- **待办 / 记忆**：新增「环 + 豆」复选钮（完成后环内落豆）、逾期 / 今天 / 随时 / 之后 / 已完成分组、到期胶囊按紧急度着色（逾期红 / 两小时内琥珀 / 今天青 / 之后灰）；记忆行带分类标签；删除钮在悬停或聚焦时出现。
+- **抽屉面板**：hero 旁并列状态胶囊与三项读数，待办列表改用同一套分组与色调（最多 6 条）。
+- **共用层**：新增 `ui/js/shared/ast-view.js`（视图片段，7 条单测）与 `ui/css/app/ast.css`（环豆复选钮 / 行 / 分组 / 读数 / 状态胶囊），独立窗与面板共用同一套片段；新增 27 个中英 i18n 词条；开发预览 `dev/preview/assistant-panel.html`、`dev/preview/gen-assistant-harness.mjs` + `dev/preview/assistant-fake.js`。
+
+### Design System V5 全方位升级（ui-ux-pro-max）
+
+- **设计规范单一事实源**：新增 `design-system/atoll/MASTER.md`，固化三主题色板、WCAG AA/AAA 对比度表、字号/间距/圆角阶梯、动效曲线、焦点与降级规范及硬性约束清单。
+- **主题对比度与全局无障碍基线（`ui/css/themes.css`、`ui/js/icons.js`）**：重新校准 `ink` / `porcelain` / `aurora` 三主题的 `--t2`、`--t3`、四态色与 `--accent`/`--on-accent`，文字与状态色在 `s0`/`s1`/`s2` 表面全部满足 WCAG AA（≥ 4.5:1）；新增 `--fs-clk`/`--fs-xl`/`--fs-2xl`、`--sp-1`..`--sp-6`、`--focus-ring`/`--focus-glow`、`--border-hover`、`--shadow-card`、`--scroll-thumb` 共享 Token；补齐全局 `:focus-visible` 焦点环与 `@media (prefers-reduced-motion: reduce)` 基线。
+- **全窗口视觉与交互一致性**：清零所有样式表中的小数像素字号碎片（`10.5`/`11.5`/`12.5`/`13.5px`）；修复额度面板顶栏按钮居中散落问题并补齐 `aria-expanded`；骨架屏 `.sk i` 升级为平滑光扫 shimmer；全 9 个窗口统一毛玻璃背板（`--shell-backdrop`）、滚动条 Token、`scroll-padding-block` 与 `:active` 按压微反馈；修复 `pin.css` 关闭按钮在 `porcelain` 主题下的白底白字对比度问题；将引导页 Agent 勾选项改为视觉隐藏以支持键盘聚焦切换。
+- **语义化与静态检查清零**：为设置窗与各独立窗补齐 `role="group"`/`aria-pressed`、`role="switch"`/`aria-checked`、`aria-current="page"`、`role="listbox"`/`role="alert"`/`role="status"`、`aria-live`、`aria-label`、`type="button"` 与 `aria-hidden="true"`；将 `emptyHtml`/`historyHtml` 从 `ui/js/modules/agents.js` 迁入 `ui/js/modules/agents-dom.js`（`static-check` 降至 0 错误 0 警告）；新增 `ui/tests/design-system.test.js`（4 条回归测试，总计 93/93 通过）。
+
 ## [0.2.0] · 环礁助手、16 页设置重组、统一热键与安全加固
 
 ### 新功能与体验

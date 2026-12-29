@@ -265,7 +265,16 @@
   color: var(--t2);
   list-style: none;
   user-select: none;
-  padding: 2px 0 4px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: var(--r-ctrl);
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.set-adv-details > summary:hover,
+.q-more-keys > summary:hover {
+  color: var(--t1);
+  background: var(--hover);
 }
 
 .set-adv-details > summary::before,

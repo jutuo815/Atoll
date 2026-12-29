@@ -10,38 +10,38 @@
 <body>
 <div id="wrap">
   <div id="tb">
-    <button data-act="copy" title="复制图片" data-i18n-title="win.cb.copy_title">
+    <button type="button" data-act="copy" title="复制图片" data-i18n-title="win.cb.copy_title">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/></svg>
       <span>复制</span>
     </button>
-    <button data-act="ocr" title="提取文字" data-i18n-title="win.cb.ocr_title">
+    <button type="button" data-act="ocr" title="提取文字" data-i18n-title="win.cb.ocr_title">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6M9 12.5h6M9 16h3.5"/></svg>
       <span>提字</span>
     </button>
-    <button data-act="trans" title="识别并翻译" data-i18n-title="win.cb.trans_title">
+    <button type="button" data-act="trans" title="识别并翻译" data-i18n-title="win.cb.trans_title">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><path d="M12 4c2.6 2.5 2.6 13.5 0 16M12 4c-2.6 2.5-2.6 13.5 0 16"/></svg>
       <span>翻译</span>
     </button>
     <span class="sep"></span>
-    <button data-act="pin" title="置顶贴图" data-i18n-title="win.cb.pin_title">
+    <button type="button" data-act="pin" title="置顶贴图" data-i18n-title="win.cb.pin_title">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4h4l1 6-3 3-3-3z"/><path d="M12 13v7"/></svg>
       <span>置顶</span>
     </button>
-    <button data-act="save" title="保存到 图片\Atoll" data-i18n-title="win.cb.save_title">
+    <button type="button" data-act="save" title="保存到 图片\Atoll" data-i18n-title="win.cb.save_title">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/></svg>
       <span>保存</span>
     </button>
     <span class="grow"></span>
     <span class="sv" id="sz"></span>
-    <button class="x" data-act="close" title="关闭 (Esc)" data-i18n-title="win.cb.close_title">
+    <button type="button" class="x" data-act="close" title="关闭 (Esc)" aria-label="关闭" data-i18n-title="win.cb.close_title" data-i18n-aria="win.cb.close_title">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
   </div>
   <div id="res">
-    <div class="h"><span class="t" id="resT" data-i18n="win.cb.result">结果</span><button data-act="copyText" data-i18n="win.cb.copyText">复制文字</button></div>
+    <div class="h"><span class="t" id="resT" data-i18n="win.cb.result">结果</span><button type="button" data-act="copyText" data-i18n="win.cb.copyText">复制文字</button></div>
     <textarea id="out" readonly></textarea>
   </div>
-  <div id="toast"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="js/core/ns.js"></script>
 <script src="js/core/i18n.js"></script>

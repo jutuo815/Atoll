@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink" data-bd="shell">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>环礁光灵 · 视觉设计板</title>
+    <link rel="stylesheet" href="../../ui/css/themes.css" />
+    <link rel="stylesheet" href="../../ui/css/app/atoll.css" />
+    <style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html { background: var(--surface-0); }
+      body {
+        margin: 0;
+        background: var(--surface-0);
+        color: var(--t1);
+        font: 13px/1.55 var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+      }
+      code, .mono { font-family: var(--font-mono); font-size: var(--fs-2xs); }
+
+      .bhd {
+        position: sticky; top: 0; z-index: 50;
+        display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+        padding: 12px 22px;
+        background: color-mix(in srgb, var(--surface-0) 90%, transparent);
+        backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--divider);
+      }
+      .bhd h1 { margin: 0; font-size: var(--fs-lg); font-weight: 600; }
+      .bhd .sub { margin: 2px 0 0; font-size: var(--fs-xs); color: var(--t3); }
+      .bhd-c { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+      .seg {
+        display: inline-flex; gap: 2px; padding: 2px;
+        border-radius: var(--r-row); background: var(--surface-2);
+        border: 1px solid var(--shell-border);
+      }
+      .seg button {
+        border: 0; background: transparent; color: var(--t2); font: inherit;
+        font-size: var(--fs-sm); padding: 4px 10px; border-radius: var(--r-ctrl); cursor: pointer;
+        transition: background 0.16s, color 0.16s;
+      }
+      .seg button:hover { color: var(--t1); }
+      .seg button.on { background: var(--surface-3); color: var(--t1); }
+
+      .tgl {
+        border: 1px solid var(--shell-border); background: var(--surface-2); color: var(--t2);
+        font: inherit; font-size: var(--fs-sm); padding: 5px 11px; border-radius: var(--r-ctrl); cursor: pointer;
+      }
+      .tgl.on {
+        color: var(--t1); background: var(--surface-3);
+        border-color: color-mix(in srgb, var(--t1) 26%, transparent);
+      }
+
+      main { max-width: 1120px; margin: 0 auto; padding: 22px 22px 80px; }
+      .sec {
+        margin: 0 0 20px; padding: 18px 20px 20px;
+        border-radius: var(--r-panel); background: var(--surface-1);
+        border: 1px solid var(--shell-border); box-shadow: var(--shadow-shell);
+      }
+      .sec > h2 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: 600; }
+      .sec > .hint { margin: 0 0 16px; font-size: var(--fs-sm); color: var(--t3); line-height: 1.6; }
+
+      .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+      .stage-box {
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 16px; border: 1px solid var(--divider);
+        background: var(--shell-surface);
+        transition: background 0.2s;
+      }
+      html[data-bd="checker"] .stage-box {
+        background: repeating-conic-gradient(color-mix(in srgb, var(--t1) 8%, transparent) 0% 25%, transparent 0% 50%) 50% / 12px 12px;
+      }
+      html[data-bd="card"] .stage-box { background: var(--surface-2); }
+
+      .cell { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+      .cell em { font-style: normal; font-family: var(--font-mono); font-size: 10px; color: var(--t3); }
+
+      .mrow {
+        display: grid; grid-template-columns: 220px 1fr; gap: 14px; align-items: center;
+        padding: 12px 0; border-top: 1px solid var(--divider);
+      }
+      .mrow:first-of-type { border-top: 0; }
+      .mlab { display: flex; flex-direction: column; gap: 2px; }
+      .mlab .top { display: flex; align-items: center; gap: 6px; }
+      .mlab b { font-size: var(--fs-md); font-weight: 600; }
+      .mlab .zh { font-size: var(--fs-xs); color: var(--t2); }
+      .mlab .tk { font-family: var(--font-mono); font-size: 10px; color: var(--t3); }
+      .mlab p { margin: 2px 0 0; font-size: var(--fs-xs); color: var(--t3); }
+      .mbox { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+      .sw { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
+
+      .live-atoll.xl { --la-sz: 200px; }
+
+      .lgn { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 18px; }
+      .lgn div { display: flex; gap: 8px; align-items: baseline; font-size: var(--fs-xs); color: var(--t2); }
+      .lgn i {
+        flex: none; width: 18px; height: 18px; border-radius: 50%;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-style: normal; font-family: var(--font-mono); font-size: 10px;
+        background: var(--surface-3); color: var(--t2);
+      }
+      .lgn b { color: var(--t1); font-weight: 600; }
+
+      /* 就位模拟：顶栏 + Agent 环徽章对照 */
+      .mock-shell {
+        border-radius: var(--r-shell); background: var(--shell-surface);
+        border: 1px solid var(--shell-border); box-shadow: var(--shadow-shell);
+        backdrop-filter: var(--shell-backdrop, none);
+      }
+      .mock-bar { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; }
+      .mock-bi {
+        display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px;
+        border-radius: 8px; color: var(--t2); font-size: var(--fs-sm);
+      }
+      .mock-bi.hot { background: var(--active-pill); color: var(--t1); }
+      .mock-bi[data-item="assistant"] { height: 36px; padding: 0 2px; border-radius: 18px; }
+      .mock-ag {
+        position: relative; width: 24px; height: 24px; display: inline-flex;
+        align-items: center; justify-content: center;
+      }
+      .mock-ag svg { width: 24px; height: 24px; }
+      .mock-ag-ch {
+        position: absolute; width: 15px; height: 15px; border-radius: 50%;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 9px; font-weight: 700; background: var(--surface-3); color: var(--t1);
+      }
+      .mock-clock { margin-left: auto; font-family: var(--font-mono); font-weight: 700; font-size: 16px; color: var(--t1); }
+
+      .gaze-pad {
+        display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
+        padding: 18px; border-radius: var(--r-card);
+        background: var(--shell-surface); border: 1px solid var(--divider);
+      }
+
+      /* 模拟 prefers-reduced-motion: reduce */
+      html.rm .live-atoll,
+      html.rm .live-atoll * { animation: none !important; transition: none !important; }
+      html.rm .live-atoll .la-ripple,
+      html.rm .live-atoll .la-sweep,
+      html.rm .live-atoll .la-zzz,
+      html.rm .live-atoll .la-sparks { display: none; }
+      html.rm .live-atoll[data-mood="alert"] .la-reef,
+      html.rm .live-atoll[data-mood="alert"] .la-reef-glow,
+      html.rm .live-atoll[data-mood="alert"] .la-reef-rim { stroke-dasharray: 288 72; stroke-dashoffset: -9; }
+      html.rm .live-atoll[data-mood="err"] .la-reef,
+      html.rm .live-atoll[data-mood="err"] .la-reef-glow,
+      html.rm .live-atoll[data-mood="err"] .la-reef-rim { stroke-dasharray: 330 30; stroke-dashoffset: 12; }
+      html.rm .live-atoll[data-mood="sleep"] .la-reef,
+      html.rm .live-atoll[data-mood="sleep"] .la-reef-glow,
+      html.rm .live-atoll[data-mood="sleep"] .la-reef-rim { stroke-dasharray: 342 18; stroke-dashoffset: 18; }
+    </style>
+  </head>
+  <body>
+    <header class="bhd">
+      <div>
+        <h1>环礁光灵 · 视觉设计板</h1>
+        <p class="sub">直连生产 <code>themes.css</code> / <code>atoll.css</code> / <code>atoll-mark.js</code>（单一真相源）</p>
+      </div>
+      <div class="bhd-c">
+        <div class="seg" id="segTheme">
+          <button data-v="ink" class="on">ink 曜黑</button>
+          <button data-v="porcelain">porcelain 瓷白</button>
+          <button data-v="aurora">aurora 极光</button>
+        </div>
+        <div class="seg" id="segBg">
+          <button data-v="shell" class="on">外壳底</button>
+          <button data-v="checker">棋盘透明</button>
+          <button data-v="card">卡片底</button>
+        </div>
+        <button class="tgl on" id="btnAuto">自动轮播 · 开</button>
+        <button class="tgl" id="btnRm">降级动效 · 关</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="sec">
+        <h2>一 · 解剖（200px）</h2>
+        <p class="hint">
+          延续 <code>app-icon.png</code> 的雕塑光学礁环与灯珠 DNA，内嵌深海玻璃穹顶光灵，三主题高对比且零 <code>id</code> / 零 <code>defs</code> / 零滤镜。
+        </p>
+        <div class="row" style="gap: 24px">
+          <div class="stage-box" style="width: 228px; height: 228px" id="anatomy"></div>
+          <div class="lgn" style="flex: 1 1 380px">
+            <div><i>1</i><span><b>.la-reef-glow / .la-reef</b> — 雕塑光学礁环，gap 围绕 -45° 对称呼吸。</span></div>
+            <div><i>2</i><span><b>.la-reef-rim / .la-reef-spec</b> — 内缘水光边 + 左上高光弧。</span></div>
+            <div><i>3</i><span><b>.la-pearl-grp</b> — 环轨灯珠（双层晕 + 主珠 + 高光点）。</span></div>
+            <div><i>4</i><span><b>.la-body</b> — 深海玻璃穹顶（三主题都保证明暗反差）。</span></div>
+            <div><i>5</i><span><b>.la-face</b> — 四态眉眼（睁眼 / 笑眼 ◠ / 睡眼 ◡ / 皱眉）+ 声波柱。</span></div>
+            <div><i>6</i><span><b>.la-sweep / .la-zzz / .la-sparks</b> — 扫掠弧 / 梦泡 / 星芒（大尺寸显现）。</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec">
+        <h2>二 · 六态 × 四档（76 / 56 / 38 / 34）</h2>
+        <p class="hint">小尺寸（34px / 38px）自动隐藏微细节，保持锐利可读；56px / 76px 展开全部光学层次。</p>
+        <div id="matrix"></div>
+      </section>
+
+      <section class="sec">
+        <h2>三 · 手势与微动作（data-act）</h2>
+        <p class="hint">点击播放即可预览叠加在常态之上的瞬态手势；<code>hop</code> 用笑眼 ◠ ◠ 替代改色。</p>
+        <div id="acts"></div>
+      </section>
+
+      <section class="sec">
+        <h2>四 · 实时视线跟随 + 状态轮播</h2>
+        <p class="hint">移动鼠标感受 <code>--la-gaze</code>（灯珠沿环滑动）与 <code>--la-gx / --la-gy</code>（光灵双眼二维注视）。</p>
+        <div class="gaze-pad" id="gazePad">
+          <div class="stage-box" style="width: 104px; height: 104px" id="live76"></div>
+          <div class="stage-box" style="width: 82px; height: 82px" id="live56"></div>
+          <div class="stage-box" style="width: 64px; height: 64px" id="live38"></div>
+          <div class="stage-box" style="width: 56px; height: 56px" id="live34"></div>
+          <div style="flex: 1 1 200px">
+            <b id="liveTitle" style="font-size: var(--fs-md)">idle 待命</b>
+            <p id="liveDesc" style="margin: 4px 0 0; font-size: var(--fs-xs); color: var(--t3)"></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec">
+        <h2>五 · 顶栏就位（与 Agent 环徽章并排对照）</h2>
+        <p class="hint">左为 Agent 线性环徽章，右为「环礁光灵」，轮廓、材质、层次一目了然不撞车。</p>
+        <div class="mock-shell">
+          <div class="mock-bar">
+            <span class="mock-bi" title="Agent 示例">
+              <span class="mock-ag">
+                <svg viewBox="140 140 744 744" aria-hidden="true">
+                  <path d="M 812.70 402.55 A 320 320 0 1 1 621.45 211.30" fill="none" stroke="var(--mk-ring)" stroke-width="76" stroke-linecap="round"/>
+                  <circle cx="738.27" cy="285.73" r="56" fill="var(--st-run)"/>
+                </svg>
+                <span class="mock-ag-ch">C</span>
+              </span>
+              <span>Codex</span>
+            </span>
+            <span class="mock-bi hot" data-item="assistant" id="inbar"></span>
+            <span class="mock-bi">天气 22°</span>
+            <span class="mock-clock">16:20</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="../../ui/js/core/ns.js"></script>
+    <script src="../../ui/js/core/i18n.js"></script>
+    <script src="../../ui/js/shared/atoll-state.js"></script>
+    <script src="../../ui/js/shared/atoll-mark.js"></script>
+    <script>
+      (function () {
+        const A = window.Atoll.atoll;
+        const S = window.Atoll.atollState;
+
+        const MOODS = [
+          { k: "idle", zh: "待命", tok: "--st-idle", desc: "柔和胶囊眼注视指针，灯珠微摆，礁环轻息。" },
+          { k: "think", zh: "思考", tok: "--st-run", desc: "微眯专注眼 + 灯珠公转 + 潮汐扫掠弧。" },
+          { k: "speak", zh: "播报", tok: "--st-run", desc: "明亮双眼 + 三拍声波柱律动，与灯珠同拍。" },
+          { k: "alert", zh: "提醒", tok: "--st-wait", desc: "睁大双眸 + 礁环宽开 + 灯珠双闪 + 声纳。" },
+          { k: "err", zh: "异常", tok: "--st-err", desc: "柔化皱眉眼 + 稳健心跳脉冲（不刺眼闪烁）。" },
+          { k: "sleep", zh: "小憩", tok: "--st-off", desc: "安静睡眼 + 礁环微合 + 梦泡缓缓上升。" },
+        ];
+
+        const ACTS = [
+          { k: "blink", zh: "眨眼", desc: "0.42s：双眼轻闭 + 礁环轻合眨动。" },
+          { k: "gaze", zh: "瞥视", desc: "1.6s：灯珠与双眼同步左右巡看。" },
+          { k: "tide", zh: "涨潮", desc: "3.2s：光池扩张 + 光灵轻盈上浮。" },
+          { k: "scan", zh: "巡检", desc: "1.6s：专注眼 + 扫掠弧旋转一周 + 声纳。" },
+          { k: "hop", zh: "愉悦（手势）", desc: "0.62s：笑眼 ◠ ◠ + 弹性上跳 + 双星芒。" },
+        ];
+
+        const SIZES = [
+          { v: "stage", px: 76 },
+          { v: "hero", px: 56 },
+          { v: "ast", px: 38 },
+          { v: "mini", px: 34 },
+        ];
+
+        /* 解剖图 */
+        const anatomy = document.getElementById("anatomy");
+        anatomy.innerHTML = A.html("hero", "idle", { decorative: true, gaze: true }).replace("hero", "xl");
+
+        /* 状态矩阵 */
+        document.getElementById("matrix").innerHTML = MOODS.map((m) => {
+          const cells = SIZES.map(
+            (s) =>
+              '<span class="cell"><span class="stage-box" style="width:' +
+              (s.px + 14) +
+              "px;height:" +
+              (s.px + 14) +
+              'px">' +
+              A.html(s.v, m.k, { decorative: true }) +
+              "</span><em>" +
+              s.px +
+              "</em></span>"
+          ).join("");
+          return (
+            '<div class="mrow"><div class="mlab"><span class="top"><i class="sw" style="background:var(' +
+            m.tok +
+            ')"></i><b>' +
+            m.k +
+            '</b><span class="zh">' +
+            m.zh +
+            '</span></span><span class="tk">' +
+            m.tok +
+            "</span><p>" +
+            m.desc +
+            '</p></div><div class="mbox">' +
+            cells +
+            "</div></div>"
+          );
+        }).join("");
+
+        /* 动作区 */
+        const actsEl = document.getElementById("acts");
+        actsEl.innerHTML = ACTS.map((a) => {
+          const cells = SIZES.map(
+            (s) =>
+              '<span class="cell"><span class="stage-box" style="width:' +
+              (s.px + 14) +
+              "px;height:" +
+              (s.px + 14) +
+              'px">' +
+              A.html(s.v, "idle", { decorative: true }) +
+              "</span><em>" +
+              s.px +
+              "</em></span>"
+          ).join("");
+          return (
+            '<div class="mrow"><div class="mlab"><span class="top"><b>' +
+            a.k +
+            '</b><span class="zh">' +
+            a.zh +
+            '</span></span><span class="tk">data-act="' +
+            a.k +
+            '"</span><p>' +
+            a.desc +
+            '</p><button class="tgl" data-play="' +
+            a.k +
+            '" style="margin-top:6px;align-self:flex-start">播放</button></div><div class="mbox">' +
+            cells +
+            "</div></div>"
+          );
+        }).join("");
+
+        actsEl.addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-play]");
+          if (!btn) return;
+          const row = btn.closest(".mrow");
+          if (row) A.act(row, btn.dataset.play);
+        });
+
+        /* 实况 + 视线跟随 */
+        const liveTargets = [
+          ["live76", "stage"],
+          ["live56", "hero"],
+          ["live38", "ast"],
+          ["live34", "mini"],
+        ].map(([id, v]) => {
+          const box = document.getElementById(id);
+          box.innerHTML = A.html(v, "idle", { decorative: true, gaze: true });
+          return box.querySelector(".live-atoll");
+        });
+        document.getElementById("inbar").innerHTML = A.html("mini", "idle");
+
+        const liveTitle = document.getElementById("liveTitle");
+        const liveDesc = document.getElementById("liveDesc");
+        let idx = 0;
+        let auto = true;
+        function showMood(i) {
+          const m = MOODS[i % MOODS.length];
+          liveTitle.textContent = m.k + " " + m.zh;
+          liveDesc.textContent = m.desc;
+          liveTargets.forEach((el) => A.setMood(el, m.k));
+          A.setMood(document.getElementById("inbar"), m.k);
+          A.setMood(anatomy, m.k);
+        }
+        showMood(0);
+        setInterval(() => {
+          if (!auto) return;
+          idx = (idx + 1) % MOODS.length;
+          showMood(idx);
+        }, 2800);
+
+        window.addEventListener("pointermove", (e) => {
+          [...liveTargets, anatomy.querySelector(".live-atoll")].forEach((el) => {
+            if (!el) return;
+            const r = el.getBoundingClientRect();
+            const dx = e.clientX - (r.left + r.width / 2);
+            const dy = e.clientY - (r.top + r.height / 2);
+            const d = S.gazeAngle(dx, dy);
+            const o = S.gazeOffset(dx, dy);
+            el.style.setProperty("--la-gaze", d.toFixed(1) + "deg");
+            el.style.setProperty("--la-gx", o.x.toFixed(2));
+            el.style.setProperty("--la-gy", o.y.toFixed(2));
+          });
+        });
+
+        /* 顶部切换 */
+        function bindSeg(id, attr) {
+          const seg = document.getElementById(id);
+          seg.addEventListener("click", (e) => {
+            const b = e.target.closest("button");
+            if (!b) return;
+            seg.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+            document.documentElement.setAttribute(attr, b.dataset.v);
+          });
+        }
+        bindSeg("segTheme", "data-theme");
+        bindSeg("segBg", "data-bd");
+
+        const btnAuto = document.getElementById("btnAuto");
+        btnAuto.addEventListener("click", () => {
+          auto = !auto;
+          btnAuto.classList.toggle("on", auto);
+          btnAuto.textContent = "自动轮播 · " + (auto ? "开" : "关");
+        });
+
+        const btnRm = document.getElementById("btnRm");
+        btnRm.addEventListener("click", () => {
+          const on = document.documentElement.classList.toggle("rm");
+          btnRm.classList.toggle("on", on);
+          btnRm.textContent = "降级动效 · " + (on ? "开" : "关");
+        });
+      })();
+    </script>
+  </body>
+</html>

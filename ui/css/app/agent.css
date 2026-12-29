@@ -117,15 +117,21 @@
 }
 
 .agent-row:hover .row-more,
+.agent-row:focus-within .row-more,
 .agent-row.hl .row-more,
-.agent-row.menu-open .row-more {
-  opacity: 0.8;
+.agent-row.menu-open .row-more,
+.row-more:focus-visible {
+  opacity: 0.9;
 }
 
 .row-more:hover {
   background: var(--hover);
   color: var(--t1);
   opacity: 1;
+}
+
+.row-more:active {
+  transform: scale(0.92);
 }
 
 /* 「⋯」小菜单 */
@@ -136,6 +142,7 @@
   padding: 5px;
   border-radius: var(--r-card);
   background: var(--shell-bg);
+  backdrop-filter: var(--shell-backdrop, none);
   border: 1px solid var(--shell-border);
   box-shadow: var(--shadow-shell);
 }
@@ -279,7 +286,7 @@
 }
 
 .sub-br {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--t3);
   max-width: 64px;
   overflow: hidden;
@@ -406,9 +413,10 @@
   padding: 3px 4px;
   color: var(--t3);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: var(--r-ctrl);
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
 .agent-hist-toggle:hover {
@@ -428,9 +436,9 @@
   align-items: center;
   gap: 6px;
   padding: 3px 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--t2);
-  border-radius: 6px;
+  border-radius: var(--r-ctrl);
 }
 
 .agent-hist-row.err .h-txt { color: var(--st-err); }
@@ -460,4 +468,8 @@
 
 .agent-empty-btn:hover {
   background: color-mix(in srgb, var(--t1) 16%, transparent);
+}
+
+.agent-empty-btn:active {
+  transform: scale(0.97);
 }

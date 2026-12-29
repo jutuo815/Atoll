@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+  <head>
+    <meta charset="utf-8" />
+    <title>Atoll 环礁助手</title>
+    <link rel="stylesheet" href="../../ui/css/themes.css" />
+    <link rel="stylesheet" href="../../ui/css/app/bar-extras.css" />
+    <link rel="stylesheet" href="../../ui/css/app/atoll.css" />
+    <link rel="stylesheet" href="../../ui/css/app/ast.css" />
+    <link rel="stylesheet" href="../../ui/css/assistant.css" />
+    <style>
+      /* 预览底色：真窗口是透明底 + 圆角，这里垫一层好判断描边 */
+      html { background: #26272b; }
+      html[data-theme="porcelain"] { background: #dfe3ea; }
+      html[data-theme="aurora"] { background: #1a2233; }
+    </style>
+  </head>
+  <body>
+    <div class="ast-win">
+      <!-- 礁台：环礁是主角（点击 = hop 手势），右侧是标题 / 状态胶囊 / 三项读数 -->
+      <header class="ast-top" data-tauri-drag-region>
+        <button type="button" class="ast-hero-atoll" id="astHero" data-no-drag title="点我打个招呼" aria-label="环礁助手" data-i18n-title="ast.hero.tip" data-i18n-aria="ast.hero.aria"></button>
+        <div class="ast-id" data-tauri-drag-region>
+          <div class="ast-brand-row">
+            <span class="ast-brand" data-i18n="ast.title">环礁助手</span>
+            <span id="astStateSlot"></span>
+          </div>
+          <div class="ast-ro" id="astReadouts"></div>
+        </div>
+        <button class="ast-x" id="astClose" data-no-drag title="关闭（Esc）" aria-label="关闭" data-i18n-title="win.close_title" data-i18n-aria="win.close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </header>
+
+      <nav class="ast-tabs" role="tablist">
+        <button class="ast-tab on" role="tab" aria-selected="true" data-tab="chat" data-no-drag><span data-i18n="ast.tab.chat">对话</span></button>
+        <button class="ast-tab" role="tab" aria-selected="false" data-tab="todos" data-no-drag><span data-i18n="ast.tab.todos">待办</span><i id="astTabTodos"></i></button>
+        <button class="ast-tab" role="tab" aria-selected="false" data-tab="memory" data-no-drag><span data-i18n="ast.tab.memory">记忆</span><i id="astTabMem"></i></button>
+      </nav>
+
+      <section class="ast-pane" id="paneChat" role="tabpanel">
+        <div class="ast-msgs" id="astMsgs" role="log" aria-live="polite"></div>
+        <div class="ast-compose">
+          <div class="ast-quick">
+            <button class="ast-chip" data-quick="今日简报" data-no-drag data-i18n="ast.quick.brief">今日简报</button>
+            <button class="ast-chip" data-quick="总结剪贴板" data-no-drag data-i18n="ast.quick.clip">总结剪贴板</button>
+            <button class="ast-chip ghost" id="astClearChat" data-no-drag title="清空对话" data-i18n="ast.quick.clear" data-i18n-title="ast.clear.tip">清空</button>
+          </div>
+          <form class="ast-bar" id="astChatForm">
+            <button type="button" class="ast-clip" id="astClip" data-no-drag aria-pressed="false" title="带上剪贴板内容" data-i18n-title="ast.clip.tip"><i></i><span data-i18n="ast.clip_chk">剪贴板</span></button>
+            <input id="astInput" class="ast-in" type="text" autocomplete="off" placeholder="说句话、记待办或设提醒（如 10分钟后提醒我喝水）…" data-i18n-placeholder="ast.chat.ph" />
+            <button class="ast-send" id="astSend" type="submit" data-no-drag title="发送" aria-label="发送" data-i18n-title="ast.send" data-i18n-aria="ast.send">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.4M4 7.3l4-4 4 4" /></svg>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <section class="ast-pane" id="paneTodos" role="tabpanel" hidden>
+        <form class="ast-bar add" id="astTodoForm">
+          <input id="astTodoIn" class="ast-in" type="text" autocomplete="off" placeholder="添加待办（支持 18:30 开会 / 10分钟后喝水）…" data-i18n-placeholder="ast.todo.ph" />
+          <button class="ast-send txt" type="submit" data-no-drag data-i18n="ast.add">添加</button>
+        </form>
+        <div class="ast-list-box" id="astTodoList"></div>
+      </section>
+
+      <section class="ast-pane" id="paneMemory" role="tabpanel" hidden>
+        <form class="ast-bar add" id="astMemForm">
+          <input id="astMemIn" class="ast-in" type="text" autocomplete="off" placeholder="添加一条长期记忆（偏好、习惯、背景）…" data-i18n-placeholder="ast.mem.ph" />
+          <button class="ast-send txt" type="submit" data-no-drag data-i18n="ast.remember">记住</button>
+        </form>
+        <div class="ast-list-box" id="astMemList"></div>
+      </section>
+
+      <footer class="ast-foot">
+        <span class="ast-model" id="astModel"><i></i><span></span></span>
+        <span class="ast-foot-hk"><kbd id="astHk">Ctrl+Alt+A</kbd></span>
+      </footer>
+    </div>
+
+    <script src="./assistant-fake.js"></script>
+    <script src="../../ui/js/core/ns.js"></script>
+    <script src="../../ui/js/core/cfg.js"></script>
+    <script src="../../ui/js/core/i18n.js"></script>
+    <script src="../../ui/js/shared/util.js"></script>
+    <script src="../../ui/js/shared/win-sync.js"></script>
+    <script src="../../ui/js/shared/notify-sound.js"></script>
+    <script src="../../ui/js/shared/atoll-state.js"></script>
+    <script src="../../ui/js/shared/atoll-mark.js"></script>
+    <script src="../../ui/js/shared/ast-view.js"></script>
+    <script src="../../ui/js/assistant.js"></script>
+    <script>
+      /* 开发钩子：?tab=todos|memory 直接切页签 */
+      (function () {
+        var t = new URLSearchParams(location.search).get("tab");
+        if (!t) return;
+        setTimeout(function () {
+          var b = document.querySelector('.ast-tab[data-tab="' + t + '"]');
+          if (b) b.click();
+        }, 120);
+      })();
+    </script>
+  </body>
+</html>
